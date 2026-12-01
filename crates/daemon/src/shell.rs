@@ -56,39 +56,62 @@ pub async fn connect(
         },
     };
     let mut forwarding = crate::x11::Mux::new();
-    let url = match url {
-        Some(url) => url,
-        None => {
-            eprint!("Remote daemon URL: ");
-            std::io::stderr().flush()?;
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line)?;
-            line
+    let session_file = last_session_path();
+    let saved = session_file.as_deref().and_then(read_last_session);
+    let (url, saved_token) = match url {
+        // An explicit URL reuses the saved token only if it is the same daemon.
+        Some(url) => {
+            let url = terminal_url(&url)?;
+            let token = saved.filter(|s| s.url == url).map(|s| s.token);
+            (url, token)
         }
+        None => match saved {
+            Some(last) if confirm(&format!("Reconnect to {}? [Y/n] ", last.url))? => {
+                (last.url, Some(last.token))
+            }
+            _ => {
+                eprint!("Remote daemon URL: ");
+                std::io::stderr().flush()?;
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                (terminal_url(&line)?, None)
+            }
+        },
     };
-    let url = terminal_url(&url)?;
-    let token_file =
-        token_file.or_else(|| std::env::var_os("AMARCODE_WS_TOKEN_FILE").map(PathBuf::from));
-    let token = match token_file {
-        Some(path) => crate::rpc::websocket::load_token(&path)?,
-        None => rpassword::prompt_password("Daemon access token: ")?
-            .trim()
-            .to_owned(),
+    let token_file = token_file.or_else(|| {
+        if saved_token.is_some() {
+            None
+        } else {
+            std::env::var_os("AMARCODE_WS_TOKEN_FILE").map(PathBuf::from)
+        }
+    });
+    let reused = token_file.is_none() && saved_token.is_some();
+    let mut token = match (token_file, saved_token) {
+        (Some(path), _) => crate::rpc::websocket::load_token(&path)?,
+        (None, Some(token)) => token,
+        (None, None) => prompt_token()?,
     };
-    if !(32..=512).contains(&token.len())
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-    {
-        return Err(Error::msg("Invalid daemon access token"));
+    validate_token(&token)?;
+    let mut socket = match open_terminal(&url, &token).await {
+        Ok(socket) => socket,
+        // The saved token may have been rotated: ask once for the current one.
+        Err(error) if reused => {
+            eprintln!("Could not connect with the saved token ({error}).");
+            token = prompt_token()?;
+            validate_token(&token)?;
+            open_terminal(&url, &token).await?
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(path) = &session_file {
+        let last = LastSession {
+            url: url.clone(),
+            token: token.clone(),
+        };
+        if let Err(error) = write_last_session(path, &last) {
+            eprintln!("Could not remember this session: {error}");
+        }
     }
-    let mut socket = amarcode_transport::encrypted::connect(
-        &url,
-        &token,
-        amarcode_protocol::MAX_RPC_MESSAGE_BYTES,
-    )
-    .await
-    .map_err(|e| Error::msg(format!("Cannot open remote terminal: {e}")))?;
     let mut dimensions = crossterm::terminal::size()?;
     let mut open = serde_json::json!({"type":"open","cols":dimensions.0,"rows":dimensions.1});
     if let Some(local) = &local_display {
@@ -188,6 +211,93 @@ pub async fn connect(
     }
 }
 
+/// The last daemon `amarcoded ssh` connected to, kept in a private (0600) file
+/// so the next run can reconnect with one keypress.
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+struct LastSession {
+    url: String,
+    token: String,
+}
+
+fn last_session_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("AMARCODE_SSH_SESSION_FILE") {
+        return Some(PathBuf::from(path));
+    }
+    dirs::config_dir().map(|dir| dir.join("amarcode").join("ssh-session.json"))
+}
+
+/// Ignores the file unless it is private and still holds a valid session.
+fn read_last_session(path: &std::path::Path) -> Option<LastSession> {
+    crate::rpc::websocket::check_private_file(path).ok()?;
+    let last: LastSession = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (terminal_url(&last.url).ok()? == last.url && validate_token(&last.token).is_ok())
+        .then_some(last)
+}
+
+fn write_last_session(path: &std::path::Path, last: &LastSession) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::msg("invalid session path"))?;
+    std::fs::create_dir_all(parent)?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    file.write_all(&serde_json::to_vec_pretty(last)?)?;
+    file.sync_all()?;
+    drop(file);
+    #[cfg(windows)]
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    eprint!("{question}");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    ))
+}
+
+fn prompt_token() -> Result<String> {
+    Ok(rpassword::prompt_password("Daemon access token: ")?
+        .trim()
+        .to_owned())
+}
+
+fn validate_token(token: &str) -> Result<()> {
+    if !(32..=512).contains(&token.len())
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    {
+        return Err(Error::msg("Invalid daemon access token"));
+    }
+    Ok(())
+}
+
+async fn open_terminal(
+    url: &str,
+    token: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>,
+> {
+    amarcode_transport::encrypted::connect(url, token, amarcode_protocol::MAX_RPC_MESSAGE_BYTES)
+        .await
+        .map_err(|e| Error::msg(format!("Cannot open remote terminal: {e}")))
+}
+
 async fn negotiate_x11<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     socket: &mut tokio_tungstenite::WebSocketStream<S>,
 ) -> Result<()> {
@@ -253,6 +363,48 @@ async fn send<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::terminal_url;
+    use super::{read_last_session, write_last_session, LastSession};
+
+    #[test]
+    fn remembers_the_last_session_in_a_private_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/ssh-session.json");
+        let last = LastSession {
+            url: "wss://daemon.example/terminal".into(),
+            token: "t".repeat(40),
+        };
+        write_last_session(&path, &last).unwrap();
+        assert_eq!(read_last_session(&path), Some(last));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            // A file others can read is not trusted (or used) as a credential.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(read_last_session(&path), None);
+        }
+    }
+
+    #[test]
+    fn ignores_saved_sessions_that_are_not_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ssh-session.json");
+        for last in [
+            LastSession {
+                url: "wss://daemon.example/terminal".into(),
+                token: "short".into(),
+            },
+            LastSession {
+                url: "ws://remote.example/terminal".into(),
+                token: "t".repeat(40),
+            },
+        ] {
+            write_last_session(&path, &last).unwrap();
+            assert_eq!(read_last_session(&path), None);
+        }
+        assert_eq!(read_last_session(&dir.path().join("missing.json")), None);
+    }
     #[tokio::test]
     async fn x11_requires_explicit_support_instead_of_silently_opening_an_old_shell() {
         use futures_util::SinkExt;

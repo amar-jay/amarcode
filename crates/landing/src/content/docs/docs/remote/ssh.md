@@ -83,9 +83,17 @@ On your own machine:
 amarcoded ssh
 ```
 
-Enter the URL and paste the token. The token is hidden and is not saved.
+Enter the URL and paste the token. The token is hidden as you type.
 
-You can pass the URL instead:
+After a successful connection, the URL and token are remembered for next time in a private file (`ssh-session.json` in your configuration directory, for example `~/.config/amarcode/` on Linux). Running `amarcoded ssh` again asks:
+
+```text
+Reconnect to wss://your-host/terminal? [Y/n]
+```
+
+Press Enter to reconnect, or `n` to enter a new URL and token; the new connection then replaces the remembered one. Only the last session is kept. If the remembered token no longer works, you're asked for the current one. Delete the file to forget the session.
+
+You can pass the URL instead (if it's the remembered daemon, its token is reused):
 
 ```sh
 amarcoded ssh wss://your-host/rpc

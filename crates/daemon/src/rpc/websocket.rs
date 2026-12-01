@@ -415,7 +415,7 @@ pub(super) fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
         == 0
 }
 
-fn check_private_file(path: &Path) -> Result<()> {
+pub(crate) fn check_private_file(path: &Path) -> Result<()> {
     let metadata = std::fs::metadata(path)?;
     if !metadata.is_file() {
         return Err(Error::msg("WebSocket credentials must be regular files"));
