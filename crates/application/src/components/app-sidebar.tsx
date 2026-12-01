@@ -1,8 +1,9 @@
 import { isWeb } from "@/lib/platform";
+import { disconnectWeb } from "@/lib/web-connections";
 import { useAtom } from "jotai";
 import { pinnedChatIdsAtom } from "@/state/preferences";
 import { useState } from "react";
-import { Download, Plus, Settings } from "lucide-react";
+import { Download, LogOut, Plus, Settings } from "lucide-react";
 import { shortcutHint } from "@/lib/app-shortcuts";
 import { notify } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
@@ -133,7 +134,9 @@ export function AppSidebar({
                   onClick={onNewChat}
                 >
                   <Plus />
-                  <span className="group-data-[collapsible=icon]:hidden">New chat</span>
+                  <span className="group-data-[collapsible=icon]:hidden">
+                    New chat
+                  </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
@@ -201,6 +204,18 @@ export function AppSidebar({
                 <span>Settings</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
+            {isWeb && (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  onClick={() => disconnectWeb()}
+                  tooltip="Disconnect"
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <LogOut />
+                  <span>Disconnect</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
           </SidebarMenu>
         </SidebarFooter>
         <SidebarRail />

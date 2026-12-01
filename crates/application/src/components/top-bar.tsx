@@ -1,11 +1,9 @@
 import { chatHeaderHostAtom, chatSearchVisibleAtom } from "@/state/chat-header";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { isWeb } from "@/lib/platform";
-import { disconnectWeb } from "@/lib/web-connections";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
-  LogOut,
   MessageSquareText,
   Minus,
   PanelRightClose,
@@ -122,25 +120,6 @@ export function TopBar() {
                   : "Return to chat"}
               </span>
             </button>
-          )}
-          {isWeb && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  className="flex h-9 items-center gap-1.5 px-3 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                  onClick={() => disconnectWeb()}
-                  aria-label="Disconnect"
-                >
-                  <LogOut className="size-4" aria-hidden="true" />
-                  {/* Icon only on phones, where the top bar is narrow. */}
-                  <span className="hidden md:inline">Disconnect</span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="md:hidden">
-                Disconnect
-              </TooltipContent>
-            </Tooltip>
           )}
           <Tooltip>
             <TooltipTrigger asChild>
