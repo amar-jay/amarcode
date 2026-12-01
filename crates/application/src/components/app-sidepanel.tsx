@@ -629,7 +629,9 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
                 <RotateCcw
                   className={cn(
                     "size-3.5",
-                    workspaceFileTree.isLoading && "animate-spin",
+                    // The arrow points anticlockwise, so spin that way too.
+                    workspaceFileTree.isLoading &&
+                      "animate-spin [animation-direction:reverse]",
                   )}
                 />
               </Button>
