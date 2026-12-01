@@ -46,7 +46,12 @@ impl Drop for Cleanup {
 
 #[tokio::test]
 async fn ssh_only_uses_remote_data_and_authentication_without_cloudflare_or_metadata() {
-    for (metadata, custom_paths) in [(false, false), (true, false), (false, true)] {
+    // Covers bare `--local` and `--local=ADDR` overriding AMARCODE_DAEMON_ADDR.
+    for (metadata, custom_paths, explicit) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, false),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         token(directory.path());
         if metadata {
@@ -82,9 +87,16 @@ async fn ssh_only_uses_remote_data_and_authentication_without_cloudflare_or_meta
                 .env("AMARCODE_APPDIR", &data)
                 .env("AMARCODE_WS_TOKEN_FILE", custom_token);
         }
+        if explicit {
+            command
+                .arg(format!("--local={address}"))
+                .env("AMARCODE_DAEMON_ADDR", "127.0.0.1:1");
+        } else {
+            command
+                .arg("--local")
+                .env("AMARCODE_DAEMON_ADDR", address.to_string());
+        }
         let child = command
-            .args(["--remote", "--no-tunnel"])
-            .env("AMARCODE_DAEMON_ADDR", address.to_string())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -151,30 +163,41 @@ async fn ssh_only_uses_remote_data_and_authentication_without_cloudflare_or_meta
 }
 
 #[test]
-fn no_tunnel_requires_remote_run_and_ipv4_loopback() {
+fn local_requires_run_and_tls_off_loopback() {
     let directory = tempfile::tempdir().unwrap();
     token(directory.path());
     for arguments in [
-        vec!["--no-tunnel"],
-        vec!["--remote", "--no-tunnel", "--transport", "tcp"],
-        vec!["--remote", "--no-tunnel", "status"],
+        vec!["--remote", "--no-tunnel"],
+        vec!["--local", "--transport", "tcp"],
+        vec!["--local", "status"],
+        vec!["--local", "--remote"],
     ] {
         let output = command(directory.path()).args(arguments).output().unwrap();
         assert!(!output.status.success());
         assert!(!directory.path().join("data/workspace.sqlite3").exists());
     }
-    for address in [
-        "0.0.0.0:43721",
-        "[::1]:43721",
-        "127.0.0.2:43721",
-        "127.0.0.1:0",
-    ] {
+    for address in ["0.0.0.0:43721", "127.0.0.1:0"] {
         let output = command(directory.path())
-            .args(["--remote", "--no-tunnel"])
+            .arg("--local")
             .env("AMARCODE_DAEMON_ADDR", address)
             .output()
             .unwrap();
         assert!(!output.status.success(), "{address}");
+        assert!(!directory.path().join("data/workspace.sqlite3").exists());
+    }
+    // Any non-loopback bind without TLS is refused before opening data.
+    for address in ["0.0.0.0", "[::]:43721", "192.0.2.1:43721"] {
+        let output = command(directory.path())
+            .arg(format!("--local={address}"))
+            .env("AMARCODE_DAEMON_ADDR", "127.0.0.1:43721")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{address}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("requires TLS"),
+            "{address}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!directory.path().join("data/workspace.sqlite3").exists());
     }
 }
@@ -188,7 +211,7 @@ fn invalid_or_missing_token_fails_before_opening_remote_data() {
             std::fs::write(directory.path().join("access-token"), contents).unwrap();
         }
         let output = command(directory.path())
-            .args(["--remote", "--no-tunnel"])
+            .arg("--local")
             .env("AMARCODE_DAEMON_ADDR", "127.0.0.1:43721")
             .output()
             .unwrap();

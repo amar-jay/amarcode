@@ -106,7 +106,7 @@ if [ ! -e "$AMARCODE_WS_TOKEN_FILE" ]; then
   (umask 077; openssl rand -hex 32 > "$AMARCODE_WS_TOKEN_FILE")
 fi
 chmod 600 "$AMARCODE_WS_TOKEN_FILE"
-amarcoded --remote --no-tunnel /home/me/projects/my-app
+amarcoded --local /home/me/projects/my-app
 ```
 
 OpenSSL is needed for token generation in this example. Use a fresh shell without

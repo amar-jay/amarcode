@@ -172,7 +172,7 @@ manual setup when capacity is available.
 
 Run `amarcoded tunnel --rm` before purging an installation to revoke its named
 allocation and free capacity. Public access uses named tunnels exclusively.
-`--no-tunnel` continues to bypass public provisioning.
+`--local` bypasses public provisioning.
 
 ## Company TLS and certificates
 

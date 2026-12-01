@@ -16,6 +16,7 @@ use amarcode_daemon::{
     cleanup,
     config::DaemonTransport,
     logging,
+    remote::ListenAddr,
     service_control::{NativeServiceController, ServiceController},
     App, Config,
 };
@@ -25,19 +26,28 @@ use tracing::{error, info};
 #[derive(Debug, Parser)]
 #[command(name = "amarcode-daemon", version, about)]
 #[command(propagate_version = true)]
+#[command(group(clap::ArgGroup::new("mode").args(["remote", "local"])))]
 struct Cli {
     /// RPC transport; WebSocket address and TLS settings are read from the environment.
     #[arg(long, value_enum, global = true)]
     transport: Option<DaemonTransport>,
-    /// Start the shared daemon with public remote access.
+    /// Start the shared daemon with public remote access through a Cloudflare tunnel.
     #[arg(long, global = true)]
     remote: bool,
+    /// Start the shared daemon without a tunnel, accepting authenticated
+    /// connections on ADDR (IP or IP:PORT, default 127.0.0.1). Addresses other
+    /// than loopback require TLS.
+    #[arg(
+        long,
+        global = true,
+        value_name = "ADDR",
+        num_args = 0..=1,
+        require_equals = true
+    )]
+    local: Option<Option<ListenAddr>>,
     /// Default project folder for new chats in remote mode.
-    #[arg(value_name = "WORKSPACE", requires = "remote")]
+    #[arg(value_name = "WORKSPACE", requires = "mode")]
     workspace: Option<PathBuf>,
-    /// Run remote mode on authenticated loopback without a public tunnel.
-    #[arg(long, global = true)]
-    no_tunnel: bool,
     /// Run in the foreground when no subcommand is supplied.
     #[command(subcommand)]
     command: Option<LifecycleCommand>,
@@ -116,10 +126,9 @@ fn main() {
     #[cfg(windows)]
     amarcode_daemon::windows::attach_parent_console();
     let cli = Cli::parse();
-    if cli.no_tunnel && !cli.remote {
-        eprintln!("--no-tunnel requires --remote; ssh opens a remote shell");
-        std::process::exit(2);
-    }
+    let direct = cli.local.is_some();
+    let remote_mode = cli.remote || direct;
+    let listen = cli.local.flatten();
     let workspace = match cli.workspace.as_deref().map(resolve_workspace).transpose() {
         Ok(workspace) => workspace,
         Err(error) => {
@@ -140,22 +149,22 @@ fn main() {
         }
     }
     let isolated = std::env::var_os("AMARCODE_REMOTE_ROOT").is_some();
-    let transport = cli.transport.unwrap_or(if cli.remote && isolated {
+    let transport = cli.transport.unwrap_or(if remote_mode && isolated {
         DaemonTransport::WebSocket
     } else {
         DaemonTransport::Tcp
     });
-    let remote = if cli.remote {
+    let remote = if remote_mode {
         if command != LifecycleCommand::Run
             || (!isolated && transport != DaemonTransport::Tcp)
             || (isolated && transport != DaemonTransport::WebSocket)
         {
             eprintln!(
-                "amarcode-daemon: --remote requires run; standard instances use TCP with an additional authenticated WebSocket listener"
+                "amarcode-daemon: --remote and --local require run; standard instances use TCP with an additional authenticated WebSocket listener"
             );
             std::process::exit(2);
         }
-        match amarcode_daemon::remote::prepare(!cli.no_tunnel) {
+        match amarcode_daemon::remote::prepare(!direct) {
             Ok(setup) => Some(setup),
             Err(error) => {
                 eprintln!("amarcode-daemon: {error}");
@@ -181,8 +190,8 @@ fn main() {
     } else {
         None
     };
-    let no_tunnel = cli.no_tunnel || !cli.remote;
-    async_main(command, transport, remote, no_tunnel, workspace);
+    let no_tunnel = direct || !remote_mode;
+    async_main(command, transport, remote, no_tunnel, listen, workspace);
 }
 
 fn async_main(
@@ -190,6 +199,7 @@ fn async_main(
     transport: DaemonTransport,
     remote: Option<amarcode_daemon::remote::Setup>,
     no_tunnel: bool,
+    listen: Option<ListenAddr>,
     workspace: Option<PathBuf>,
 ) {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -203,7 +213,7 @@ fn async_main(
         }
     };
     runtime.block_on(run_async_main(
-        command, transport, remote, no_tunnel, workspace,
+        command, transport, remote, no_tunnel, listen, workspace,
     ));
     // Cancellation handles normal work. Bound the final wait as well: Tokio
     // cannot abort a blocked foreign-library/system resolver call.
@@ -215,6 +225,7 @@ async fn run_async_main(
     transport: DaemonTransport,
     remote: Option<amarcode_daemon::remote::Setup>,
     no_tunnel: bool,
+    listen: Option<ListenAddr>,
     workspace: Option<PathBuf>,
 ) {
     if let LifecycleCommand::Ssh {
@@ -323,9 +334,9 @@ async fn run_async_main(
 
     let outcome = match remote {
         Some(setup) if config.transport == DaemonTransport::Tcp => {
-            amarcode_daemon::remote::run_shared(config.clone(), setup, no_tunnel).await
+            amarcode_daemon::remote::run_shared(config.clone(), setup, no_tunnel, listen).await
         }
-        Some(setup) => amarcode_daemon::remote::run(config.clone(), setup, no_tunnel).await,
+        Some(setup) => amarcode_daemon::remote::run(config.clone(), setup, no_tunnel, listen).await,
         None => run(config.clone()).await,
     };
     if let Err(err) = outcome {
@@ -477,16 +488,12 @@ mod tests {
     fn remote_accepts_a_workspace_without_breaking_lifecycle_commands() {
         for arguments in [
             vec!["amarcoded", "--remote", "."],
-            vec![
-                "amarcoded",
-                "--remote",
-                "project with spaces",
-                "--no-tunnel",
-            ],
-            vec!["amarcoded", "--no-tunnel", "--remote", "./project"],
+            vec!["amarcoded", "--local", "project with spaces"],
+            vec!["amarcoded", "./project", "--local"],
+            vec!["amarcoded", "--local=0.0.0.0", "./project"],
         ] {
             let cli = Cli::try_parse_from(arguments).unwrap();
-            assert!(cli.remote);
+            assert!(cli.remote || cli.local.is_some());
             assert!(cli.workspace.is_some());
             assert!(cli.command.is_none());
         }
@@ -494,6 +501,37 @@ mod tests {
         assert!(Cli::try_parse_from(["amarcoded", "--remote", "./one", "./two"]).is_err());
         let cli = Cli::try_parse_from(["amarcoded", "--remote"]).unwrap();
         assert!(cli.workspace.is_none());
+    }
+
+    #[test]
+    fn local_takes_an_optional_address_and_excludes_the_tunnel() {
+        use super::ListenAddr;
+        use std::net::{IpAddr, SocketAddr};
+        let parse = |arguments: &[&str]| Cli::try_parse_from(arguments).map(|cli| cli.local);
+        assert_eq!(parse(&["amarcoded", "--local"]).unwrap(), Some(None));
+        assert_eq!(
+            parse(&["amarcoded", "--local=0.0.0.0"]).unwrap(),
+            Some(Some(ListenAddr::Ip("0.0.0.0".parse::<IpAddr>().unwrap())))
+        );
+        assert_eq!(
+            parse(&["amarcoded", "--local=[::]"]).unwrap(),
+            Some(Some(ListenAddr::Ip("::".parse::<IpAddr>().unwrap())))
+        );
+        assert_eq!(
+            parse(&["amarcoded", "--local=100.64.0.1:9000"]).unwrap(),
+            Some(Some(ListenAddr::Socket(
+                "100.64.0.1:9000".parse::<SocketAddr>().unwrap()
+            )))
+        );
+        assert_eq!(parse(&["amarcoded"]).unwrap(), None);
+        for invalid in [
+            vec!["amarcoded", "--local=example.com"],
+            vec!["amarcoded", "--local=0.0.0.0:http"],
+            vec!["amarcoded", "--local", "--remote"],
+            vec!["amarcoded", "--remote", "--no-tunnel"],
+        ] {
+            assert!(Cli::try_parse_from(&invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[test]

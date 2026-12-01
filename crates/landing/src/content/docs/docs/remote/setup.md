@@ -48,7 +48,7 @@ instead; the environment takes precedence over the stored value.
 | ----------------------------------- | ---------------------- |
 | First start of a new installation   | Yes                    |
 | Later starts with the same identity | No                     |
-| `--no-tunnel` loopback mode         | No                     |
+| `--local` mode                      | No                     |
 
 A rejected code prints
 `Named tunnel enrollment was denied; set AMARCODE_TUNNEL_ENROLLMENT_CODE to the operator enrollment code`
@@ -137,8 +137,8 @@ If the daemon was already running, run `amarcoded restart` before `amarcoded tun
 Use this when you already have your own private network path:
 
 ```bash
-curl -fsSL https://amarcode.amarjay.com/install.sh | bash -s -- --no-tunnel
-amarcoded --remote --no-tunnel
+curl -fsSL https://amarcode.amarjay.com/install.sh | bash -s -- --local
+amarcoded --local
 ```
 
 The listener is `127.0.0.1:43721`. Keep it running and follow the

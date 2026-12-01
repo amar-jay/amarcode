@@ -17,7 +17,7 @@ impl Drop for Running {
     }
 }
 
-fn setup(root: &Path, connector_body: &str, no_tunnel: bool) -> (Command, std::net::SocketAddr) {
+fn setup(root: &Path, connector_body: &str, local: bool) -> (Command, std::net::SocketAddr) {
     let cloudflared = root.join("cloudflared");
     fs::write(
         &cloudflared,
@@ -37,7 +37,7 @@ fn setup(root: &Path, connector_body: &str, no_tunnel: bool) -> (Command, std::n
     drop(listener);
     let mut command = Command::new(env!("CARGO_BIN_EXE_amarcode-daemon"));
     command
-        .arg("--remote")
+        .arg(if local { "--local" } else { "--remote" })
         .env("AMARCODE_REMOTE_ROOT", root)
         .env("AMARCODE_DAEMON_ADDR", address.to_string())
         .env("AMARCODE_ACP_REGISTRY_SOURCE", "")
@@ -48,9 +48,6 @@ fn setup(root: &Path, connector_body: &str, no_tunnel: bool) -> (Command, std::n
         .env_remove("AMARCODE_WS_TLS_KEY")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if no_tunnel {
-        command.arg("--no-tunnel");
-    }
     (command, address)
 }
 
@@ -66,7 +63,7 @@ fn wait_for_exit(child: &mut Child) -> std::process::ExitStatus {
 }
 
 #[test]
-fn remote_no_tunnel_announces_loopback_and_stops_cleanly() {
+fn local_announces_loopback_and_stops_cleanly() {
     let root = tempfile::tempdir().unwrap();
     // Fake connector must never run in loopback mode.
     let body = "import os, pathlib\npathlib.Path(os.environ['AMARCODE_REMOTE_ROOT'], 'unexpected-tunnel').touch()";

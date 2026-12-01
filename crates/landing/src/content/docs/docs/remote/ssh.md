@@ -51,8 +51,10 @@ On the remote machine, [prepare loopback-only access](/docs/remote/setup/#loopba
 and start:
 
 ```sh
-amarcoded --remote --no-tunnel
+amarcoded --local
 ```
+
+`--local` listens on `127.0.0.1` without a tunnel.
 
 Keep it running. In another terminal on your own machine:
 

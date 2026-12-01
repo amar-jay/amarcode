@@ -273,7 +273,8 @@ process arguments. The daemon's application access token remains separate.
 Stop the connector, then run `amarcoded tunnel --rm` to revoke the allocation
 before purging the installation. Stopping a daemon keeps its allocation until
 the daily inactivity cleanup reclaims it after the seven-day grace period.
-Public access uses named tunnels exclusively; `--no-tunnel` stays loopback-only.
+Public access uses named tunnels exclusively; `--local`
+defaults to loopback and requires TLS for any other `--local=ADDR`.
 The browser accepts full named WSS URLs without any UI changes.
 
 The five-installation limit is administrative, not a Cloudflare tunnel quota.

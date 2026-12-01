@@ -103,7 +103,7 @@ def start_command(command, loopback_only=False):
     # Use the short name only if this exact installation is already discoverable.
     found = shutil.which('amarcoded')
     name = 'amarcoded' if found and Path(found).resolve() == command.resolve() else quote(str(command))
-    return name + ' --remote' + (' --no-tunnel' if loopback_only else '')
+    return name + (' --local' if loopback_only else ' --remote')
 
 
 def installation_summary(version, command, root, bun_bin, uv_bin, loopback_only, starting):
@@ -549,7 +549,7 @@ def main():
     parser = argparse.ArgumentParser(description='Install Amarcode with secure remote access and agent runtimes (Linux)')
     parser.add_argument('--version', help='Initial signed release; default: latest. Existing releases use the managed updater')
     access = parser.add_mutually_exclusive_group()
-    access.add_argument('--no-tunnel', '--ssh-only', dest='ssh_only', action='store_true', help='Set up authenticated loopback-only access without downloading a public connection helper')
+    access.add_argument('--local', '--ssh-only', dest='ssh_only', action='store_true', help='Set up authenticated loopback-only access without downloading a public connection helper')
     access.add_argument('--with-cloudflare', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--cloudflared-version', help='Install a specific official cloudflared release; default: latest')
     parser.add_argument('--bun-version', help='Official Bun release tag; default: latest')
@@ -557,7 +557,7 @@ def main():
     parser.add_argument('--bin-dir', type=Path, help='Optional additional command alias directory; the managed command always lives in the instance daemon/bin directory')
     parser.add_argument('--enrollment-code', help='Operator code required by the registry to enroll a new tunnel installation; also read from AMARCODE_TUNNEL_ENROLLMENT_CODE')
     parser.add_argument('--verbose', action='store_true', help='Show download details and installation paths')
-    parser.add_argument('--start', action='store_true', help='Start the daemon after installation and print its remote connection URL (loopback-only with --no-tunnel)')
+    parser.add_argument('--start', action='store_true', help='Start the daemon after installation and print its remote connection URL (loopback-only with --local)')
     parser.add_argument('--tunnel', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--no-service', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -582,7 +582,7 @@ def main():
     if enrollment_code and (len(enrollment_code) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in enrollment_code)):
         parser.error('Invalid enrollment code: use 1-512 printable characters')
     if enrollment_code and args.ssh_only:
-        parser.error('--enrollment-code is not used with --no-tunnel (loopback-only access does not enroll)')
+        parser.error('--enrollment-code is not used with --local (loopback-only access does not enroll)')
     manifest_url = REGISTRY + ('/v1/daemon/' + args.version + '/manifest.json' if args.version else '/v1/daemon/latest.json')
     data_home = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
     legacy = data_home / 'amarcode-remote'
@@ -706,7 +706,7 @@ def main():
     import shlex
     quote = lambda value: shlex.quote(str(value))
     # Existing helper paths continue to use the same native command and lifecycle.
-    for name, arguments in [('run.sh', '--remote --no-tunnel' if args.ssh_only else '--remote'), ('tunnel.sh', 'tunnel')]:
+    for name, arguments in [('run.sh', '--local' if args.ssh_only else '--remote'), ('tunnel.sh', 'tunnel')]:
         launcher = root / name
         private_write(launcher, '#!/bin/sh\nset -eu\n' +
                       'export PATH=' + quote(os.pathsep.join(tool_bin_dirs)) + ':"$PATH"\n' +
@@ -722,7 +722,7 @@ def main():
         os.environ['AMARCODE_WS_TOKEN_FILE'] = str(token_path)
         os.environ['PATH'] = os.pathsep.join([str(bin_dir)] + tool_bin_dirs + [os.environ.get('PATH', '')])
         sys.stdout.flush()
-        os.execv(str(command), [str(command)] + (['--remote', '--no-tunnel'] if args.ssh_only else ['--remote']))
+        os.execv(str(command), [str(command)] + (['--local'] if args.ssh_only else ['--remote']))
 
 
 if __name__ == '__main__':

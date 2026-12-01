@@ -1,10 +1,12 @@
-//! Foreground remote mode, with named Cloudflare access or private loopback access.
+//! Foreground remote mode, with named Cloudflare access or a directly listening
+//! authenticated WebSocket (`--local`).
 use crate::{App, Config, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::{IsTerminal, Write},
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -17,6 +19,45 @@ use tokio::{
 
 /// Updates Worker origin that allocates persistent named tunnels.
 pub const REMOTE_ALLOCATOR_ORIGIN: &str = "https://updates.amarcode.amarjay.com";
+
+/// Address given to `--local=ADDR`. A bare IP keeps the configured port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenAddr {
+    Ip(IpAddr),
+    Socket(SocketAddr),
+}
+
+impl std::str::FromStr for ListenAddr {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        if let Ok(address) = value.parse() {
+            return Ok(Self::Socket(address));
+        }
+        let ip = value
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .unwrap_or(value);
+        ip.parse().map(Self::Ip).map_err(|_| {
+            "expected an IP address or IP:PORT, e.g. 0.0.0.0 or 100.64.0.1:43721".to_owned()
+        })
+    }
+}
+
+impl ListenAddr {
+    fn apply(self, configured: &str) -> String {
+        match self {
+            Self::Socket(address) => address.to_string(),
+            Self::Ip(ip) => {
+                let port = configured
+                    .parse::<SocketAddr>()
+                    .or_else(|_| crate::config::DEFAULT_WS_DAEMON_ADDR.parse())
+                    .map_or(43721, |address| address.port());
+                SocketAddr::new(ip, port).to_string()
+            }
+        }
+    }
+}
 
 #[derive(Default, Deserialize)]
 pub struct Setup {
@@ -114,7 +155,7 @@ pub fn prepare(require_tunnel: bool) -> Result<Setup> {
     let setup: Setup = match fs::read(root.join("remote.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(error) if !require_tunnel && error.kind() == std::io::ErrorKind::NotFound => Setup::default(),
-        Err(_) => return Err(Error::msg("Remote setup is missing or unreadable; use an existing remote installation, or --remote --no-tunnel with a configured token file")),
+        Err(_) => return Err(Error::msg("Remote setup is missing or unreadable; use an existing remote installation, or --local with a configured token file")),
     };
     if require_tunnel
         && setup
@@ -191,8 +232,16 @@ pub fn access_config(local: &Config, setup: &Setup) -> Result<Config> {
     Ok(remote)
 }
 
-pub async fn run_shared(local: Config, setup: Setup, no_tunnel: bool) -> Result<()> {
-    let remote = access_config(&local, &setup)?;
+pub async fn run_shared(
+    local: Config,
+    setup: Setup,
+    no_tunnel: bool,
+    listen: Option<ListenAddr>,
+) -> Result<()> {
+    let mut remote = access_config(&local, &setup)?;
+    if let Some(listen) = listen {
+        remote.daemon_addr = listen.apply(&remote.daemon_addr);
+    }
     validate(&remote, no_tunnel)?;
     let listener = crate::rpc::websocket::Listener::bind(&remote).await?;
     let app = App::new(local).await?;
@@ -372,7 +421,7 @@ async fn check_health_with_origin(remote: &Config, origin: Option<OriginTls>) ->
     Ok(())
 }
 
-fn announce_loopback(config: &Config) -> Result<()> {
+fn announce_listener(config: &Config) -> Result<()> {
     let token_path = config
         .ws_token_file
         .as_deref()
@@ -382,10 +431,41 @@ fn announce_loopback(config: &Config) -> Result<()> {
         config.daemon_addr,
         token_path.display()
     );
+    let address: SocketAddr = config
+        .daemon_addr
+        .parse()
+        .map_err(|_| Error::msg("Invalid remote daemon address"))?;
+    if address.ip().is_unspecified() {
+        println!(
+            "Remote URL: wss://<this host's DNS name or IP>:{}/rpc (must match the TLS certificate)",
+            address.port()
+        );
+    } else if !address.ip().is_loopback() {
+        println!("Remote URL: wss://{address}/rpc");
+    }
     Ok(())
 }
 
 pub fn validate(config: &Config, no_tunnel: bool) -> Result<()> {
+    let address: SocketAddr = config
+        .daemon_addr
+        .parse()
+        .map_err(|_| Error::msg("Invalid remote daemon address"))?;
+    if config.transport != crate::config::DaemonTransport::WebSocket || address.port() == 0 {
+        return Err(Error::msg(
+            "Remote mode requires a WebSocket listener with a fixed port",
+        ));
+    }
+    if !no_tunnel && !address.ip().is_loopback() {
+        return Err(Error::msg(
+            "The Cloudflare tunnel requires a loopback listener; use --local=ADDR to accept connections on another address",
+        ));
+    }
+    if !address.ip().is_loopback() && config.ws_tls_cert.is_none() {
+        return Err(Error::msg(format!(
+            "Listening on {address} requires TLS; set AMARCODE_WS_TLS_CERT and AMARCODE_WS_TLS_KEY"
+        )));
+    }
     config.validate()?;
     if !no_tunnel {
         crate::security::Policy::load()?.require_tunnel_allowed()?;
@@ -395,27 +475,18 @@ pub fn validate(config: &Config, no_tunnel: bool) -> Result<()> {
             ));
         }
     }
-    let address: std::net::SocketAddr = config
-        .daemon_addr
-        .parse()
-        .map_err(|_| Error::msg("Invalid remote daemon address"))?;
-    if config.transport != crate::config::DaemonTransport::WebSocket
-        || !address.ip().is_loopback()
-        || address.port() == 0
-    {
-        return Err(Error::msg(
-            "Remote mode requires a loopback WebSocket listener with a fixed port",
-        ));
-    }
-    if no_tunnel && address.ip() != std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) {
-        return Err(Error::msg(
-            "--remote --no-tunnel requires 127.0.0.1 for private loopback access",
-        ));
-    }
     Ok(())
 }
 
-pub async fn run(config: Config, setup: Setup, no_tunnel: bool) -> Result<()> {
+pub async fn run(
+    mut config: Config,
+    setup: Setup,
+    no_tunnel: bool,
+    listen: Option<ListenAddr>,
+) -> Result<()> {
+    if let Some(listen) = listen {
+        config.daemon_addr = listen.apply(&config.daemon_addr);
+    }
     validate(&config, no_tunnel)?;
     crate::rpc::websocket::load_token(
         config
@@ -458,7 +529,7 @@ async fn finish(
             .ok_or_else(|| Error::msg("Remote access token file is not configured"))?;
         let token = crate::rpc::websocket::load_token(token_path)?;
         let Some(cloudflared) = cloudflared else {
-            announce_loopback(&config)?;
+            announce_listener(&config)?;
             return (&mut server)
                 .await
                 .map_err(|error| Error::msg(error.to_string()))?;

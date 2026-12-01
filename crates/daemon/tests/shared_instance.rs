@@ -130,7 +130,7 @@ async fn local_and_remote_share_state_and_access_survives_restarts() {
     assert_eq!(get["result"]["acp_event_retention_days"], 9);
     let mut second = command(base.path(), &port(), &port());
     let output = second
-        .args(["--remote", "--no-tunnel"])
+        .arg("--local")
         .stderr(Stdio::piped())
         .output()
         .unwrap();
@@ -911,7 +911,7 @@ async fn remote_workspace_is_shared_by_clients_without_changing_the_data_directo
     let mut daemon = Process(
         command(base.path(), &local, &remote)
             .current_dir(base.path())
-            .args(["--remote", "project with spaces", "--no-tunnel"])
+            .args(["--local", "project with spaces"])
             .spawn()
             .unwrap(),
     );
@@ -964,9 +964,8 @@ fn invalid_remote_workspace_fails_before_remote_setup_or_database_creation() {
     std::fs::write(&file, "not a folder").unwrap();
     for path in [file, base.path().join("missing")] {
         let result = command(base.path(), &port(), &port())
-            .arg("--remote")
+            .arg("--local")
             .arg(path)
-            .arg("--no-tunnel")
             .stderr(Stdio::piped())
             .output()
             .unwrap();

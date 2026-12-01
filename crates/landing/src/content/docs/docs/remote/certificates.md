@@ -114,6 +114,11 @@ IP address, not a DNS name. Clients use, for example,
 The certificate file should include the server certificate and necessary
 intermediates. The private key must match it and be private to the service user.
 
+To run the standard remote daemon this way instead of a custom instance, keep the
+TLS variables above and pass the address on the command line:
+`amarcoded --local=10.0.0.20`. A bare `--local` listens on `127.0.0.1` only;
+any other address, including `0.0.0.0`, is refused unless TLS is configured.
+
 If you need a new token file, create it once on the host:
 
 ```sh

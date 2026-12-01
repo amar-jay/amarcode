@@ -87,7 +87,7 @@ try:
         env.update(AMARCODE_REMOTE_ROOT=str(daemon_root), AMARCODE_ACP_REGISTRY_SOURCE="",
             AMARCODE_DAEMON_ADDR=f"127.0.0.1:{port}", HOME=str(root), SHELL="/bin/sh",
             DISPLAY=":54321", XAUTHORITY=str(root / "wrong-daemon-authority"))
-        daemon = start([binary, "--remote", "--no-tunnel"], env=env,
+        daemon = start([binary, "--local"], env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         wait_until(lambda: connected(("127.0.0.1", port)), "Daemon did not start")
         url = f"ws://127.0.0.1:{port}/rpc"
