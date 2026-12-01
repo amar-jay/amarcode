@@ -52,6 +52,10 @@ fn main() {
                         params.pointer("/clientCapabilities/terminal"),
                         Some(&json!(true))
                     );
+                    assert_eq!(
+                        params.pointer("/clientCapabilities/_meta/terminal_output_delta"),
+                        Some(&json!(true))
+                    );
                 }
                 let supports_images =
                     std::env::var("AMARCODE_MOCK_IMAGE_SUPPORT").is_ok_and(|value| value == "1");

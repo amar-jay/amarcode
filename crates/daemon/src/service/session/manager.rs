@@ -255,7 +255,15 @@ impl SessionManager {
                     "elicitation": {
                         "form": {}
                     },
-                    "terminal": true
+                    "terminal": true,
+                    // Agents that run commands themselves (Claude, Codex) only
+                    // send a display terminal through this `_meta` extension;
+                    // without it Claude falls back to a markdown code block.
+                    // Delta mode matches the UI: `terminal_output_delta`
+                    // appends, `terminal_output` replaces.
+                    "_meta": {
+                        "terminal_output_delta": true
+                    }
                 },
                 "clientInfo": {
                     "name": "amarcode-daemon",
