@@ -40,9 +40,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 portable-pty = "0.9"
-rpassword = "7"
 crossterm = "0.29"
 tempfile = "3"
+dialoguer = { version = "0.12", default-features = false, features = ["password"] }
+indicatif = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.30", features = ["signal", "fs"] }

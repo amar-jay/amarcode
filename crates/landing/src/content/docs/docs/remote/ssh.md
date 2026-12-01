@@ -140,7 +140,7 @@ amarcoded scp -r :project ./backup   # download a folder as ./backup
 - If the target is an existing folder, files go into it; otherwise the copy takes the target's name. Several sources need an existing folder as the target.
 - Folders need `-r`. File permissions are kept. Symlinked folders inside a copied folder are skipped, so a link loop can't make a copy endless.
 - A file is written beside its destination and renamed into place, so an interrupted copy never leaves a half-written file over the old one.
-- `-q` prints only errors.
+- In a terminal, a progress bar shows each source's bytes, speed and time left, then a line per finished source. In scripts, it prints one line per file instead. `-q` prints only errors.
 
 It uses the same connection as `amarcoded ssh`, with the same token, certificates and E2EE settings. Without `--url`, it uses the last session (and says which). Pass `--url wss://your-host/rpc` (and `--token-file`) to copy to another machine. Both sides need a version that includes `amarcoded scp`.
 

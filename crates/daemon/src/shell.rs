@@ -63,16 +63,13 @@ pub(crate) async fn open_session(
                 eprintln!("Using {} (last session)", last.url);
                 (last.url, Some(last.token))
             }
-            Some(last) if confirm(&format!("Reconnect to {}? [Y/n] ", last.url))? => {
+            Some(last) if crate::cli_ui::confirm(&format!("Reconnect to {}?", last.url), true)? => {
                 (last.url, Some(last.token))
             }
-            _ => {
-                eprint!("Remote daemon URL: ");
-                std::io::stderr().flush()?;
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                (terminal_url(&line)?, None)
-            }
+            _ => (
+                terminal_url(&crate::cli_ui::input("Remote daemon URL")?)?,
+                None,
+            ),
         },
     };
     let token_file = token_file.or_else(|| {
@@ -290,21 +287,8 @@ fn write_last_session(path: &std::path::Path, last: &LastSession) -> Result<()> 
     Ok(())
 }
 
-fn confirm(question: &str) -> Result<bool> {
-    eprint!("{question}");
-    std::io::stderr().flush()?;
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
-    Ok(matches!(
-        line.trim().to_ascii_lowercase().as_str(),
-        "" | "y" | "yes"
-    ))
-}
-
 fn prompt_token() -> Result<String> {
-    Ok(rpassword::prompt_password("Daemon access token: ")?
-        .trim()
-        .to_owned())
+    crate::cli_ui::password("Daemon access token")
 }
 
 fn validate_token(token: &str) -> Result<()> {

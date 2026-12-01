@@ -30,6 +30,7 @@ pub use app::App;
 pub use config::Config;
 pub use error::{Error, Result};
 
+pub mod cli_ui;
 pub mod shell;
 pub mod transfer;
 

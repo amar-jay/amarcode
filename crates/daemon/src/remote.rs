@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{IsTerminal, Write},
+    io::Write,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -954,72 +954,8 @@ pub async fn remove_named() -> Result<()> {
     Ok(())
 }
 
-struct TunnelProgress {
-    message: Arc<Mutex<Option<String>>>,
-    animation: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl TunnelProgress {
-    fn new() -> Self {
-        let message = Arc::new(Mutex::new(None::<String>));
-        let animation =
-            if std::io::stderr().is_terminal() && std::env::var("TERM").as_deref() != Ok("dumb") {
-                let state = Arc::clone(&message);
-                Some(tokio::spawn(async move {
-                    let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                    let started = tokio::time::Instant::now();
-                    let mut frame = 0;
-                    let mut ticks = tokio::time::interval(Duration::from_millis(90));
-                    loop {
-                        ticks.tick().await;
-                        // Rendering and clearing share this lock: no frame can be
-                        // written after finish(), including on errors or Ctrl+C.
-                        let current = state.lock().unwrap();
-                        if let Some(text) = current.as_ref() {
-                            let mut stderr = std::io::stderr().lock();
-                            let _ = write!(
-                                stderr,
-                                "\r\x1b[2K{} {} ({:.0}s)",
-                                frames[frame % frames.len()],
-                                text,
-                                started.elapsed().as_secs_f64()
-                            );
-                            let _ = stderr.flush();
-                            frame += 1;
-                        }
-                    }
-                }))
-            } else {
-                None
-            };
-        Self { message, animation }
-    }
-
-    fn set(&self, text: &str) {
-        if self.animation.is_some() {
-            *self.message.lock().unwrap() = Some(text.into());
-        } else {
-            eprintln!("{text}");
-        }
-    }
-
-    fn finish(&self) {
-        let mut current = self.message.lock().unwrap();
-        *current = None;
-        if let Some(animation) = &self.animation {
-            animation.abort();
-            let mut stderr = std::io::stderr().lock();
-            let _ = write!(stderr, "\r\x1b[2K");
-            let _ = stderr.flush();
-        }
-    }
-}
-
-impl Drop for TunnelProgress {
-    fn drop(&mut self) {
-        self.finish();
-    }
-}
+/// The tunnel setup status line: a spinner on a terminal, plain lines otherwise.
+type TunnelProgress = crate::cli_ui::Spinner;
 
 async fn run_named(
     config: &Config,

@@ -50,6 +50,9 @@ pub enum Frame {
     Source {
         kind: Kind,
         name: String,
+        /// Total bytes to come, for the progress bar (absent from older daemons).
+        #[serde(default)]
+        total: Option<u64>,
     },
     Dir {
         path: String,
@@ -74,6 +77,19 @@ pub struct Totals {
     /// Directory symlinks and special files, which are not copied.
     pub skipped: u64,
 }
+
+/// What a copy reports as it goes, for progress display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress<'a> {
+    /// A file is starting.
+    File { path: &'a str, size: u64 },
+    /// More of the current file has been copied.
+    Bytes(u64),
+    /// The file is complete.
+    Done { path: &'a str, size: u64 },
+}
+
+pub type OnProgress<'a> = dyn FnMut(Progress<'_>) + Send + 'a;
 
 pub async fn send_frame<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
@@ -177,7 +193,7 @@ fn rel_string(path: &Path) -> Result<String> {
 pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     root: &Path,
-    on_file: &mut (dyn FnMut(&str, u64) + Send),
+    progress: &mut OnProgress<'_>,
 ) -> Result<Totals> {
     let mut totals = Totals::default();
     let mut pending = vec![PathBuf::new()];
@@ -229,6 +245,10 @@ pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
                 },
             )
             .await?;
+            progress(Progress::File {
+                path: &rel_text,
+                size,
+            });
             let mut file = tokio::fs::File::open(&path).await?;
             let mut left = size;
             let mut buffer = vec![0; CHUNK];
@@ -246,10 +266,14 @@ pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
                     .await
                     .map_err(|e| Error::msg(format!("Connection failed: {e}")))?;
                 left -= read as u64;
+                progress(Progress::Bytes(read as u64));
             }
             totals.files += 1;
             totals.bytes += size;
-            on_file(&rel_text, size);
+            progress(Progress::Done {
+                path: &rel_text,
+                size,
+            });
         } else {
             totals.skipped += 1;
         }
@@ -264,7 +288,7 @@ pub async fn send_tree<S: AsyncRead + AsyncWrite + Unpin>(
 pub async fn receive_tree<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
     root: &Path,
-    on_file: &mut (dyn FnMut(&str, u64) + Send),
+    progress: &mut OnProgress<'_>,
 ) -> Result<Totals> {
     let mut totals = Totals::default();
     loop {
@@ -304,6 +328,7 @@ pub async fn receive_tree<S: AsyncRead + AsyncWrite + Unpin>(
                     name.to_string_lossy(),
                     uuid::Uuid::new_v4().simple()
                 ));
+                progress(Progress::File { path: &path, size });
                 let result = async {
                     let mut file = tokio::fs::File::create(&temporary).await.map_err(|e| {
                         Error::msg(format!("Cannot write {}: {e}", target.display()))
@@ -317,6 +342,7 @@ pub async fn receive_tree<S: AsyncRead + AsyncWrite + Unpin>(
                                 }
                                 file.write_all(&bytes).await?;
                                 left -= bytes.len() as u64;
+                                progress(Progress::Bytes(bytes.len() as u64));
                             }
                             Some(Ok(Message::Text(text))) => {
                                 return Err(match serde_json::from_str(&text) {
@@ -348,11 +374,37 @@ pub async fn receive_tree<S: AsyncRead + AsyncWrite + Unpin>(
                 result?;
                 totals.files += 1;
                 totals.bytes += size;
-                on_file(&path, size);
+                progress(Progress::Done { path: &path, size });
             }
             _ => return Err(Error::msg("Unexpected file transfer message")),
         }
     }
+}
+
+/// Bytes a copy of `root` will send, skipping what `send_tree` skips.
+pub async fn tree_size(root: &Path) -> Result<u64> {
+    let mut total = 0;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let metadata = tokio::fs::metadata(&path).await?;
+        if metadata.is_dir() {
+            if path != root
+                && tokio::fs::symlink_metadata(&path)
+                    .await?
+                    .file_type()
+                    .is_symlink()
+            {
+                continue;
+            }
+            let mut entries = tokio::fs::read_dir(&path).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                pending.push(entry.path());
+            }
+        } else if metadata.is_file() {
+            total += metadata.len();
+        }
+    }
+    Ok(total)
 }
 
 /// The remote side's view of a path: `~` and relative paths start at home.
@@ -423,7 +475,7 @@ pub fn source_name(path: &Path) -> Result<String> {
 pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut WebSocketStream<S>,
 ) -> Result<()> {
-    let mut none = |_: &str, _: u64| {};
+    let mut none = |_: Progress<'_>| {};
     while let Some(frame) = next_frame(socket).await? {
         match frame {
             Frame::Put {
@@ -468,6 +520,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                     &Frame::Source {
                         kind,
                         name: source_name(&root)?,
+                        total: Some(tree_size(&root).await?),
                     },
                 )
                 .await?;
@@ -538,11 +591,6 @@ pub async fn scp(
     let mut socket = crate::shell::open_session(url, token_file, false, "/files").await?;
     let started = std::time::Instant::now();
     let mut total = Totals::default();
-    let report = |label: &str, size: u64| {
-        if !quiet {
-            eprintln!("{label}  {}", human(size));
-        }
-    };
     for source in &paths {
         let totals = if upload {
             let local = Path::new(source);
@@ -552,6 +600,7 @@ pub async fn scp(
                 Kind::File
             };
             let name = source_name(local)?;
+            let size = tree_size(local).await?;
             send_frame(
                 &mut socket,
                 &Frame::Put {
@@ -565,10 +614,10 @@ pub async fn scp(
             let Frame::Ready { path } = expect_frame(&mut socket).await? else {
                 return Err(Error::msg("Unexpected reply from the daemon"));
             };
-            let mut on_file = |rel: &str, size: u64| {
-                report(&labelled(&path, rel), size);
-            };
-            let totals = send_tree(&mut socket, local, &mut on_file).await?;
+            let mut meter = Meter::new(&name, &path, Some(size), quiet);
+            let totals = send_tree(&mut socket, local, &mut |event| meter.update(event)).await;
+            meter.finish(totals.as_ref().ok());
+            let totals = totals?;
             let Frame::Ok = expect_frame(&mut socket).await? else {
                 return Err(Error::msg("Unexpected reply from the daemon"));
             };
@@ -583,15 +632,14 @@ pub async fn scp(
                 },
             )
             .await?;
-            let Frame::Source { kind, name } = expect_frame(&mut socket).await? else {
+            let Frame::Source { kind, name, total } = expect_frame(&mut socket).await? else {
                 return Err(Error::msg("Unexpected reply from the daemon"));
             };
             let root = destination(Path::new(&target), &name, kind, into).await?;
-            let shown = root.display().to_string();
-            let mut on_file = |rel: &str, size: u64| {
-                report(&labelled(&shown, rel), size);
-            };
-            receive_tree(&mut socket, &root, &mut on_file).await?
+            let mut meter = Meter::new(&name, &root.display().to_string(), total, quiet);
+            let totals = receive_tree(&mut socket, &root, &mut |event| meter.update(event)).await;
+            meter.finish(totals.as_ref().ok());
+            totals?
         };
         total.files += totals.files;
         total.bytes += totals.bytes;
@@ -618,6 +666,71 @@ pub async fn scp(
         }
     }
     Ok(())
+}
+
+/// Live progress for one source: a byte bar on a terminal (current file as
+/// its message), plain per-file lines otherwise, and a summary line when done.
+struct Meter {
+    bar: indicatif::ProgressBar,
+    known: bool,
+    destination: String,
+    quiet: bool,
+    plain: bool,
+}
+
+impl Meter {
+    fn new(name: &str, destination: &str, total: Option<u64>, quiet: bool) -> Self {
+        let plain = !crate::cli_ui::interactive();
+        let bar = if quiet || plain {
+            indicatif::ProgressBar::hidden()
+        } else {
+            crate::cli_ui::transfer_bar(total.unwrap_or(0), name)
+        };
+        Self {
+            bar,
+            known: total.is_some(),
+            destination: destination.to_owned(),
+            quiet,
+            plain,
+        }
+    }
+
+    fn update(&mut self, event: Progress<'_>) {
+        match event {
+            Progress::File { path, size } => {
+                // Without a total from an older daemon, grow it file by file.
+                if !self.known {
+                    self.bar.inc_length(size);
+                }
+                // A single file is already named by the bar's prefix.
+                if !path.is_empty() {
+                    self.bar.set_message(path.to_owned());
+                }
+            }
+            Progress::Bytes(bytes) => self.bar.inc(bytes),
+            Progress::Done { path, size } => {
+                if self.plain && !self.quiet {
+                    eprintln!("{}  {}", labelled(&self.destination, path), human(size));
+                }
+            }
+        }
+    }
+
+    fn finish(&self, totals: Option<&Totals>) {
+        self.bar.finish_and_clear();
+        if let (Some(totals), false, false) = (totals, self.quiet, self.plain) {
+            eprintln!(
+                "{}  {}{}",
+                self.destination,
+                human(totals.bytes),
+                if totals.files == 1 {
+                    String::new()
+                } else {
+                    format!(" in {} files", totals.files)
+                }
+            );
+        }
+    }
 }
 
 fn labelled(root: &str, rel: &str) -> String {
@@ -697,12 +810,20 @@ mod tests {
         let mut receiver = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
         let root = source.path().join("tree");
         let dest = target.path().join("copy");
-        let (mut on_sent, mut on_received) = (|_: &str, _: u64| {}, |_: &str, _: u64| {});
+        let mut events = Vec::new();
+        let mut on_sent = |_: Progress<'_>| {};
+        let mut on_received = |event: Progress<'_>| {
+            if let Progress::Bytes(bytes) = event {
+                events.push(bytes)
+            }
+        };
         let (sent, received) = tokio::join!(
             send_tree(&mut sender, &root, &mut on_sent),
             receive_tree(&mut receiver, &dest, &mut on_received)
         );
         let (sent, received) = (sent.unwrap(), received.unwrap());
+        assert_eq!(events.iter().sum::<u64>(), received.bytes);
+        assert_eq!(tree_size(&root).await.unwrap(), sent.bytes);
         assert_eq!(sent.files, received.files);
         assert_eq!(sent.bytes, received.bytes);
         assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"alpha");
@@ -745,7 +866,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(receive_tree(&mut receiver, &dest, &mut |_, _| {})
+        assert!(receive_tree(&mut receiver, &dest, &mut |_| {})
             .await
             .is_err());
         assert!(!target.path().join("escaped").exists());
