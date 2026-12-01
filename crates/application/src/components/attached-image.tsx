@@ -1,7 +1,10 @@
 import { daemonApi } from "@/api";
 import { MessageDetail, MessagePart } from "@/types";
-import { FileTextIcon, LoaderCircle } from "lucide-react";
+import { isWeb } from "@/lib/platform";
+import { notify } from "@/lib/notify";
+import { ExternalLink, FileTextIcon, LoaderCircle } from "lucide-react";
 import { useState, useEffect } from "react";
+import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "./ui/dialog";
 
 export type StoredImagePart = {
@@ -9,6 +12,51 @@ export type StoredImagePart = {
   filename?: string | null;
   mediaType: string;
 };
+
+async function openStoredAttachment(
+  chatId: string,
+  attachmentId: string,
+  filename?: string | null,
+) {
+  let popup: Window | null = null;
+  try {
+    if (isWeb) {
+      popup = window.open("", "_blank");
+      if (!popup) {
+        throw new Error("Allow pop-ups to open this attachment.");
+      }
+    } else {
+      await daemonApi.openAttachmentInDefaultApp(
+        chatId,
+        attachmentId,
+        filename,
+      );
+      return;
+    }
+
+    const attachment = await daemonApi.getAttachment(chatId, attachmentId);
+    const bytes = Uint8Array.from(atob(attachment.data), (character) =>
+      character.charCodeAt(0),
+    );
+    const url = URL.createObjectURL(
+      new Blob([bytes], { type: attachment.media_type }),
+    );
+    const openedWindow = popup;
+    const cleanup = window.setInterval(() => {
+      if (openedWindow.closed) {
+        window.clearInterval(cleanup);
+        URL.revokeObjectURL(url);
+      }
+    }, 1_000);
+    openedWindow.location.replace(url);
+  } catch (error) {
+    popup?.close();
+    notify(
+      error instanceof Error ? error.message : "Could not open attachment.",
+      "error",
+    );
+  }
+}
 
 function StoredImage({
   chatId,
@@ -19,7 +67,15 @@ function StoredImage({
 }) {
   const [source, setSource] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [opening, setOpening] = useState(false);
+
+  const openImage = async () => {
+    setOpening(true);
+    await openStoredAttachment(chatId, image.attachmentId, image.filename);
+    setOpening(false);
+  };
 
   useEffect(() => {
     let active = true;
@@ -49,6 +105,28 @@ function StoredImage({
       </div>
     );
   }
+  if (previewFailed) {
+    return (
+      <div className="flex h-28 w-40 flex-col items-center justify-center gap-2 rounded-lg border text-xs text-muted-foreground">
+        <span>Preview unavailable</span>
+        <Button
+          aria-label={`Open ${image.filename || "attached image"}`}
+          disabled={opening}
+          onClick={() => void openImage()}
+          size="sm"
+          title={isWeb ? "Open in a new tab" : "Open with the default app"}
+          variant="ghost"
+        >
+          {opening ? (
+            <LoaderCircle className="size-3 animate-spin" />
+          ) : (
+            <ExternalLink className="size-3" />
+          )}
+          Open
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className="h-40 max-w-64 overflow-hidden rounded-lg border bg-muted">
       {source ? (
@@ -63,6 +141,7 @@ function StoredImage({
                 alt={image.filename || "Pasted image"}
                 className="size-full object-contain"
                 src={source}
+                onError={() => setPreviewFailed(true)}
               />
             </button>
           </DialogTrigger>
@@ -106,6 +185,7 @@ function StoredImage({
               alt={image.filename || "Pasted image"}
               className="size-full object-contain"
               src={source}
+              onError={() => setPreviewFailed(true)}
             />
           </DialogContent>
         </Dialog>
@@ -185,14 +265,54 @@ export function AttachedFiles({ item }: { item: MessageDetail }) {
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {files.map((file) => (
-        <div
-          className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-sm"
+        <StoredFileAttachment
+          chatId={item.message.chat_id}
           key={file.attachmentId}
-        >
-          <FileTextIcon className="size-4 text-muted-foreground" />
-          <span>{file.filename || "Text attachment"}</span>
-        </div>
+          file={file}
+        />
       ))}
+    </div>
+  );
+}
+
+function StoredFileAttachment({
+  chatId,
+  file,
+}: {
+  chatId: string;
+  file: StoredFilePart;
+}) {
+  const [opening, setOpening] = useState(false);
+  const label = file.filename || "Text attachment";
+
+  const open = async () => {
+    setOpening(true);
+    await openStoredAttachment(chatId, file.attachmentId, file.filename);
+    setOpening(false);
+  };
+
+  return (
+    <div className="flex items-center gap-1.5 rounded-md border px-2 py-1 text-sm">
+      <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
+      <span className="max-w-56 truncate" title={label}>
+        {label}
+      </span>
+      <Button
+        aria-label={`Open ${label}`}
+        className="h-6 gap-1 px-1.5"
+        disabled={opening}
+        onClick={() => void open()}
+        size="sm"
+        title={isWeb ? "Open in a new tab" : "Open with the default app"}
+        variant="ghost"
+      >
+        {opening ? (
+          <LoaderCircle className="size-3 animate-spin" />
+        ) : (
+          <ExternalLink className="size-3" />
+        )}
+        <span>Open</span>
+      </Button>
     </div>
   );
 }

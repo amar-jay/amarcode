@@ -81,6 +81,7 @@ pub fn run() {
             commands::chats::list_acp_events_for_chat,
             commands::chats::list_agent_runs_for_chat,
             commands::chats::get_attachment,
+            commands::chats::open_attachment,
             commands::chats::update_chat,
             commands::chats::delete_chat,
             commands::sessions::discover_commands,

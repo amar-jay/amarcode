@@ -318,6 +318,12 @@ export const daemonApi = {
     attachmentId: string,
   ): Promise<GetAttachmentResult> =>
     invoke("get_attachment", { chatId, attachmentId }),
+  openAttachmentInDefaultApp: (
+    chatId: string,
+    attachmentId: string,
+    filename?: string | null,
+  ): Promise<void> =>
+    nativeInvoke("open_attachment", { chatId, attachmentId, filename }),
   updateChat: (chatId: string, changes: { title: string }): Promise<Chat> =>
     invoke("update_chat", { params: { chat_id: chatId, ...changes } }),
   transcribeAudio: (
