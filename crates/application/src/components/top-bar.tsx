@@ -1,6 +1,7 @@
 import { chatHeaderHostAtom, chatSearchVisibleAtom } from "@/state/chat-header";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { isWeb } from "@/lib/platform";
+import { disconnectWeb } from "@/lib/web-connections";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
@@ -111,7 +112,7 @@ export function TopBar() {
             <button
               type="button"
               className="px-3 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => window.location.reload()}
+              onClick={() => disconnectWeb()}
             >
               Disconnect
             </button>

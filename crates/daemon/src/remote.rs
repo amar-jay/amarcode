@@ -1213,7 +1213,12 @@ async fn run_assignment(
                             })
                         {
                             progress.finish();
-                            println!("Remote URL: {}\nAccess token: {token}", assignment.url);
+                            println!(
+                                "Remote URL: {}\nAccess token: {token}\nOpen in browser: {}/#url={}&token={token}",
+                                assignment.url,
+                                crate::rpc::web_auth::WEB_ORIGIN,
+                                assignment.url
+                            );
                             return Ok::<(), Error>(());
                         }
                     }

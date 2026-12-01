@@ -1,5 +1,6 @@
 import { AgentSetupDialog } from "@/components/agent-setup-dialog";
 import { isWeb } from "@/lib/platform";
+import { disconnectWeb } from "@/lib/web-connections";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import MainPromptInput from "@/components/main-prompt-input";
@@ -238,7 +239,7 @@ export default function App() {
           onRetry={retryDaemon}
           onInstall={() => void installDaemon()}
           onCloseApplication={() =>
-            isWeb ? window.location.reload() : void getCurrentWindow().close()
+            isWeb ? disconnectWeb() : void getCurrentWindow().close()
           }
         />
       )}

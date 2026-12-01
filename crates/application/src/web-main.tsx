@@ -1,23 +1,60 @@
 import { StrictMode, Suspense, lazy, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  connectBrowserDaemon,
   disconnectBrowserDaemon,
+  normalizeRemoteUrl,
 } from "@/lib/browser-daemon";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  activeSession,
+  launchLink,
+  openSession,
+  savedConnections,
+} from "@/lib/web-connections";
+import {
+  WebConnectScreen,
+  type WebConnectTarget,
+} from "@/components/web-connect-screen";
 import "./index.css";
 
 const WebApp = lazy(() => import("./web-app"));
 document.documentElement.dataset.style = "ember";
+
+/**
+ * What to connect to on load: a launch link first (removed from the address
+ * bar so the token is not left in history), then this tab's session.
+ */
+function initialTarget(): WebConnectTarget {
+  const link = launchLink(window.location);
+  if (link.present)
+    history.replaceState(history.state, "", window.location.pathname);
+  if (link.url) {
+    let token = link.token;
+    if (!token)
+      try {
+        const url = normalizeRemoteUrl(link.url);
+        token = savedConnections().find((item) => item.url === url)?.token;
+      } catch {
+        // Shown as a connection error once the user submits the form.
+      }
+    return {
+      url: link.url,
+      connecting: token ? openSession(link.url, token, true) : undefined,
+    };
+  }
+  const session = activeSession();
+  if (!session) return {};
+  const keep = savedConnections().some(
+    (item) => item.url === session.url && item.token === session.token,
+  );
+  return {
+    url: session.url,
+    connecting: openSession(session.url, session.token, keep),
+  };
+}
+const initial = initialTarget();
+
 function RemoteWeb() {
   const [connected, setConnected] = useState(false);
-  const [url, setUrl] = useState(
-    () => localStorage.getItem("amarcode-web-url") ?? "",
-  );
-  const [token, setToken] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   if (connected)
     return (
       <Suspense
@@ -31,71 +68,10 @@ function RemoteWeb() {
       </Suspense>
     );
   return (
-    <main className="flex min-h-dvh w-full items-center justify-center bg-background p-6 text-foreground">
-      <form
-        className="w-full max-w-sm space-y-5"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (busy) return;
-          setBusy(true);
-          setError(null);
-          try {
-            await connectBrowserDaemon(url, token);
-            setToken("");
-            setConnected(true);
-          } catch (cause) {
-            setError(
-              cause instanceof Error ? cause.message : "Could not connect.",
-            );
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <div className="space-y-2">
-          <img src="/acp-mark.svg" alt="" className="size-8" />
-          <h1 className="text-xl font-medium">Amarcode remote</h1>
-          <p className="text-sm text-muted-foreground">
-            Connect to the daemon running on your remote machine.
-          </p>
-        </div>
-        <label className="block space-y-2 text-sm">
-          <span>Daemon URL</span>
-          <Input
-            type="url"
-            autoComplete="url"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="https://updates.amarcode.amarjay.com/r/…"
-            required
-            disabled={busy}
-          />
-        </label>
-        <label className="block space-y-2 text-sm">
-          <span>Access token</span>
-          <Input
-            type="password"
-            autoComplete="off"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            required
-            disabled={busy}
-          />
-        </label>
-        <p className="text-xs text-muted-foreground">
-          Your token stays in this tab’s memory. Reloading or disconnecting
-          requires signing in again.
-        </p>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        <Button type="submit" className="w-full" disabled={busy}>
-          {busy ? "Connecting…" : "Connect"}
-        </Button>
-      </form>
-    </main>
+    <WebConnectScreen
+      initial={initial}
+      onConnected={() => setConnected(true)}
+    />
   );
 }
 window.addEventListener("pagehide", disconnectBrowserDaemon);

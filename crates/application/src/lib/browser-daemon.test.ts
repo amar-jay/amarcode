@@ -101,7 +101,6 @@ describe("remote browser transport", () => {
   it("connects directly to a named hostname without resolving through a Worker", async () => {
     const url = "wss://m-installation.example.com/rpc";
     await connectBrowserDaemon(url, token);
-    expect(storage.get("amarcode-web-url")).toBe(url);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith(
       new URL("https://m-installation.example.com/web/session"),
@@ -121,10 +120,9 @@ describe("remote browser transport", () => {
   it("authenticates with tickets and stores no token", async () => {
     await connectBrowserDaemon("https://daemon.example", token);
     expect(browserConnection().hasToken).toBe(true);
-    expect([...storage.keys()].sort()).toEqual([
-      "amarcode-connection-scope",
-      "amarcode-web-url",
-    ]);
+    // Saving connections (and, if the user opts in, tokens) is the connect
+    // screen's job; the transport itself stores only the scope.
+    expect([...storage.keys()]).toEqual(["amarcode-connection-scope"]);
     expect([...storage.values()].join()).not.toContain(token);
     expect(fetch).toHaveBeenCalledWith(
       new URL("https://daemon.example/web/session"),

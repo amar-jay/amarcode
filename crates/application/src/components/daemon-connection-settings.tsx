@@ -1,4 +1,5 @@
 import { isWeb } from "@/lib/platform";
+import { disconnectWeb } from "@/lib/web-connections";
 import { useEffect, useId, useState } from "react";
 import { daemonApi, type DaemonConnectionInfo } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -62,7 +63,7 @@ export function DaemonConnectionSettings() {
       <div className="space-y-3 text-sm">
         <p>Connected to your remote daemon.</p>
         <p className="break-all text-xs text-muted-foreground">{saved?.url}</p>
-        <Button variant="outline" onClick={() => window.location.reload()}>
+        <Button variant="outline" onClick={() => disconnectWeb()}>
           Disconnect / switch connection
         </Button>
       </div>

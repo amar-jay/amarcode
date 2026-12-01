@@ -201,8 +201,6 @@ export async function connectBrowserDaemon(url: string, token: string) {
       "amarcode-connection-scope",
       `web-${Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("")}`,
     );
-    // Remember only the public address. Credentials never enter browser storage.
-    localStorage.setItem("amarcode-web-url", normalized);
     return health;
   } catch (error) {
     disconnectBrowserDaemon();

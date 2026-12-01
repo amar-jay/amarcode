@@ -61,4 +61,8 @@ client-certificate setup. See [encryption and trust](/docs/remote/security/).
 
 For the ordinary browser-enabled connection mode, open [Amarcode remote](https://remote.amarcode.amarjay.com), paste the daemon’s Remote URL and access token, and choose **Connect**. Use an up-to-date daemon with browser access support.
 
-Projects and agents run on the remote machine. Your token stays in the tab’s memory; reload or disconnect to clear it. You can reconnect using the same URL and token while that daemon remains available.
+Projects and agents run on the remote machine. Reloading the tab reconnects; **Disconnect** or closing the tab ends the session.
+
+Connections you have used are listed under **Recent connections**: choose one to reconnect, or the bin icon to forget it. With **Remember the token on this device** checked, the token is saved in this browser so reconnecting takes one click; unchecked, only the URL is saved. Don't save tokens on shared computers.
+
+A tunnelled daemon also prints an **Open in browser** link of the form `https://remote.amarcode.amarjay.com/#url=<Remote URL>&token=<access token>`, which connects straight away. The part after `#` is never sent to the web server, and the page removes it from the address bar and history before connecting. `?url=<Remote URL>` alone fills in the URL (and connects, if this browser saved its token).
