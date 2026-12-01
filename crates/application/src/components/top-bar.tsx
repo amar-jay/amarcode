@@ -5,6 +5,8 @@ import { disconnectWeb } from "@/lib/web-connections";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
+  LogOut,
+  MessageSquareText,
   Minus,
   PanelRightClose,
   PanelRightOpen,
@@ -78,7 +80,7 @@ export function TopBar() {
           className="flex h-full min-w-0 flex-1 items-center"
         />
         {live && !searchVisible && (
-          <div className="pointer-events-none absolute inset-y-0 left-1/2 flex max-w-[30vw] -translate-x-1/2 items-center justify-center bg-sidebar px-2 select-none">
+          <div className="pointer-events-none absolute inset-y-0 left-1/2 hidden max-w-[30vw] -translate-x-1/2 items-center justify-center bg-sidebar px-2 select-none md:flex">
             <ChatStateIndicators
               loading={live.loading}
               isWorking={isWorking}
@@ -91,31 +93,54 @@ export function TopBar() {
           {workspaceMaximized && (
             <button
               type="button"
-              className="flex h-9 items-center gap-2 px-3 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="relative flex h-9 items-center gap-2 px-3 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
               onClick={() => {
                 setWorkspaceMaximized(false);
                 if (!workspacePinned) setSheetOpen(false);
               }}
+              aria-label={
+                live?.pendingRequest
+                  ? "Agent needs attention · Return to chat"
+                  : "Return to chat"
+              }
+              title="Return to chat"
             >
               {live?.pendingRequest && (
                 <span
-                  className="size-2 rounded-full bg-orange-500"
+                  className="absolute top-2 right-2 size-2 rounded-full bg-orange-500 md:static"
                   aria-hidden="true"
                 />
               )}
-              {live?.pendingRequest
-                ? "Agent needs attention · Return to chat"
-                : "Return to chat"}
+              {/* Icon only on phones, where the top bar is narrow. */}
+              <MessageSquareText
+                className="size-4 md:hidden"
+                aria-hidden="true"
+              />
+              <span className="hidden md:inline">
+                {live?.pendingRequest
+                  ? "Agent needs attention · Return to chat"
+                  : "Return to chat"}
+              </span>
             </button>
           )}
           {isWeb && (
-            <button
-              type="button"
-              className="px-3 text-xs text-muted-foreground hover:text-foreground"
-              onClick={() => disconnectWeb()}
-            >
-              Disconnect
-            </button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className="flex h-9 items-center gap-1.5 px-3 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  onClick={() => disconnectWeb()}
+                  aria-label="Disconnect"
+                >
+                  <LogOut className="size-4" aria-hidden="true" />
+                  {/* Icon only on phones, where the top bar is narrow. */}
+                  <span className="hidden md:inline">Disconnect</span>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="md:hidden">
+                Disconnect
+              </TooltipContent>
+            </Tooltip>
           )}
           <Tooltip>
             <TooltipTrigger asChild>
