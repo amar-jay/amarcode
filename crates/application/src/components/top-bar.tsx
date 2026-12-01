@@ -1,6 +1,7 @@
 import { chatHeaderHostAtom, chatSearchVisibleAtom } from "@/state/chat-header";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { isWeb } from "@/lib/platform";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
@@ -32,6 +33,7 @@ export function TopBar() {
   const setHeaderHost = useSetAtom(chatHeaderHostAtom);
   const { openMobile } = useSidebar();
   const [sheetOpen, setSheetOpen] = useAtom(sidePanelOpenAtom);
+  const isMobile = useIsMobile();
   const [workspaceMaximized, setWorkspaceMaximized] = useAtom(
     sidePanelMaximizedAtom,
   );
@@ -88,7 +90,7 @@ export function TopBar() {
           </div>
         )}
         <div className="flex h-full">
-          {workspaceMaximized && (
+          {workspaceMaximized && !isMobile && (
             <button
               type="button"
               className="relative flex h-9 items-center gap-2 px-3 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"

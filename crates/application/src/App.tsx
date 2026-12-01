@@ -1,5 +1,6 @@
 import { AgentSetupDialog } from "@/components/agent-setup-dialog";
 import { isWeb } from "@/lib/platform";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { disconnectWeb } from "@/lib/web-connections";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -73,7 +74,9 @@ export default function App() {
   const [palette, setPalette] = useAtom(paletteAtom);
   const [settingsOpen, setSettingsOpen] = useAtom(settingsOpenAtom);
   const workspacePath = useAtomValue(workspacePathAtom);
-  const workspaceMaximized = useAtomValue(sidePanelMaximizedAtom);
+  // Maximizing only applies beside the chat; phones always overlay the panel.
+  const isMobile = useIsMobile();
+  const workspaceMaximized = useAtomValue(sidePanelMaximizedAtom) && !isMobile;
   const setWorkspaceMaximized = useSetAtom(sidePanelMaximizedAtom);
   const setWorkspaceOpen = useSetAtom(sidePanelOpenAtom);
   const workspacePinned = useAtomValue(sidePanelPinnedAtom);

@@ -5,6 +5,7 @@ import {
   FilePenLine,
   Files,
   FoldVertical,
+  ArrowLeft,
   GitBranch,
   GitCompareArrows,
   Search,
@@ -53,15 +54,18 @@ import {
 import { useAppCommands } from "@/hooks/use-app-shortcuts";
 import { shortcutHint } from "@/lib/app-shortcuts";
 import { WorkspaceSearch } from "./workspace-search";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 interface AppSidePanelProps {
   workspacePath: string;
 }
 function AppSidePanel({ workspacePath }: AppSidePanelProps) {
+  const isMobile = useIsMobile();
   const [sheetOpen, setSheetOpen] = useAtom(sidePanelOpenAtom);
   const [pinned, setPinned] = useAtom(sidePanelPinnedAtom);
   const [maximized, setMaximized] = useAtom(sidePanelMaximizedAtom);
-  const docked = pinned || maximized;
+  // A phone has no room beside the chat: the panel always overlays it there.
+  const docked = !isMobile && (pinned || maximized);
   const PanelTitle = docked ? "h2" : SheetTitle;
   const [fileOpenRequest, setFileOpenRequest] = useAtom(
     workspaceFileOpenRequestAtom,
@@ -431,6 +435,87 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
     "close-workspace": { enabled: sheetOpen, run: () => setSheetOpen(false) },
   });
 
+  const navigatorContent =
+    navigatorView === "search" ? (
+      <WorkspaceSearch
+        key={workspacePath}
+        workspacePath={workspacePath}
+        active={sheetOpen}
+        refreshRevision={searchRefreshRevision}
+        onFindInFile={
+          selectedComparison === undefined &&
+          editor.document?.loaded &&
+          !editor.document.loading
+            ? () => findInEditorRef.current?.()
+            : undefined
+        }
+        mode={searchMode}
+        onModeChange={setSearchMode}
+        barHost={searchBarHost}
+        onClose={() => setNavigatorView("files")}
+        onSelect={(path, line) => {
+          workspaceFileTree.setSelectedPath(path);
+          setSelectedComparison(undefined);
+          setSelectedLine(line);
+        }}
+      />
+    ) : navigatorView === "files" ? (
+      <WorkspaceFileTree
+        {...workspaceFileTree}
+        changes={changesByPath}
+        searchQuery=""
+        setSelectedPath={selectPath}
+      />
+    ) : (
+      <WorkspaceChangedFiles
+        changes={changes}
+        isLoading={changesLoading}
+        searchQuery=""
+        selectedPath={workspaceFileTree.selectedPath}
+        selectedComparison={selectedComparison}
+        setSelectedPath={selectPath}
+        onStage={stageFile}
+        onUnstage={unstageFile}
+        changingStagePath={changingStagePath}
+        commitMessage={commitMessage}
+        onCommitMessageChange={setCommitMessage}
+        onStageAll={stageAllFiles}
+        stagingAll={stagingAll}
+        onCommit={commitChanges}
+        committing={committing}
+        validWorkspace={workspaceFileTree.validWorkspace}
+      />
+    );
+
+  const selectedFileView =
+    selectedComparison === undefined ? (
+      <WorkspaceEditor
+        key={`${workspacePath}:${workspaceFileTree.selectedPath}`}
+        reloadRef={reloadEditorRef}
+        saveRef={saveEditorRef}
+        findRef={findInEditorRef}
+        controller={editor}
+        toolbarHost={toolbarHost}
+        selectedLine={selectedLine}
+        onSaved={() => {
+          void refreshChanges();
+          void workspaceFileTree.refresh();
+        }}
+      />
+    ) : (
+      <WorkspaceDiffViewer
+        selectedPath={workspaceFileTree.selectedPath}
+        comparison={selectedComparison}
+        selectedLine={selectedLine}
+        workspacePath={workspacePath}
+        setDiff={setDiff}
+        diff={diff}
+        refreshRevision={searchRefreshRevision}
+        quietRevision={diffRevision}
+        expanded={diffExpanded}
+      />
+    );
+
   return (
     <Sheet open={sheetOpen} onOpenChange={setSheetOpen} modal={false}>
       {/* Keep resize drags from being treated as outside clicks by the sheet. */}
@@ -439,11 +524,12 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
           data-workspace-panel
           docked={docked}
           side="right"
-          resizable={!maximized}
+          resizable={!maximized && !isMobile}
           style={maximized ? { width: "100%" } : undefined}
           onPointerDownOutside={(event) => event.preventDefault()}
           className={cn(
             "min-w-[min(24rem,100%)]",
+            "max-md:!w-[calc(100vw-1px)] max-md:!max-w-none max-md:!min-w-0",
             maximized
               ? "w-full max-w-none!"
               : pinned
@@ -464,99 +550,124 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
               />
             ) : (
               <>
-            <PanelTitle
-              className={cn(
-                "flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden text-xs font-bold",
-                workspaceFileTree.selectedPath && "max-w-[25%]",
-              )}
-            >
-              <span className="truncate">{dirName || ""}</span>
-              {branchName && (
-                <span
-                  className="inline-flex min-w-0 max-w-24 shrink items-center gap-1 rounded bg-muted px-1.5 py-[3.5px] font-mono text-[0.65rem] font-normal text-muted-foreground"
-                  title={`Git branch: ${branchName}`}
-                >
-                  <GitBranch className="size-3 shrink-0" />
-                  <span className="truncate">{branchName}</span>
-                </span>
-              )}
-            </PanelTitle>
-            {workspaceFileTree.selectedPath && (
-              <div className="flex min-w-0 flex-1 items-center justify-center gap-1">
-                <FileCode2
-                  className={cn(
-                    "size-3.5 shrink-0 text-muted-foreground",
-                    diff?.status === "M" && diff?.comparison === "Unstaged"
-                      ? "text-orange-500"
-                      : diff?.status === "M" && diff?.comparison === "Staged"
-                        ? "text-green-500"
-                        : "",
-                  )}
-                />
-                <span
-                  className="min-w-0 truncate font-mono text-xs"
-                  title={workspaceFileTree.selectedPath}
-                >
-                  {workspaceFileTree.selectedPath || ""}
-                </span>
-                {editor.dirtyDocuments.some(
-                  (document) =>
-                    document.workspace === workspacePath &&
-                    document.path === workspaceFileTree.selectedPath,
-                ) && (
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-orange-500"
-                    title="Unsaved changes"
-                  />
-                )}
-                <WorkspaceToolbarButton
-                  disabled={!isGitRepository}
-                  label={
-                    !isGitRepository
-                      ? "Diff requires a Git repository"
-                      : selectedComparison === undefined
-                        ? "Show unstaged diff"
-                        : "Edit working file"
-                  }
-                  onClick={() =>
-                    setSelectedComparison(
-                      selectedComparison === undefined ? "unstaged" : undefined,
-                    )
-                  }
-                >
-                  {selectedComparison === undefined ? (
-                    <FileDiff className="size-3.5" />
-                  ) : (
-                    <FilePenLine className="size-3.5" />
-                  )}
-                </WorkspaceToolbarButton>
-                {selectedComparison !== undefined && (
+                {isMobile && workspaceFileTree.selectedPath && (
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="size-6 shrink-0"
-                    onClick={() => setDiffExpanded((expanded) => !expanded)}
-                    aria-pressed={diffExpanded}
-                    aria-label={
-                      diffExpanded
-                        ? "Collapse unchanged lines"
-                        : "Show entire file"
-                    }
-                    title={
-                      diffExpanded
-                        ? "Collapse unchanged lines"
-                        : "Show entire file"
-                    }
+                    className="shrink-0"
+                    aria-label="Back to files"
+                    title="Back to files"
+                    onClick={() => workspaceFileTree.setSelectedPath(undefined)}
                   >
-                    {diffExpanded ? (
-                      <FoldVertical className="size-3.5" />
-                    ) : (
-                      <UnfoldVertical className="size-3.5" />
-                    )}
+                    <ArrowLeft className="size-3.5" />
                   </Button>
                 )}
-              </div>
-            )}
+                <PanelTitle
+                  className={cn(
+                    "flex min-w-0 flex-1 flex-row items-center gap-1 overflow-hidden text-xs font-bold",
+                    workspaceFileTree.selectedPath && "max-w-[25%]",
+                    // On a phone the open file's name takes the whole title row.
+                    isMobile && workspaceFileTree.selectedPath && "sr-only",
+                  )}
+                >
+                  <span className="truncate">{dirName || ""}</span>
+                  {branchName && (
+                    <span
+                      className="inline-flex min-w-0 max-w-24 shrink items-center gap-1 rounded bg-muted px-1.5 py-[3.5px] font-mono text-[0.65rem] font-normal text-muted-foreground"
+                      title={`Git branch: ${branchName}`}
+                    >
+                      <GitBranch className="size-3 shrink-0" />
+                      <span className="truncate">{branchName}</span>
+                    </span>
+                  )}
+                </PanelTitle>
+                {workspaceFileTree.selectedPath && (
+                  <div
+                    className={cn(
+                      "flex min-w-0 flex-1 items-center gap-1",
+                      !isMobile && "justify-center",
+                    )}
+                  >
+                    <FileCode2
+                      className={cn(
+                        "size-3.5 shrink-0 text-muted-foreground",
+                        diff?.status === "M" && diff?.comparison === "Unstaged"
+                          ? "text-orange-500"
+                          : diff?.status === "M" &&
+                              diff?.comparison === "Staged"
+                            ? "text-green-500"
+                            : "",
+                      )}
+                    />
+                    <span
+                      className="min-w-0 truncate font-mono text-xs"
+                      title={workspaceFileTree.selectedPath}
+                    >
+                      {/* Phones show just the file name; the path is in the title. */}
+                      {(isMobile
+                        ? workspaceFileTree.selectedPath.split("/").at(-1)
+                        : workspaceFileTree.selectedPath) || ""}
+                    </span>
+                    {editor.dirtyDocuments.some(
+                      (document) =>
+                        document.workspace === workspacePath &&
+                        document.path === workspaceFileTree.selectedPath,
+                    ) && (
+                      <span
+                        className="size-1.5 shrink-0 rounded-full bg-orange-500"
+                        title="Unsaved changes"
+                      />
+                    )}
+                    <WorkspaceToolbarButton
+                      disabled={!isGitRepository}
+                      label={
+                        !isGitRepository
+                          ? "Diff requires a Git repository"
+                          : selectedComparison === undefined
+                            ? "Show unstaged diff"
+                            : "Edit working file"
+                      }
+                      onClick={() =>
+                        setSelectedComparison(
+                          selectedComparison === undefined
+                            ? "unstaged"
+                            : undefined,
+                        )
+                      }
+                    >
+                      {selectedComparison === undefined ? (
+                        <FileDiff className="size-3.5" />
+                      ) : (
+                        <FilePenLine className="size-3.5" />
+                      )}
+                    </WorkspaceToolbarButton>
+                    {selectedComparison !== undefined && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="size-6 shrink-0"
+                        onClick={() => setDiffExpanded((expanded) => !expanded)}
+                        aria-pressed={diffExpanded}
+                        aria-label={
+                          diffExpanded
+                            ? "Collapse unchanged lines"
+                            : "Show entire file"
+                        }
+                        title={
+                          diffExpanded
+                            ? "Collapse unchanged lines"
+                            : "Show entire file"
+                        }
+                      >
+                        {diffExpanded ? (
+                          <FoldVertical className="size-3.5" />
+                        ) : (
+                          <UnfoldVertical className="size-3.5" />
+                        )}
+                      </Button>
+                    )}
+                  </div>
+                )}
               </>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-0">
@@ -667,45 +778,52 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
                   )}
                 />
               </Button>
-              <span aria-hidden="true" className="mx-1 h-3 w-px bg-border" />
-              <Button
-                variant={pinned ? "secondary" : "ghost"}
-                size="icon-sm"
-                onClick={() => setPinned((value) => !value)}
-                aria-pressed={pinned}
-                aria-label={
-                  pinned ? "Unpin workspace panel" : "Pin workspace panel"
-                }
-                title={`${pinned ? "Unpin workspace panel" : "Pin workspace panel"} (${shortcutHint("pin-workspace")})`}
-              >
-                {pinned ? (
-                  <PinOff className="size-3.5" />
-                ) : (
-                  <Pin className="size-3.5" />
-                )}
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setMaximized((value) => !value)}
-                aria-pressed={maximized}
-                aria-label={
-                  maximized
-                    ? `Restore workspace panel (${shortcutHint("maximize-workspace")})`
-                    : `Maximize workspace panel (${shortcutHint("maximize-workspace")})`
-                }
-                title={
-                  maximized
-                    ? `Restore workspace panel (${shortcutHint("maximize-workspace")})`
-                    : `Maximize workspace panel (${shortcutHint("maximize-workspace")})`
-                }
-              >
-                {maximized ? (
-                  <Minimize2 className="size-3.5" />
-                ) : (
-                  <Maximize2 className="size-3.5" />
-                )}
-              </Button>
+              {!isMobile && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="mx-1 h-3 w-px bg-border"
+                  />
+                  <Button
+                    variant={pinned ? "secondary" : "ghost"}
+                    size="icon-sm"
+                    onClick={() => setPinned((value) => !value)}
+                    aria-pressed={pinned}
+                    aria-label={
+                      pinned ? "Unpin workspace panel" : "Pin workspace panel"
+                    }
+                    title={`${pinned ? "Unpin workspace panel" : "Pin workspace panel"} (${shortcutHint("pin-workspace")})`}
+                  >
+                    {pinned ? (
+                      <PinOff className="size-3.5" />
+                    ) : (
+                      <Pin className="size-3.5" />
+                    )}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => setMaximized((value) => !value)}
+                    aria-pressed={maximized}
+                    aria-label={
+                      maximized
+                        ? `Restore workspace panel (${shortcutHint("maximize-workspace")})`
+                        : `Maximize workspace panel (${shortcutHint("maximize-workspace")})`
+                    }
+                    title={
+                      maximized
+                        ? `Restore workspace panel (${shortcutHint("maximize-workspace")})`
+                        : `Maximize workspace panel (${shortcutHint("maximize-workspace")})`
+                    }
+                  >
+                    {maximized ? (
+                      <Minimize2 className="size-3.5" />
+                    ) : (
+                      <Maximize2 className="size-3.5" />
+                    )}
+                  </Button>
+                </>
+              )}
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -718,102 +836,46 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
             </div>
           </SheetHeader>
 
-          <ResizablePanelGroup
-            orientation="horizontal"
-            className="min-h-0 flex-1 border-t"
-          >
-            <ResizablePanel
-              defaultSize="256px"
-              minSize="180px"
-              maxSize="450px"
-              groupResizeBehavior="preserve-pixel-size"
+          {isMobile ? (
+            <div className="flex min-h-0 flex-1 flex-col border-t">
+              {/* One view at a time: the file replaces the list; Back returns
+                  to the same files, changes, or search results. */}
+              {workspaceFileTree.selectedPath ? (
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  {selectedFileView}
+                </div>
+              ) : (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  {navigatorContent}
+                </div>
+              )}
+            </div>
+          ) : (
+            <ResizablePanelGroup
+              orientation="horizontal"
+              className="min-h-0 flex-1 border-t"
             >
-              <div className="flex size-full min-h-0 flex-col">
-                {navigatorView === "search" ? (
-                  <WorkspaceSearch
-                    key={workspacePath}
-                    workspacePath={workspacePath}
-                    active={sheetOpen}
-                    refreshRevision={searchRefreshRevision}
-                    onFindInFile={
-                      selectedComparison === undefined &&
-                      editor.document?.loaded &&
-                      !editor.document.loading
-                        ? () => findInEditorRef.current?.()
-                        : undefined
-                    }
-                    mode={searchMode}
-                    onModeChange={setSearchMode}
-                    barHost={searchBarHost}
-                    onClose={() => setNavigatorView("files")}
-                    onSelect={(path, line) => {
-                      workspaceFileTree.setSelectedPath(path);
-                      setSelectedComparison(undefined);
-                      setSelectedLine(line);
-                    }}
-                  />
-                ) : navigatorView === "files" ? (
-                  <WorkspaceFileTree
-                    {...workspaceFileTree}
-                    changes={changesByPath}
-                    searchQuery=""
-                    setSelectedPath={selectPath}
-                  />
-                ) : (
-                  <WorkspaceChangedFiles
-                    changes={changes}
-                    isLoading={changesLoading}
-                    searchQuery=""
-                    selectedPath={workspaceFileTree.selectedPath}
-                    selectedComparison={selectedComparison}
-                    setSelectedPath={selectPath}
-                    onStage={stageFile}
-                    onUnstage={unstageFile}
-                    changingStagePath={changingStagePath}
-                    commitMessage={commitMessage}
-                    onCommitMessageChange={setCommitMessage}
-                    onStageAll={stageAllFiles}
-                    stagingAll={stagingAll}
-                    onCommit={commitChanges}
-                    committing={committing}
-                    validWorkspace={workspaceFileTree.validWorkspace}
-                  />
-                )}
-              </div>
-            </ResizablePanel>
-            <ResizableHandle withHandle />
-            {!!workspaceFileTree.selectedPath && (
-              <ResizablePanel minSize="0px" className="min-h-0 overflow-hidden">
-                {selectedComparison === undefined ? (
-                  <WorkspaceEditor
-                    key={`${workspacePath}:${workspaceFileTree.selectedPath}`}
-                    reloadRef={reloadEditorRef}
-                    saveRef={saveEditorRef}
-                    findRef={findInEditorRef}
-                    controller={editor}
-                    toolbarHost={toolbarHost}
-                    selectedLine={selectedLine}
-                    onSaved={() => {
-                      void refreshChanges();
-                      void workspaceFileTree.refresh();
-                    }}
-                  />
-                ) : (
-                  <WorkspaceDiffViewer
-                    selectedPath={workspaceFileTree.selectedPath}
-                    comparison={selectedComparison}
-                    selectedLine={selectedLine}
-                    workspacePath={workspacePath}
-                    setDiff={setDiff}
-                    diff={diff}
-                    refreshRevision={searchRefreshRevision}
-                    quietRevision={diffRevision}
-                    expanded={diffExpanded}
-                  />
-                )}
+              <ResizablePanel
+                defaultSize="256px"
+                minSize="180px"
+                maxSize="450px"
+                groupResizeBehavior="preserve-pixel-size"
+              >
+                <div className="flex size-full min-h-0 flex-col">
+                  {navigatorContent}
+                </div>
               </ResizablePanel>
-            )}
-          </ResizablePanelGroup>
+              <ResizableHandle withHandle />
+              {!!workspaceFileTree.selectedPath && (
+                <ResizablePanel
+                  minSize="0px"
+                  className="min-h-0 overflow-hidden"
+                >
+                  {selectedFileView}
+                </ResizablePanel>
+              )}
+            </ResizablePanelGroup>
+          )}
         </SheetContent>
       )}
     </Sheet>
