@@ -66,3 +66,13 @@ Projects and agents run on the remote machine. Reloading the tab reconnects; **D
 Connections you have used are listed under **Recent connections**: choose one to reconnect, or the bin icon to forget it. With **Remember the token on this device** checked, the token is saved in this browser so reconnecting takes one click; unchecked, only the URL is saved. Don't save tokens on shared computers.
 
 A tunnelled daemon also prints an **Open in browser** link of the form `https://remote.amarcode.amarjay.com/#url=<Remote URL>&token=<access token>`, which connects straight away. The part after `#` is never sent to the web server, and the page removes it from the address bar and history before connecting. `?url=<Remote URL>` alone fills in the URL (and connects, if this browser saved its token).
+
+### Install as an app
+
+Amarcode remote can be installed as a standalone app, with its own icon and window and no browser bar:
+
+- **Android (Chrome):** menu → **Install app** (or **Add to Home screen**).
+- **iPhone and iPad (Safari):** Share → **Add to Home Screen**.
+- **Desktop (Chrome, Edge):** the install icon in the address bar.
+
+The installed app keeps its own recent connections, so with a remembered token reconnecting is one tap. Without a connection it still opens to the connect screen; agents and projects need the daemon to be reachable.

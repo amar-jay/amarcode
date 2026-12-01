@@ -74,6 +74,22 @@ function RemoteWeb() {
     />
   );
 }
+// Installed app (PWA): the service worker only exists in the deployed build.
+if (import.meta.env.PROD && "serviceWorker" in navigator)
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+// Match the phone's status bar / app title bar to the light or dark theme.
+const themeColor = document.querySelector<HTMLMetaElement>(
+  'meta[name="theme-color"]',
+);
+if (themeColor)
+  new MutationObserver(() => {
+    themeColor.content = getComputedStyle(document.body).backgroundColor;
+  }).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class", "data-style"],
+  });
 window.addEventListener("pagehide", disconnectBrowserDaemon);
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) window.location.reload();
