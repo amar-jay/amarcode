@@ -656,7 +656,7 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
                 size="icon-sm"
                 variant="ghost"
                 aria-label="Refresh workspace, search, and current file"
-                title={`Refresh workspace, search, and current file (${shortcutHint("refresh")})`}
+                title={`Refresh (${shortcutHint("refresh")})`}
               >
                 <RotateCcw
                   className={cn(

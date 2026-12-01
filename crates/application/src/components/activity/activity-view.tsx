@@ -79,8 +79,12 @@ function AgentRunTimeline({
     >
       <div className="flex items-center justify-between border-b px-6 py-1.5 text-[10px] text-muted-foreground">
         <span className="font-medium uppercase tracking-wider">Agent runs</span>
-        <span className="font-mono tabular-nums">
-          {runs.length} runs · {durationLabel(timeline.activeDuration)} active
+        <span
+          className="font-mono tabular-nums"
+          title="Session duration measures how long agent sessions stayed open, not active working time."
+        >
+          {runs.length} runs · {durationLabel(timeline.activeDuration)} session
+          time
           {timeline.elapsedDuration > timeline.activeDuration * 2 && (
             <> across {durationLabel(timeline.elapsedDuration)}</>
           )}

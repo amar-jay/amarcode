@@ -1313,7 +1313,8 @@ export const PromptInputButton = ({
   const tooltipContent =
     typeof tooltip === "string" ? tooltip : tooltip.content;
   const shortcut = typeof tooltip === "string" ? undefined : tooltip.shortcut;
-  const side = typeof tooltip === "string" ? "top" : (tooltip.side ?? "top");
+  const side =
+    typeof tooltip === "string" ? "bottom" : (tooltip.side ?? "bottom");
 
   return (
     <Tooltip>
