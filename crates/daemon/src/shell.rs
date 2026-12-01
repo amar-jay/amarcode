@@ -20,13 +20,99 @@ fn terminal_url(value: &str) -> Result<String> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || !matches!(url.path(), "" | "/" | "/rpc" | "/terminal")
+        || !matches!(url.path(), "" | "/" | "/rpc" | "/terminal" | "/files")
     {
         return Err(Error::msg("Use wss:// for remote access (ws:// is allowed only on loopback), without credentials or query parameters"));
     }
     url.set_path("/terminal");
     Ok(url.into())
 }
+/// The daemon URL for another authenticated route (`/terminal` or `/files`).
+fn route_url(terminal_url: &str, route: &str) -> Result<String> {
+    let mut url =
+        reqwest::Url::parse(terminal_url).map_err(|_| Error::msg("Invalid daemon URL"))?;
+    url.set_path(route);
+    Ok(url.into())
+}
+
+/// Connects to `route` on a daemon, shared by `amarcoded ssh` and `scp`.
+///
+/// Without a URL it uses the last session: `ask` confirms it first (ssh);
+/// otherwise it says which daemon it is using (scp). A saved token is reused
+/// for the same daemon, re-asked once if rejected, and a successful connection
+/// becomes the new last session.
+pub(crate) async fn open_session(
+    url: Option<String>,
+    token_file: Option<PathBuf>,
+    ask: bool,
+    route: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>,
+> {
+    let session_file = last_session_path();
+    let saved = session_file.as_deref().and_then(read_last_session);
+    let (url, saved_token) = match url {
+        // An explicit URL reuses the saved token only if it is the same daemon.
+        Some(url) => {
+            let url = terminal_url(&url)?;
+            let token = saved.filter(|s| s.url == url).map(|s| s.token);
+            (url, token)
+        }
+        None => match saved {
+            Some(last) if !ask => {
+                eprintln!("Using {} (last session)", last.url);
+                (last.url, Some(last.token))
+            }
+            Some(last) if confirm(&format!("Reconnect to {}? [Y/n] ", last.url))? => {
+                (last.url, Some(last.token))
+            }
+            _ => {
+                eprint!("Remote daemon URL: ");
+                std::io::stderr().flush()?;
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                (terminal_url(&line)?, None)
+            }
+        },
+    };
+    let token_file = token_file.or_else(|| {
+        if saved_token.is_some() {
+            None
+        } else {
+            std::env::var_os("AMARCODE_WS_TOKEN_FILE").map(PathBuf::from)
+        }
+    });
+    let reused = token_file.is_none() && saved_token.is_some();
+    let mut token = match (token_file, saved_token) {
+        (Some(path), _) => crate::rpc::websocket::load_token(&path)?,
+        (None, Some(token)) => token,
+        (None, None) => prompt_token()?,
+    };
+    validate_token(&token)?;
+    let target = route_url(&url, route)?;
+    let socket = match open_terminal(&target, &token).await {
+        Ok(socket) => socket,
+        // The saved token may have been rotated: ask once for the current one.
+        Err(error) if reused => {
+            eprintln!("Could not connect with the saved token ({error}).");
+            token = prompt_token()?;
+            validate_token(&token)?;
+            open_terminal(&target, &token).await?
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(path) = &session_file {
+        let last = LastSession {
+            url: url.clone(),
+            token: token.clone(),
+        };
+        if let Err(error) = write_last_session(path, &last) {
+            eprintln!("Could not remember this session: {error}");
+        }
+    }
+    Ok(socket)
+}
+
 struct RawMode;
 impl Drop for RawMode {
     fn drop(&mut self) {
@@ -56,62 +142,7 @@ pub async fn connect(
         },
     };
     let mut forwarding = crate::x11::Mux::new();
-    let session_file = last_session_path();
-    let saved = session_file.as_deref().and_then(read_last_session);
-    let (url, saved_token) = match url {
-        // An explicit URL reuses the saved token only if it is the same daemon.
-        Some(url) => {
-            let url = terminal_url(&url)?;
-            let token = saved.filter(|s| s.url == url).map(|s| s.token);
-            (url, token)
-        }
-        None => match saved {
-            Some(last) if confirm(&format!("Reconnect to {}? [Y/n] ", last.url))? => {
-                (last.url, Some(last.token))
-            }
-            _ => {
-                eprint!("Remote daemon URL: ");
-                std::io::stderr().flush()?;
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                (terminal_url(&line)?, None)
-            }
-        },
-    };
-    let token_file = token_file.or_else(|| {
-        if saved_token.is_some() {
-            None
-        } else {
-            std::env::var_os("AMARCODE_WS_TOKEN_FILE").map(PathBuf::from)
-        }
-    });
-    let reused = token_file.is_none() && saved_token.is_some();
-    let mut token = match (token_file, saved_token) {
-        (Some(path), _) => crate::rpc::websocket::load_token(&path)?,
-        (None, Some(token)) => token,
-        (None, None) => prompt_token()?,
-    };
-    validate_token(&token)?;
-    let mut socket = match open_terminal(&url, &token).await {
-        Ok(socket) => socket,
-        // The saved token may have been rotated: ask once for the current one.
-        Err(error) if reused => {
-            eprintln!("Could not connect with the saved token ({error}).");
-            token = prompt_token()?;
-            validate_token(&token)?;
-            open_terminal(&url, &token).await?
-        }
-        Err(error) => return Err(error),
-    };
-    if let Some(path) = &session_file {
-        let last = LastSession {
-            url: url.clone(),
-            token: token.clone(),
-        };
-        if let Err(error) = write_last_session(path, &last) {
-            eprintln!("Could not remember this session: {error}");
-        }
-    }
+    let mut socket = open_session(url, token_file, true, "/terminal").await?;
     let mut dimensions = crossterm::terminal::size()?;
     let mut open = serde_json::json!({"type":"open","cols":dimensions.0,"rows":dimensions.1});
     if let Some(local) = &local_display {
@@ -295,7 +326,7 @@ async fn open_terminal(
 > {
     amarcode_transport::encrypted::connect(url, token, amarcode_protocol::MAX_RPC_MESSAGE_BYTES)
         .await
-        .map_err(|e| Error::msg(format!("Cannot open remote terminal: {e}")))
+        .map_err(|e| Error::msg(format!("Cannot connect to the daemon: {e}")))
 }
 
 async fn negotiate_x11<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(

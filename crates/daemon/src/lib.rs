@@ -31,5 +31,6 @@ pub use config::Config;
 pub use error::{Error, Result};
 
 pub mod shell;
+pub mod transfer;
 
 pub(crate) mod x11;

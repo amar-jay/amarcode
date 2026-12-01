@@ -125,6 +125,25 @@ trust with access to your display. Use `amarcoded ssh --no-x11` to disable it.
 Headless terminals connect without forwarding. Native Wayland applications are not forwarded;
 use their X11 backend. Forwarding ends when the shell disconnects.
 
+## Copy files
+
+`amarcoded scp` copies files to and from the remote machine, like `scp`. Mark the remote side with a leading colon:
+
+```sh
+amarcoded scp notes.txt :~/          # upload into your remote home directory
+amarcoded scp -r ./project :work/    # upload a folder (into ~/work/)
+amarcoded scp :logs/run.log .        # download a file
+amarcoded scp -r :project ./backup   # download a folder as ./backup
+```
+
+- Remote paths that don't start with `/` are relative to the remote user's home, as with `scp`.
+- If the target is an existing folder, files go into it; otherwise the copy takes the target's name. Several sources need an existing folder as the target.
+- Folders need `-r`. File permissions are kept. Symlinked folders inside a copied folder are skipped, so a link loop can't make a copy endless.
+- A file is written beside its destination and renamed into place, so an interrupted copy never leaves a half-written file over the old one.
+- `-q` prints only errors.
+
+It uses the same connection as `amarcoded ssh`, with the same token, certificates and E2EE settings. Without `--url`, it uses the last session (and says which). Pass `--url wss://your-host/rpc` (and `--token-file`) to copy to another machine. Both sides need a version that includes `amarcoded scp`.
+
 ## Use a token file
 
 ```sh

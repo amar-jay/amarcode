@@ -71,6 +71,25 @@ enum LifecycleCommand {
         #[arg(long)]
         no_x11: bool,
     },
+    /// Copy files to or from a remote daemon, like scp. Daemon paths start with
+    /// a colon: `amarcoded scp notes.txt :~/` or `amarcoded scp -r :project/logs .`
+    Scp {
+        /// Copy directories recursively.
+        #[arg(short = 'r', long)]
+        recursive: bool,
+        /// Print nothing but errors.
+        #[arg(short = 'q', long)]
+        quiet: bool,
+        /// Daemon URL; defaults to the last `amarcoded ssh`/`scp` session.
+        #[arg(long)]
+        url: Option<String>,
+        /// Private token file; otherwise the saved session, AMARCODE_WS_TOKEN_FILE, or a hidden prompt.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// SOURCE... TARGET; exactly one side is remote (`:path`).
+        #[arg(required = true, num_args = 2.., value_name = "PATH")]
+        paths: Vec<String>,
+    },
     /// Resume a durable update job in an independent native service/task.
     UpdateSupervisor {
         #[arg(long)]
@@ -252,6 +271,23 @@ async fn run_async_main(
         }
     }
 
+    if let LifecycleCommand::Scp {
+        paths,
+        recursive,
+        quiet,
+        url,
+        token_file,
+    } = command
+    {
+        match amarcode_daemon::transfer::scp(paths, recursive, quiet, url, token_file).await {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("amarcoded scp: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     if let LifecycleCommand::Bootstrap { ref command } = command {
         if let Err(error) = amarcode_daemon::update::bootstrap::run(command.clone()).await {
             eprintln!("amarcode bootstrap: {error}");
@@ -355,6 +391,7 @@ fn run_lifecycle_command(command: LifecycleCommand) -> amarcode_daemon::Result<(
     match command {
         LifecycleCommand::Run
         | LifecycleCommand::Ssh { .. }
+        | LifecycleCommand::Scp { .. }
         | LifecycleCommand::Tunnel { .. }
         | LifecycleCommand::UpdateSupervisor { .. }
         | LifecycleCommand::Bootstrap { .. } => {
@@ -564,6 +601,23 @@ mod tests {
                 project.canonicalize().unwrap()
             );
         }
+    }
+
+    #[test]
+    fn scp_takes_sources_and_a_target() {
+        assert_eq!(
+            Cli::try_parse_from(["amarcoded", "scp", "-r", "a", "b", ":dir"])
+                .unwrap()
+                .command,
+            Some(LifecycleCommand::Scp {
+                recursive: true,
+                quiet: false,
+                url: None,
+                token_file: None,
+                paths: vec!["a".into(), "b".into(), ":dir".into()],
+            })
+        );
+        assert!(Cli::try_parse_from(["amarcoded", "scp", "only-one"]).is_err());
     }
 
     #[test]

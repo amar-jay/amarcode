@@ -178,7 +178,7 @@ impl State {
         let config = WebSocketConfig::default()
             .max_message_size(Some(limit))
             .max_frame_size(Some(limit));
-        let mut terminal = false;
+        let mut route = Route::Rpc;
         let mut encrypted = false;
         let mut probe = false;
         #[allow(clippy::result_large_err)]
@@ -196,7 +196,10 @@ impl State {
                         || request.headers().contains_key("authorization")
                         || request.headers().contains_key("origin")
                         || request.uri().query().is_some()
-                        || !matches!(request.uri().path(), "/rpc" | "/terminal" | "/e2ee-health")
+                        || !matches!(
+                            request.uri().path(),
+                            "/rpc" | "/terminal" | "/files" | "/e2ee-health"
+                        )
                         || request
                             .headers()
                             .get_all("sec-websocket-protocol")
@@ -223,7 +226,7 @@ impl State {
                 } else {
                     validate_handshake(request, response, &self.origins, &self.bearer_token)?
                 };
-                terminal = request.uri().path() == "/terminal";
+                route = Route::of(request.uri().path());
                 Ok(response)
             },
             Some(config),
@@ -252,7 +255,7 @@ impl State {
                 .peer_certificates()
                 .map(|chain| chain.to_vec())
                 .unwrap_or_default();
-            let mut terminal = false;
+            let mut route = Route::Rpc;
             let handshake = accept_hdr_async_with_config(
                 tls,
                 |request: &Request, response: Response| {
@@ -269,7 +272,7 @@ impl State {
                         return Ok(response);
                     }
                     let response = validate_handshake(request, response, &[], &self.bearer_token)?;
-                    terminal = request.uri().path() == "/terminal";
+                    route = Route::of(request.uri().path());
                     Ok(response)
                 },
                 Some(
@@ -293,14 +296,14 @@ impl State {
             }
             return self
                 .with_revocation(
-                    self.serve_socket(socket, terminal, app, peer),
+                    self.serve_socket(socket, route, app, peer),
                     self.e2ee.as_ref(),
                     chain,
                     shutdown_socket,
                 )
                 .await;
         }
-        self.serve_socket(socket, terminal, app, peer).await
+        self.serve_socket(socket, route, app, peer).await
     }
 
     async fn with_revocation(
@@ -348,12 +351,15 @@ impl State {
     async fn serve_socket<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         mut socket: WebSocketStream<S>,
-        terminal: bool,
+        route: Route,
         app: Arc<App>,
         peer: &str,
     ) -> Result<()> {
-        if terminal {
-            let result = super::terminal::serve(&mut socket).await;
+        if route != Route::Rpc {
+            let result = match route {
+                Route::Terminal => super::terminal::serve(&mut socket).await,
+                _ => crate::transfer::serve(&mut socket).await,
+            };
             if let Err(error) = &result {
                 let _ = send(
                     &mut socket,
@@ -433,6 +439,24 @@ pub(crate) fn check_private_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What an authenticated socket is for: RPC, an interactive shell
+/// (`amarcoded ssh`), or file copying (`amarcoded scp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Rpc,
+    Terminal,
+    Files,
+}
+impl Route {
+    fn of(path: &str) -> Self {
+        match path {
+            "/terminal" => Self::Terminal,
+            "/files" => Self::Files,
+            _ => Self::Rpc,
+        }
+    }
+}
+
 #[allow(clippy::result_large_err)] // HTTP handshake callback requires this response type.
 fn validate_handshake(
     request: &Request,
@@ -440,7 +464,9 @@ fn validate_handshake(
     origins: &[String],
     bearer_token: &str,
 ) -> std::result::Result<Response, ErrorResponse> {
-    if !matches!(request.uri().path(), "/rpc" | "/terminal") || request.uri().query().is_some() {
+    if !matches!(request.uri().path(), "/rpc" | "/terminal" | "/files")
+        || request.uri().query().is_some()
+    {
         return Err(reject(StatusCode::NOT_FOUND));
     }
     let expected = format!("Bearer {bearer_token}");
