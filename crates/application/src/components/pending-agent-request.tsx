@@ -1,17 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, MessageCircleQuestion, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import { notifyAttention } from "@/lib/notify";
 import { exactCommand } from "@/lib/command-display";
@@ -216,6 +206,22 @@ function defaultOptionId(options: PermissionOption[]): string {
   return firstAllow?.optionId ?? options[0]?.optionId ?? "";
 }
 
+/** Whether a key press belongs to a text field rather than to the panel. */
+function typingInField(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.isContentEditable ||
+    ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)
+  );
+}
+
+/**
+ * An agent request shown inline above the prompt input, like other coding
+ * agents do, instead of a modal: the conversation stays readable and
+ * scrollable, and the prompt input stays usable, while the agent waits.
+ * Permission options answer in one click, or with their number key when no
+ * text field has focus.
+ */
 export function PendingAgentRequestCard({
   request,
   onRespond,
@@ -255,241 +261,224 @@ export function PendingAgentRequestCard({
       ] satisfies PermissionOption[];
     }
     return [...options].sort((left, right) => {
+      // The default (allow once) first, so key 1 is the least permissive
+      // approval; reject options last.
       const rank = (option: PermissionOption) => {
-        if (isRejectKind(option.kind, option.optionId)) return 2;
-        if (isAllowKind(option.kind, option.optionId)) return 0;
-        return 1;
+        if (isRejectKind(option.kind, option.optionId)) return 3;
+        if (
+          option.kind === "allow_once" ||
+          /allow[-_]?once/i.test(option.optionId)
+        )
+          return 0;
+        if (isAllowKind(option.kind, option.optionId)) return 1;
+        return 2;
       };
       return rank(left) - rank(right);
     });
   }, [options]);
+  const primaryOptionId = defaultOptionId(orderedOptions);
 
-  const [selectedOptionId, setSelectedOptionId] = useState(() =>
-    defaultOptionId(orderedOptions),
-  );
   const [answer, setAnswer] = useState("");
-  const [choice, setChoice] = useState<JsonValue | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  // The option or choice being sent, so only its button shows progress.
+  const [sending, setSending] = useState<string | null>(null);
 
-  // Keep selection valid when the request changes mid-stream.
-  const activeOptionId = orderedOptions.some(
-    (option) => option.optionId === selectedOptionId,
-  )
-    ? selectedOptionId
-    : defaultOptionId(orderedOptions);
-
-  const submit = async (result: JsonValue) => {
-    setSubmitting(true);
+  const submit = async (key: string, result: JsonValue) => {
+    if (sending !== null) return;
+    setSending(key);
     try {
       await onRespond(result);
     } finally {
-      setSubmitting(false);
+      setSending(null);
     }
   };
 
-  if (isApproval) {
-    const summaryLine =
-      action?.command ?? action?.path ?? action?.title ?? "Agent action";
-
-    return (
-      <Dialog open>
-        <DialogContent
-          showCloseButton={false}
-          className="gap-4 sm:max-w-sm"
-          onPointerDownOutside={(event) => event.preventDefault()}
-          onEscapeKeyDown={(event) => event.preventDefault()}
-        >
-          <DialogHeader className="space-y-1.5 text-left">
-            <DialogTitle>Permission required</DialogTitle>
-            <DialogDescription>
-              Choose how to handle this agent action.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-1 rounded-md border bg-muted/40 px-3 py-2">
-            <p className="font-mono text-xs leading-relaxed break-all text-foreground">
-              {summaryLine}
-            </p>
-            {action?.cwd && (
-              <p className="truncate font-mono text-[0.7rem] text-muted-foreground">
-                {action.cwd}
-              </p>
-            )}
-          </div>
-
-          <RadioGroup
-            value={activeOptionId}
-            onValueChange={setSelectedOptionId}
-            className="gap-2"
-            disabled={submitting}
-          >
-            {orderedOptions.map((option) => {
-              const id = `${request.requestId}-${option.optionId}`;
-              const reject = isRejectKind(option.kind, option.optionId);
-              return (
-                <div
-                  key={option.optionId}
-                  className={cn(
-                    "flex items-center gap-3 rounded-md border px-3 py-2",
-                    activeOptionId === option.optionId
-                      ? reject
-                        ? "border-destructive/40 bg-destructive/5"
-                        : "border-primary/40 bg-primary/5"
-                      : "border-border bg-background",
-                  )}
-                >
-                  <RadioGroupItem id={id} value={option.optionId} />
-                  <Label
-                    htmlFor={id}
-                    className={cn(
-                      "min-w-0 flex-1 cursor-pointer break-all text-sm font-normal",
-                      reject && "text-destructive",
-                    )}
-                  >
-                    {option.name}
-                  </Label>
-                </div>
-              );
-            })}
-          </RadioGroup>
-
-          <DialogFooter>
-            <Button
-              disabled={!activeOptionId || submitting}
-              onClick={() =>
-                void submit(selectedPermissionResult(activeOptionId))
-              }
-            >
-              {submitting ? (
-                <>
-                  <LoaderCircle className="size-3.5 animate-spin" />
-                  Sending…
-                </>
-              ) : (
-                "Continue"
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    );
-  }
-
   const field = presentation?.field;
-  const selectedAnswer = choice ?? answer.trim();
-  const canSubmit =
-    typeof selectedAnswer === "string"
-      ? Boolean(selectedAnswer)
-      : selectedAnswer !== null;
+  const choices = field?.choices ?? [];
+  const answerFor = (value: JsonValue) => ({
+    action: "accept",
+    content: field ? { [field.key]: value } : { answer: value },
+  });
+
+  // Number keys pick an option or choice, unless the user is typing.
+  const shortcuts = isApproval
+    ? orderedOptions.map(
+        (option) => () =>
+          void submit(
+            option.optionId,
+            selectedPermissionResult(option.optionId),
+          ),
+      )
+    : choices.map(
+        (item, index) => () =>
+          void submit(`choice-${index}`, answerFor(item.value)),
+      );
+  useEffect(() => {
+    if (shortcuts.length === 0 || shortcuts.length > 9) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        typingInField(event.target)
+      )
+        return;
+      const index = Number(event.key) - 1;
+      if (Number.isInteger(index) && shortcuts[index]) {
+        event.preventDefault();
+        shortcuts[index]();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const Icon = isApproval ? ShieldAlert : MessageCircleQuestion;
+  const optionButton = (
+    key: string,
+    label: string,
+    index: number,
+    tone: "primary" | "reject" | "neutral",
+    onClick: () => void,
+  ) => (
+    <Button
+      key={key}
+      type="button"
+      size="sm"
+      variant={tone === "primary" ? "default" : "outline"}
+      disabled={sending !== null}
+      onClick={onClick}
+      className={cn(
+        "h-7 max-w-full gap-1.5 text-xs",
+        tone === "reject" &&
+          "text-destructive hover:bg-destructive/10 hover:text-destructive",
+      )}
+    >
+      {sending === key ? (
+        <LoaderCircle className="size-3 animate-spin" />
+      ) : (
+        shortcuts.length <= 9 && (
+          <kbd className="font-mono text-[10px] opacity-60">{index + 1}</kbd>
+        )
+      )}
+      <span className="truncate">{label}</span>
+    </Button>
+  );
 
   return (
-    <Dialog open>
-      <DialogContent
-        showCloseButton={false}
-        className="gap-4 sm:max-w-sm"
-        onPointerDownOutside={(event) => event.preventDefault()}
-        onEscapeKeyDown={(event) => event.preventDefault()}
-      >
-        <DialogHeader className="space-y-1.5 text-left">
-          <DialogTitle>Input needed</DialogTitle>
-          <DialogDescription className="whitespace-pre-wrap">
-            {presentation?.message}
-          </DialogDescription>
-        </DialogHeader>
+    <section
+      role="region"
+      aria-live="polite"
+      aria-label={isApproval ? "Permission required" : "Input needed"}
+      className="mb-2 overflow-hidden rounded-lg border border-amber-500/40 bg-amber-500/5 text-sm shadow-sm"
+    >
+      <header className="flex items-center gap-2 px-3 pt-2 text-xs font-medium">
+        <Icon className="size-3.5 text-amber-600 dark:text-amber-400" />
+        {isApproval ? "Permission required" : "Input needed"}
+        <span className="font-normal text-muted-foreground">
+          · the agent is waiting
+        </span>
+      </header>
 
-        <div className="space-y-3">
-          {field?.label && (
-            <div className="space-y-1">
-              <p className="text-sm font-medium capitalize">{field.label}</p>
-              {field.description && (
-                <p className="text-xs text-muted-foreground whitespace-pre-wrap">
-                  {field.description}
+      <div className="space-y-2 px-3 py-2">
+        {isApproval ? (
+          (action?.command || action?.path || action?.title) && (
+            <div className="rounded-md border bg-background/60 px-2.5 py-1.5">
+              {action?.command ? (
+                <pre className="max-h-32 overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
+                  {action.command}
+                </pre>
+              ) : (
+                <p className="text-xs break-all">
+                  {action?.path ?? action?.title}
+                </p>
+              )}
+              {action?.command && action.title !== action.command && (
+                <p className="mt-0.5 truncate text-[0.7rem] text-muted-foreground">
+                  {action.title}
+                </p>
+              )}
+              {action?.cwd && (
+                <p className="truncate font-mono text-[0.7rem] text-muted-foreground">
+                  {action.cwd}
                 </p>
               )}
             </div>
-          )}
+          )
+        ) : (
+          <div className="space-y-1">
+            <p className="max-h-32 overflow-auto text-sm whitespace-pre-wrap">
+              {presentation?.message}
+            </p>
+            {field?.label && (
+              <p className="text-xs font-medium capitalize">{field.label}</p>
+            )}
+            {field?.description && (
+              <p className="text-xs whitespace-pre-wrap text-muted-foreground">
+                {field.description}
+              </p>
+            )}
+          </div>
+        )}
 
-          {field && field.choices.length > 0 ? (
-            <RadioGroup
-              value={
-                choice === null
-                  ? undefined
-                  : String(
-                      field.choices.findIndex((item) => item.value === choice),
-                    )
-              }
-              onValueChange={(value) =>
-                setChoice(field.choices[Number(value)]?.value ?? null)
-              }
-              className="gap-2"
-              disabled={submitting}
-            >
-              {field.choices.map((item, index) => {
-                const id = `${request.requestId}-choice-${index}`;
-                const selected = choice === item.value;
-                return (
-                  <div
-                    key={`${item.label}-${String(item.value)}`}
-                    className={cn(
-                      "flex items-center gap-3 rounded-md border px-3 py-2",
-                      selected
-                        ? "border-primary/40 bg-primary/5"
-                        : "border-border bg-background",
-                    )}
-                  >
-                    <RadioGroupItem id={id} value={String(index)} />
-                    <Label
-                      htmlFor={id}
-                      className="flex-1 cursor-pointer text-sm font-normal"
-                    >
-                      {item.label}
-                    </Label>
-                  </div>
-                );
-              })}
-            </RadioGroup>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isApproval ? (
+            orderedOptions.map((option, index) =>
+              optionButton(
+                option.optionId,
+                option.name,
+                index,
+                option.optionId === primaryOptionId
+                  ? "primary"
+                  : isRejectKind(option.kind, option.optionId)
+                    ? "reject"
+                    : "neutral",
+                shortcuts[index],
+              ),
+            )
+          ) : choices.length > 0 ? (
+            choices.map((item, index) =>
+              optionButton(
+                `choice-${index}`,
+                item.label,
+                index,
+                "neutral",
+                shortcuts[index],
+              ),
+            )
           ) : (
-            <Input
-              value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
-              placeholder="Type your answer"
-              className="h-9"
-              autoFocus
-              disabled={submitting}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && canSubmit && !submitting) {
-                  event.preventDefault();
-                  const content = field
-                    ? { [field.key]: selectedAnswer }
-                    : { answer: selectedAnswer };
-                  void submit({ action: "accept", content });
-                }
+            <form
+              className="flex w-full items-center gap-1.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const value = answer.trim();
+                if (value) void submit("answer", answerFor(value));
               }}
-            />
+            >
+              <Input
+                value={answer}
+                onChange={(event) => setAnswer(event.target.value)}
+                placeholder="Type your answer"
+                aria-label={field?.label ?? "Answer"}
+                className="h-7 flex-1 bg-background text-xs"
+                disabled={sending !== null}
+              />
+              <Button
+                type="submit"
+                size="sm"
+                className="h-7 text-xs"
+                disabled={!answer.trim() || sending !== null}
+              >
+                {sending === "answer" ? (
+                  <LoaderCircle className="size-3 animate-spin" />
+                ) : (
+                  "Send"
+                )}
+              </Button>
+            </form>
           )}
         </div>
-
-        <DialogFooter>
-          <Button
-            disabled={!canSubmit || submitting}
-            onClick={() => {
-              const content = field
-                ? { [field.key]: selectedAnswer }
-                : { answer: selectedAnswer };
-              void submit({ action: "accept", content });
-            }}
-          >
-            {submitting ? (
-              <>
-                <LoaderCircle className="size-3.5 animate-spin" />
-                Sending…
-              </>
-            ) : (
-              "Continue"
-            )}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </section>
   );
 }
