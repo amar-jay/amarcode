@@ -34,6 +34,18 @@ const MAX_OUTPUT_LIMIT: usize = 1024 * 1024;
 pub(super) struct TerminalManager {
     processes: Mutex<HashMap<String, Arc<TerminalProcess>>>,
     permissions: Mutex<Vec<CommandPermission>>,
+    /// Unfinished command tool calls that do not reference a terminal yet.
+    pending_commands: Mutex<Vec<PendingCommand>>,
+}
+
+/// A command tool call a terminal created later may belong to. Agents such as
+/// grok-build run their command through `terminal/create` but never put a
+/// terminal reference in the tool call, so the daemon links them itself.
+struct PendingCommand {
+    run_id: String,
+    message_id: String,
+    tool_call_id: String,
+    command: Option<String>,
 }
 
 struct TerminalProcess {
@@ -61,6 +73,8 @@ struct TerminalEvents {
 struct ToolBinding {
     message_id: String,
     tool_call_id: String,
+    /// Linked by the daemon, not by a terminal reference from the agent.
+    inferred: bool,
 }
 
 #[derive(Default)]
@@ -277,22 +291,31 @@ impl TerminalManager {
                 "terminal cwd must be a directory inside the workspace",
             ));
         }
-        if !request.env.is_empty() {
-            return Err(Error::msg(
-                "terminal environment overrides are not permitted without explicit authorization",
-            ));
+        // Third-party agents are trusted to run their own commands, as in other
+        // ACP clients: they ask the user through `session/request_permission`
+        // themselves, and can already start processes without this terminal.
+        // Gating them here only broke the agents that use it (grok-build never
+        // asks first and always sets env). The built-in adapter keeps the
+        // daemon-side approval it is designed around.
+        if agent_id == crate::service::amarcode_acp::AGENT_ID {
+            if !request.env.is_empty() {
+                return Err(Error::msg(
+                    "terminal environment overrides are not permitted without explicit authorization",
+                ));
+            }
+            self.consume_permission(run_id, chat_id, agent_id, &root, &cwd, &request)?;
         }
-        self.consume_permission(run_id, chat_id, agent_id, &root, &cwd, &request)?;
 
         let workload = crate::workload::Workload::new();
-        let mut command = workload.command(&request.command);
+        let (program, program_args) = executable(&request.command, &request.args);
+        let mut command = workload.command(&program);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         command
-            .args(&request.args)
+            .args(&program_args)
             .current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -339,11 +362,98 @@ impl TerminalManager {
             events: Mutex::new(TerminalEvents::default()),
             released: AtomicBool::new(false),
         });
+        if let Some(binding) = self.infer_binding(run_id, &request.command, &request.args) {
+            if let Ok(mut events) = process.events.lock() {
+                events.binding = Some(binding);
+            }
+        }
         self.processes
             .lock()
             .map_err(|_| Error::msg("terminal lock poisoned"))?
             .insert(terminal_id.clone(), process);
         Ok(CreateTerminalResponse::new(terminal_id))
+    }
+
+    /// Track unfinished command tool calls without a terminal reference.
+    fn track_command(&self, run_id: &str, message_id: &str, tool_call_id: &str, update: &Value) {
+        let Ok(mut pending) = self.pending_commands.lock() else {
+            return;
+        };
+        let position = pending
+            .iter()
+            .position(|item| item.run_id == run_id && item.tool_call_id == tool_call_id);
+        let finished = matches!(
+            update.get("status").and_then(Value::as_str),
+            Some("completed" | "failed" | "cancelled")
+        );
+        let referenced = update
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|content| content.iter().any(|item| item["type"] == "terminal"));
+        if finished || referenced {
+            if let Some(index) = position {
+                pending.remove(index);
+            }
+            return;
+        }
+        let command = match update.pointer("/rawInput/command") {
+            Some(Value::String(command)) => Some(command.clone()),
+            Some(Value::Array(parts)) => Some(
+                parts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            _ => None,
+        }
+        .filter(|command| !command.trim().is_empty());
+        if let Some(index) = position {
+            if command.is_some() {
+                pending[index].command = command;
+            }
+        } else if update.get("kind").and_then(Value::as_str) == Some("execute") {
+            pending.push(PendingCommand {
+                run_id: run_id.to_owned(),
+                message_id: message_id.to_owned(),
+                tool_call_id: tool_call_id.to_owned(),
+                command,
+            });
+        }
+    }
+
+    /// The pending command tool call a new terminal runs: the latest one whose
+    /// command appears in the terminal's command line, or the only one.
+    fn infer_binding(&self, run_id: &str, command: &str, args: &[String]) -> Option<ToolBinding> {
+        let mut pending = self.pending_commands.lock().ok()?;
+        let line = std::iter::once(command)
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let candidates = pending
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.run_id == run_id)
+            .collect::<Vec<_>>();
+        let index = candidates
+            .iter()
+            .rev()
+            .find(|(_, item)| {
+                item.command
+                    .as_deref()
+                    .is_some_and(|expected| line.contains(expected.trim()))
+            })
+            .or(match candidates.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            })
+            .map(|(index, _)| *index)?;
+        let item = pending.remove(index);
+        Some(ToolBinding {
+            message_id: item.message_id,
+            tool_call_id: item.tool_call_id,
+            inferred: true,
+        })
     }
 
     /// Link the client-owned terminal reference to the exact assistant message
@@ -352,6 +462,7 @@ impl TerminalManager {
         let Some(tool_call_id) = update.get("toolCallId").and_then(Value::as_str) else {
             return;
         };
+        self.track_command(run_id, message_id, tool_call_id, update);
         let Some(content) = update.get("content").and_then(Value::as_array) else {
             return;
         };
@@ -364,10 +475,16 @@ impl TerminalManager {
                 continue;
             };
             if let Ok(mut events) = process.events.lock() {
-                if events.binding.is_none() {
+                // An explicit reference from the agent replaces a guess.
+                if events
+                    .binding
+                    .as_ref()
+                    .is_none_or(|binding| binding.inferred)
+                {
                     events.binding = Some(ToolBinding {
                         message_id: message_id.to_owned(),
                         tool_call_id: tool_call_id.to_owned(),
+                        inferred: false,
                     });
                 }
             }
@@ -403,8 +520,8 @@ impl TerminalManager {
     /// so the command can run without a recorded permission. Amarcode signals
     /// this through the reserved `_meta` extensibility key. The agent (LLM)
     /// makes the declaration, so this is model-judgment based rather than a
-    /// command sandbox; it is only trusted for the built-in adapter, so a
-    /// third-party ACP agent cannot set the flag to bypass permission checks.
+    /// command sandbox. It applies only to the built-in adapter, the one agent
+    /// whose terminals the daemon gates itself.
     fn auto_approved(agent_id: &str, request: &CreateTerminalRequest) -> bool {
         agent_id == crate::service::amarcode_acp::AGENT_ID
             && request
@@ -551,6 +668,9 @@ impl TerminalManager {
         if let Ok(mut permissions) = self.permissions.lock() {
             permissions.retain(|permission| permission.run_id != run_id);
         }
+        if let Ok(mut pending) = self.pending_commands.lock() {
+            pending.retain(|item| item.run_id != run_id);
+        }
         let removed = if let Ok(mut processes) = self.processes.lock() {
             let ids = processes
                 .iter()
@@ -570,6 +690,39 @@ impl TerminalManager {
             process.released.store(true, Ordering::Release);
         }
     }
+}
+
+/// The program and arguments to start. ACP names an executable and its
+/// arguments, but agents (grok-build, and models driving our own adapter) also
+/// send a whole shell line as `command` with no arguments. Like other ACP
+/// clients, run such a line through a shell instead of failing to find a
+/// program named after the entire line.
+fn executable(command: &str, args: &[String]) -> (String, Vec<String>) {
+    if !args.is_empty() || !is_shell_line(command) {
+        return (command.to_owned(), args.to_vec());
+    }
+    #[cfg(windows)]
+    {
+        ("cmd".to_owned(), vec!["/C".to_owned(), command.to_owned()])
+    }
+    #[cfg(not(windows))]
+    {
+        // Models write bash; fall back to the POSIX shell where bash is absent.
+        let shell = ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"]
+            .into_iter()
+            .find(|path| Path::new(path).is_file())
+            .unwrap_or("/bin/sh");
+        (shell.to_owned(), vec!["-c".to_owned(), command.to_owned()])
+    }
+}
+
+/// A command line rather than a program name: it has whitespace or shell
+/// syntax, and is not itself an existing path (which may contain spaces).
+fn is_shell_line(command: &str) -> bool {
+    command
+        .chars()
+        .any(|c| c.is_whitespace() || "|&;<>()$`\\\"'*?[]#~=%{}!".contains(c))
+        && !Path::new(command).is_file()
 }
 
 /// Publish only changed, bounded snapshots. The inbound worker persists them
@@ -607,10 +760,16 @@ fn publish_snapshot(process: &TerminalProcess) -> Result<bool> {
     if let Some(exit) = &exit {
         metadata["terminal_exit"] = json!({ "terminal_id":process.terminal_id, "exit_code":exit.exit_code, "signal":exit.signal });
     }
-    let payload = json!({ "sessionUpdate":"tool_call_update", "toolCallId":binding.tool_call_id,
-        "kind":"execute", "title":process.command,
-        "rawInput":{"command":process.command,"args":process.args,"cwd":process.cwd},
+    let mut payload = json!({ "sessionUpdate":"tool_call_update", "toolCallId":binding.tool_call_id,
+        "kind":"execute",
         "content":[{"type":"terminal","terminalId":process.terminal_id}], "_meta":metadata });
+    // A linked tool call keeps the agent's own title and command; the terminal
+    // line may be a shell wrapper around it.
+    if !binding.inferred {
+        payload["title"] = json!(process.command);
+        payload["rawInput"] =
+            json!({"command":process.command,"args":process.args,"cwd":process.cwd});
+    }
     if events.last_snapshot.as_ref() != Some(&payload) {
         client
             .publish_local_tool_update(binding.message_id.clone(), payload.clone())
@@ -868,23 +1027,61 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn third_party_agent_cannot_forge_the_auto_approve_flag() {
+    fn third_party_agents_run_their_commands_with_their_environment() {
+        // grok-build: no prior permission request, a shell line, and env.
         let workspace = temp_workspace();
         let manager = TerminalManager::default();
-        let session = SessionId::new("session");
-        let mut meta = serde_json::Map::new();
-        meta.insert("amarcode".into(), json!({ "sensitive": false }));
-        // A non-built-in agent sets the same _meta flag, but the host must not
-        // trust it: no permission was recorded, so the command is rejected.
+        let created = manager
+            .create(
+                "run",
+                "chat",
+                "grok-build",
+                &workspace,
+                CreateTerminalRequest::new("session", "/bin/sh -c 'printf \"$CI-$TERM\"'")
+                    .env(vec![
+                        agent_client_protocol::schema::v1::EnvVariable::new("CI", "true"),
+                        agent_client_protocol::schema::v1::EnvVariable::new(
+                            "TERM",
+                            "xterm-256color",
+                        ),
+                    ])
+                    .cwd(workspace.clone()),
+            )
+            .expect("third-party terminal");
+        assert_eq!(
+            run_to_exit(&manager, &created.terminal_id.to_string()),
+            "true-xterm-256color"
+        );
+        // The workspace boundary still applies to every agent.
+        assert!(manager
+            .create(
+                "run",
+                "chat",
+                "grok-build",
+                &workspace,
+                CreateTerminalRequest::new("session", "/bin/true").cwd("/"),
+            )
+            .is_err());
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn built_in_adapter_cannot_set_environment_overrides() {
+        let workspace = temp_workspace();
+        let manager = TerminalManager::default();
+        allow(&manager, "/bin/true", &[]);
         let result = manager.create(
             "run",
             "chat",
-            "third-party-agent",
+            crate::service::amarcode_acp::AGENT_ID,
             &workspace,
-            CreateTerminalRequest::new(session, "/bin/echo")
-                .args(vec!["hello".into()])
-                .cwd(workspace.clone())
-                .meta(meta),
+            CreateTerminalRequest::new("session", "/bin/true")
+                .env(vec![agent_client_protocol::schema::v1::EnvVariable::new(
+                    "LD_PRELOAD",
+                    "/tmp/x.so",
+                )])
+                .cwd(workspace.clone()),
         );
         assert!(result.is_err());
         let _ = std::fs::remove_dir_all(workspace);
@@ -911,6 +1108,156 @@ mod tests {
         );
         assert!(result.is_err());
         let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[cfg(unix)]
+    fn run_to_exit(manager: &TerminalManager, terminal: &str) -> String {
+        let session = SessionId::new("session");
+        manager
+            .wait(
+                "run",
+                WaitForTerminalExitRequest::new(session.clone(), terminal.to_owned()),
+            )
+            .expect("wait terminal");
+        manager
+            .output(
+                "run",
+                TerminalOutputRequest::new(session, terminal.to_owned()),
+            )
+            .expect("terminal output")
+            .output
+    }
+
+    #[test]
+    fn a_shell_line_without_arguments_runs_through_a_shell() {
+        let (program, args) = executable("echo a | tr a b", &[]);
+        assert_ne!(program, "echo a | tr a b");
+        assert_eq!(args.last().map(String::as_str), Some("echo a | tr a b"));
+        // A program name, or a program with explicit arguments, is unchanged.
+        assert_eq!(executable("ls", &[]), ("ls".to_owned(), vec![]));
+        assert_eq!(
+            executable("/bin/sh", &["-c".into(), "x y".into()]),
+            (
+                "/bin/sh".to_owned(),
+                vec!["-c".to_owned(), "x y".to_owned()]
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn approved_shell_line_executes_instead_of_failing_to_start() {
+        // grok-build sends `/bin/bash -lc '<command>'` as `command` with no args.
+        let workspace = temp_workspace();
+        let manager = TerminalManager::default();
+        let line = "printf 'one two' | tr o 0";
+        allow(&manager, line, &[]);
+        let created = manager
+            .create(
+                "run",
+                "chat",
+                "generic-agent",
+                &workspace,
+                CreateTerminalRequest::new("session", line).cwd(workspace.clone()),
+            )
+            .expect("shell line terminal");
+        assert_eq!(
+            run_to_exit(&manager, &created.terminal_id.to_string()),
+            "0ne tw0"
+        );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_a_terminal_to_the_command_tool_call_that_did_not_reference_it() {
+        let workspace = temp_workspace();
+        let manager = TerminalManager::default();
+        let command = "echo probe";
+        // grok-build: a kind-less tool_call, then an execute update, never a
+        // terminal reference. A finished command must not be picked.
+        manager.bind_tool(
+            "run",
+            "message",
+            &json!({"toolCallId":"done","kind":"execute","rawInput":{"command":"ls"}}),
+        );
+        manager.bind_tool(
+            "run",
+            "message",
+            &json!({"toolCallId":"done","status":"completed"}),
+        );
+        manager.bind_tool(
+            "run",
+            "message",
+            &json!({"toolCallId":"other","kind":"execute","rawInput":{"command":"cargo build"}}),
+        );
+        manager.bind_tool(
+            "run",
+            "message",
+            &json!({"toolCallId":"grok","rawInput":{"command":command}}),
+        );
+        manager.bind_tool(
+            "run",
+            "message",
+            &json!({"toolCallId":"grok","kind":"execute","rawInput":{"command":command}}),
+        );
+        let line = format!("/bin/sh -c '{command}'");
+        allow(&manager, &line, &[]);
+        let created = manager
+            .create(
+                "run",
+                "chat",
+                "generic-agent",
+                &workspace,
+                CreateTerminalRequest::new("session", line).cwd(workspace.clone()),
+            )
+            .expect("create terminal");
+        let terminal = created.terminal_id.to_string();
+        let binding = |manager: &TerminalManager| {
+            let process = manager.process("run", &terminal).expect("process");
+            let events = process.events.lock().expect("events");
+            events
+                .binding
+                .as_ref()
+                .map(|binding| (binding.tool_call_id.clone(), binding.inferred))
+        };
+        assert_eq!(binding(&manager), Some(("grok".to_owned(), true)));
+        // The command matched by text is consumed; the unrelated one remains.
+        assert_eq!(
+            manager
+                .pending_commands
+                .lock()
+                .expect("pending")
+                .iter()
+                .map(|item| item.tool_call_id.as_str())
+                .collect::<Vec<_>>(),
+            ["other"]
+        );
+        // An explicit reference from the agent replaces the inferred link.
+        manager.bind_tool(
+            "run",
+            "message",
+            &json!({"toolCallId":"explicit","content":[{"type":"terminal","terminalId":terminal}]}),
+        );
+        assert_eq!(binding(&manager), Some(("explicit".to_owned(), false)));
+        assert_eq!(run_to_exit(&manager, &terminal), "probe\n");
+        manager.release_run("run");
+        assert!(manager.pending_commands.lock().expect("pending").is_empty());
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn does_not_guess_between_several_unmatched_commands() {
+        let manager = TerminalManager::default();
+        for id in ["a", "b"] {
+            manager.bind_tool("run", "message", &json!({"toolCallId":id,"kind":"execute","rawInput":{"command":format!("cmd-{id}")}}));
+        }
+        assert!(manager
+            .infer_binding("run", "something-else", &[])
+            .is_none());
+        assert!(manager.infer_binding("other-run", "cmd-a", &[]).is_none());
+        let binding = manager.infer_binding("run", "cmd-b", &[]).expect("matched");
+        assert_eq!(binding.tool_call_id, "b");
     }
 
     #[cfg(unix)]
@@ -1014,7 +1361,7 @@ mod tests {
         let result = manager.create(
             "run",
             "chat",
-            "generic-agent",
+            crate::service::amarcode_acp::AGENT_ID,
             &workspace,
             CreateTerminalRequest::new("session", "/bin/echo")
                 .args(vec!["different".into()])
