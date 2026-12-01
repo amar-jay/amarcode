@@ -35,7 +35,8 @@ import { useWorkspaceEditor } from "@/hooks/use-workspace-editor";
 import { WorkspaceEditor } from "./workspace-editor";
 import { WorkspaceDiffViewer } from "./workspace-diff-viewer";
 import { TooltipButton as Button } from "./ui/tooltip-button";
-import { cn } from "@/lib/utils";
+import { cn, sameList } from "@/lib/utils";
+import { useWorkspaceAutoRefresh } from "@/hooks/use-workspace-auto-refresh";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -185,20 +186,34 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
       selectedComparison,
     ],
   );
-  const refreshChanges = useCallback(async () => {
-    if (!isGitRepository) {
-      setChanges([]);
-      return;
-    }
-    setChangesLoading(true);
-    try {
-      setChanges(await daemonApi.listWorkspaceChanges(workspacePath));
-    } catch {
-      setChanges([]);
-    } finally {
-      setChangesLoading(false);
-    }
-  }, [workspacePath, isGitRepository]);
+  const changesRequest = useRef(0);
+  /** `quiet`: a background refresh that keeps the list as is on failure. */
+  const refreshChanges = useCallback(
+    async ({ quiet = false }: { quiet?: boolean } = {}) => {
+      const request = ++changesRequest.current;
+      if (!isGitRepository) {
+        setChanges([]);
+        return;
+      }
+      if (!quiet) setChangesLoading(true);
+      try {
+        const next = await daemonApi.listWorkspaceChanges(workspacePath);
+        if (request !== changesRequest.current) return;
+        // Same changes keep the same array, so nothing re-renders.
+        setChanges((previous) =>
+          sameList(previous.map(changeKey), next.map(changeKey))
+            ? previous
+            : next,
+        );
+      } catch {
+        if (!quiet && request === changesRequest.current) setChanges([]);
+      } finally {
+        if (!quiet && request === changesRequest.current)
+          setChangesLoading(false);
+      }
+    },
+    [workspacePath, isGitRepository],
+  );
 
   useEffect(() => {
     if (sheetOpen) queueMicrotask(() => void refreshChanges());
@@ -354,6 +369,23 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
     setSearchRefreshRevision((value) => value + 1);
     reloadEditorRef.current?.();
   };
+  const [diffRevision, setDiffRevision] = useState(0);
+  const refreshTree = workspaceFileTree.refresh;
+  useWorkspaceAutoRefresh(
+    sheetOpen,
+    workspacePath,
+    useCallback(
+      async ({ tree }: { tree: boolean }) => {
+        await Promise.all([
+          refreshChanges({ quiet: true }),
+          tree && refreshTree({ quiet: true }),
+        ]);
+        // The open diff refreshes in place; it keeps its content if unchanged.
+        setDiffRevision((value) => value + 1);
+      },
+      [refreshChanges, refreshTree],
+    ),
+  );
   useAppCommands({
     workspace: {
       enabled: Boolean(workspacePath),
@@ -775,6 +807,7 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
                     setDiff={setDiff}
                     diff={diff}
                     refreshRevision={searchRefreshRevision}
+                    quietRevision={diffRevision}
                     expanded={diffExpanded}
                   />
                 )}
@@ -786,5 +819,8 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
     </Sheet>
   );
 }
+
+const changeKey = (change: WorkspaceChange) =>
+  `${change.status}:${change.staged}:${change.unstaged}:${change.path}`;
 
 export default AppSidePanel;

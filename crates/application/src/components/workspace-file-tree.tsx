@@ -16,7 +16,7 @@ import {
   FileTreeName,
 } from "@/components/ai-elements/file-tree";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { cn, sameList } from "@/lib/utils";
 import {
   changedDirectoryStatuses,
   fileGitStatus,
@@ -155,38 +155,46 @@ export function useWorkspaceFileTree(
   const validWorkspace = !!workspacePath;
   const normalizedSearchQuery = searchQuery.trim();
 
-  const refresh = useCallback(async () => {
-    const currentRequestId = ++requestId.current;
-    if (!workspacePath) {
-      setFiles([]);
-      setIsLoading(false);
-      return;
-    }
+  /** `quiet`: a background refresh, without the spinner or an error toast. */
+  const refresh = useCallback(
+    async ({ quiet = false }: { quiet?: boolean } = {}) => {
+      const currentRequestId = ++requestId.current;
+      if (!workspacePath) {
+        setFiles([]);
+        setIsLoading(false);
+        return;
+      }
 
-    setIsLoading(true);
-    try {
-      const files = await daemonApi.listWorkspaceFiles(
-        workspacePath,
-        normalizedSearchQuery || undefined,
-      );
-      if (currentRequestId === requestId.current) setFiles(files);
-    } catch (cause) {
-      if (currentRequestId !== requestId.current) return;
-      notifyToast(
-        cause instanceof Error ? cause.message : "Could not load files.",
-        {
-          dismissible: false,
-          action: {
-            label: "Retry",
-            icon: RotateCw,
-            onClick: () => void refreshRef.current?.(),
+      if (!quiet) setIsLoading(true);
+      try {
+        const files = await daemonApi.listWorkspaceFiles(
+          workspacePath,
+          normalizedSearchQuery || undefined,
+        );
+        // Unchanged listings keep the same array, so the tree does not re-render.
+        if (currentRequestId === requestId.current)
+          setFiles((previous) =>
+            sameList(previous, files) ? previous : files,
+          );
+      } catch (cause) {
+        if (quiet || currentRequestId !== requestId.current) return;
+        notifyToast(
+          cause instanceof Error ? cause.message : "Could not load files.",
+          {
+            dismissible: false,
+            action: {
+              label: "Retry",
+              icon: RotateCw,
+              onClick: () => void refreshRef.current?.(),
+            },
           },
-        },
-      );
-    } finally {
-      if (currentRequestId === requestId.current) setIsLoading(false);
-    }
-  }, [normalizedSearchQuery, workspacePath]);
+        );
+      } finally {
+        if (currentRequestId === requestId.current) setIsLoading(false);
+      }
+    },
+    [normalizedSearchQuery, workspacePath],
+  );
 
   useEffect(() => {
     refreshRef.current = refresh;
@@ -513,7 +521,7 @@ export function WorkspaceChangedFiles({
       </div>
       {validWorkspace && changes.length > 0 && (
         <div className="shrink-0 space-y-2 border-t bg-muted/20 p-2.5">
-         {/* 
+          {/* 
          <div className="flex items-center justify-between font-mono text-[0.65rem] text-muted-foreground">
             <span>
               {stagedCount} staged · {unstagedCount} unstaged

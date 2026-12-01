@@ -151,6 +151,7 @@ export function WorkspaceDiffViewer({
   setDiff,
   expanded = false,
   refreshRevision = 0,
+  quietRevision = 0,
 }: {
   selectedPath?: string;
   comparison?: "staged" | "unstaged";
@@ -160,6 +161,8 @@ export function WorkspaceDiffViewer({
   setDiff: (diff?: WorkspaceDiff) => void;
   expanded?: boolean;
   refreshRevision?: number;
+  /** Background refreshes: no loading state, and kept as is on failure. */
+  quietRevision?: number;
 }) {
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
@@ -195,6 +198,32 @@ export function WorkspaceDiffViewer({
       cancelled = true;
     };
   }, [selectedPath, workspacePath, comparison, refreshRevision]);
+
+  const latestDiff = useRef(diff);
+  useEffect(() => {
+    latestDiff.current = diff;
+  }, [diff]);
+  useEffect(() => {
+    if (!quietRevision || !workspacePath || !selectedPath) return;
+    let cancelled = false;
+    void daemonApi
+      .getWorkspaceFileDiff(workspacePath, selectedPath, comparison)
+      .then((nextDiff) => {
+        // Only a real change replaces the diff, keeping scroll and selection.
+        if (
+          !cancelled &&
+          latestDiff.current &&
+          JSON.stringify(nextDiff) !== JSON.stringify(latestDiff.current)
+        )
+          setDiff(nextDiff);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // Only background ticks trigger this; selection changes load above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quietRevision]);
 
   return (
     <section
