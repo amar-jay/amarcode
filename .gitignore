@@ -34,3 +34,4 @@ crates/application/dist-web/
 .vercel/
 .vercel
 .env*
+assets/promo
