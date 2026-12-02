@@ -42,7 +42,7 @@ export function useUpdates(
             id: "amarcode-update",
             duration: 15_000,
             description:
-              "Update Amarcode and its connected background service together.",
+              "Update Amarcode to its latest version.",
             action: {
               label: "Review update",
               icon: Download,
