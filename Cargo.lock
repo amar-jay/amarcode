@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "amarcode-acp"
-version = "0.6.13"
+version = "0.7.0"
 dependencies = [
  "agent-client-protocol",
  "bytes",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "amarcode-daemon"
-version = "0.9.18"
+version = "0.10.0"
 dependencies = [
  "agent-client-protocol",
  "amarcode-protocol",
