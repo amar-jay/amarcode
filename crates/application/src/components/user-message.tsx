@@ -4,6 +4,7 @@ import {
   cleanThinking,
   ChatBlock,
   groupChatBlocks,
+  mergeCompletedReasoning,
 } from "@/lib/message-parsing";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { daemonApi } from "@/api";
@@ -225,8 +226,11 @@ export const UserMessage = memo(function UserMessage({
     );
   }
 
-  const visibleEntries = displayedBlock.entries.filter(
-    (entry) => verboseReasoning || entry.kind !== "terminal",
+  const visibleEntries = mergeCompletedReasoning(
+    displayedBlock.entries.filter(
+      (entry) => verboseReasoning || entry.kind !== "terminal",
+    ),
+    displayedBlock.streaming,
   );
   const hasVisibleContent = visibleEntries.some(
     (entry) => entry.kind === "text" && entry.content.trim(),

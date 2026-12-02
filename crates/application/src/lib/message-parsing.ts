@@ -141,6 +141,35 @@ export type AssistantEntry =
   | { kind: "terminal"; key: string; terminal: TerminalArtifact }
   | { kind: "text"; key: string; content: string };
 
+/**
+ * Combine consecutive reasoning entries into one, as happens once the entries
+ * between them (such as terminals in compact mode) are hidden. Only finished
+ * reasoning is combined: when `streaming`, the trailing entry is still running
+ * and keeps its own block. The combined entry keeps the first entry's key so
+ * its open state carries over.
+ */
+export function mergeCompletedReasoning(
+  entries: AssistantEntry[],
+  streaming: boolean,
+): AssistantEntry[] {
+  const merged: AssistantEntry[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const previous = merged.at(-1);
+    const running = streaming && index === entries.length - 1;
+    if (
+      entry.kind === "reasoning" &&
+      previous?.kind === "reasoning" &&
+      !running
+    )
+      merged[merged.length - 1] = {
+        ...previous,
+        steps: [...previous.steps, ...entry.steps],
+      };
+    else merged.push(entry);
+  }
+  return merged;
+}
+
 /** Place tool snapshots at their first occurrence, rather than at completion. */
 function orderedEntries(
   block: Extract<ChatBlock, { kind: "assistant" }>,

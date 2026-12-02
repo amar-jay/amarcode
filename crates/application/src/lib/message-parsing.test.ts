@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MessageDetail, MessagePart } from "@/types";
+import type { AssistantEntry } from "./message-parsing";
 
 function toolPart(
   ordinal: number,
@@ -22,30 +23,45 @@ describe("assistant tool presentation", () => {
     const { groupChatBlocks } = await import("./message-parsing");
     const chunk: MessageDetail = {
       message: {
-        id: "chunk", chat_id: "chat", agent_run_id: "run",
-        role: "assistant", content: "Working", status: "streaming",
+        id: "chunk",
+        chat_id: "chat",
+        agent_run_id: "run",
+        role: "assistant",
+        content: "Working",
+        status: "streaming",
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:01Z",
       },
-      parts: [], agent_id: "agent",
+      parts: [],
+      agent_id: "agent",
     };
     const final: MessageDetail = {
       ...chunk,
-      message: { ...chunk.message, id: "final", content: "Done",
-        status: "complete", updated_at: "2026-01-01T00:00:05Z" },
+      message: {
+        ...chunk.message,
+        id: "final",
+        content: "Done",
+        status: "complete",
+        updated_at: "2026-01-01T00:00:05Z",
+      },
     };
     const cache: import("./message-parsing").ChatBlockCache = new Map();
     const active = groupChatBlocks([chunk, final], true, false, cache)[0];
     expect(active.kind === "assistant" && active.streaming).toBe(true);
     const finished = groupChatBlocks([chunk, final], false, false, cache)[0];
-    expect(finished).toMatchObject({ streaming: false, status: "complete",
-      completedAt: final.message.updated_at });
+    expect(finished).toMatchObject({
+      streaming: false,
+      status: "complete",
+      completedAt: final.message.updated_at,
+    });
     expect(finished).not.toBe(active);
     const nextPrompt: MessageDetail = {
-      ...final, message: { ...final.message, id: "next", role: "user" },
+      ...final,
+      message: { ...final.message, id: "next", role: "user" },
     };
-    expect(groupChatBlocks([chunk, final, nextPrompt], true, false)[0])
-      .toMatchObject({ streaming: false });
+    expect(
+      groupChatBlocks([chunk, final, nextPrompt], true, false)[0],
+    ).toMatchObject({ streaming: false });
   });
 
   it("renders structured edits as file changes instead of duplicate edit steps", async () => {
@@ -392,5 +408,47 @@ describe("completed conversation block caching", () => {
     expect(verbose[1]).not.toBe(initial[1]);
     groupChatBlocks([user, answer], false, true, cache);
     expect(cache.has("old-answer")).toBe(false);
+  });
+});
+
+describe("consecutive reasoning", () => {
+  const load = async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem: () => undefined,
+    });
+    return (await import("./message-parsing")).mergeCompletedReasoning;
+  };
+  const reasoning = (key: string): AssistantEntry => ({
+    kind: "reasoning",
+    key,
+    steps: [
+      { key: `${key}-step`, label: key, kind: "thinking", status: "complete" },
+    ],
+  });
+  const text: AssistantEntry = { kind: "text", key: "text", content: "Done." };
+
+  it("combines finished reasoning into the first block", async () => {
+    const mergeCompletedReasoning = await load();
+    const merged = mergeCompletedReasoning(
+      [reasoning("a"), reasoning("b"), text, reasoning("c")],
+      false,
+    );
+    expect(merged.map((entry) => entry.key)).toEqual(["a", "text", "c"]);
+    expect(
+      merged[0]?.kind === "reasoning" &&
+        merged[0].steps.map((step) => step.key),
+    ).toEqual(["a-step", "b-step"]);
+  });
+
+  it("keeps the running block apart while the turn streams", async () => {
+    const mergeCompletedReasoning = await load();
+    const entries = [reasoning("a"), reasoning("b"), reasoning("c")];
+    expect(
+      mergeCompletedReasoning(entries, true).map((entry) => entry.key),
+    ).toEqual(["a", "c"]);
+    expect(
+      mergeCompletedReasoning(entries, false).map((entry) => entry.key),
+    ).toEqual(["a"]);
   });
 });
