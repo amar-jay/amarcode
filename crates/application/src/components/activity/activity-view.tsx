@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { ChevronRight, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, Search } from "lucide-react";
 import type { AgentRun } from "@/types";
 import type { RawActivityEvent } from "@/lib/activity-types";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { buildAgentRunTimeline } from "@/lib/agent";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 type DirectionFilter = "all" | RawActivityEvent["direction"];
 
@@ -77,7 +78,7 @@ function AgentRunTimeline({
       className="shrink-0 border-b bg-muted/20"
       aria-label="Agent run timeline"
     >
-      <div className="flex items-center justify-between border-b px-6 py-1.5 text-[10px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[10px] text-muted-foreground md:px-6">
         <span className="font-medium uppercase tracking-wider">Agent runs</span>
         <span
           className="font-mono tabular-nums"
@@ -94,7 +95,7 @@ function AgentRunTimeline({
         {timeline.lanes.map(([agentId, lane]) => (
           <div key={agentId} className="flex max-h-5 items-center gap-2">
             <div
-              className="w-20 shrink-0 truncate text-right font-mono text-[9px] text-muted-foreground"
+              className="w-14 shrink-0 truncate text-right font-mono text-[9px] text-muted-foreground md:w-20"
               title={agentId}
             >
               {agentId}
@@ -172,12 +173,19 @@ function ActivitySearch({ onSearch }: { onSearch: (query: string) => void }) {
           type="search"
           value={draftQuery}
           onChange={(event) => setDraftQuery(event.target.value)}
+          enterKeyHint="search"
           placeholder="Search activity"
           aria-label="Search activity"
           className="pl-7 [&::-webkit-search-cancel-button]:hidden"
         />
       </div>
-      <Button type="submit" size="sm" variant="secondary">
+      {/* On mobile the keyboard's search key submits. */}
+      <Button
+        type="submit"
+        size="sm"
+        variant="secondary"
+        className="max-md:hidden"
+      >
         Search
       </Button>
     </form>
@@ -271,6 +279,7 @@ export function ActivityView({
   loading?: boolean;
   error?: string | null;
 }) {
+  const isMobile = useIsMobile();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [direction, setDirection] = useState<DirectionFilter>("all");
@@ -292,10 +301,13 @@ export function ActivityView({
   );
   const selectedEvent =
     events.find((event) => event.id === selectedEventId) ?? null;
+  // Mobile shows the list or one event's payload, never both side by side.
+  const showList = !isMobile || !selectedEvent;
+  const showPayload = !isMobile || selectedEvent;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label="Activity">
-      <div className="flex min-h-11 items-center gap-2 border-b px-6 py-2">
+      <div className="flex min-h-11 items-center gap-2 border-b px-3 py-2 md:px-6">
         <ActivitySearch onSearch={setQuery} />
         <Select
           value={direction}
@@ -327,19 +339,23 @@ export function ActivityView({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
           ref={scrollRef}
-          className="min-h-0 w-[52%] min-w-96 shrink-0 overflow-y-auto border-r"
+          className={cn(
+            "min-h-0 overflow-y-auto",
+            isMobile ? "w-full" : "w-[52%] min-w-96 shrink-0 border-r",
+            !showList && "hidden",
+          )}
         >
-          <div className="w-full px-6 py-4">
+          <div className="w-full px-3 py-2 md:px-6 md:py-4">
             <Table className="table-fixed">
               <TableHeader className="sticky top-0 z-10 bg-background">
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className="w-20 text-muted-foreground">
+                  <TableHead className="w-20 text-muted-foreground max-md:hidden">
                     Event
                   </TableHead>
-                  <TableHead className="w-32 text-muted-foreground">
+                  <TableHead className="w-28 text-muted-foreground md:w-32">
                     Time
                   </TableHead>
-                  <TableHead className="w-20 text-center text-xs text-muted-foreground">
+                  <TableHead className="w-12 text-center text-xs text-muted-foreground md:w-20">
                     Flow
                   </TableHead>
                   <TableHead className="text-xs text-muted-foreground">
@@ -372,7 +388,7 @@ export function ActivityView({
                         }
                       }}
                     >
-                      <TableCell className="align-top text-xs tabular-nums">
+                      <TableCell className="align-top text-xs tabular-nums max-md:hidden">
                         #{event.id}
                       </TableCell>
                       <TableCell className="align-top font-mono text-xs tabular-nums">
@@ -419,35 +435,49 @@ export function ActivityView({
           )}
         </div>
 
-        <aside
-          className="min-w-0 flex-1 overflow-auto"
-          aria-label="Event payload"
-        >
-          {selectedEvent ? (
-            <div className="min-w-max p-5 font-mono text-xs leading-5">
-              <div className="mb-4 border-b pb-3">
-                <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                  Event #{selectedEvent.id}
+        {showPayload && (
+          <aside
+            className="min-w-0 flex-1 overflow-auto"
+            aria-label="Event payload"
+          >
+            {selectedEvent ? (
+              <div className="min-w-max p-3 font-mono text-xs leading-5 md:p-5">
+                {isMobile && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="-ml-2 mb-2 font-sans"
+                    onClick={() => setSelectedEventId(null)}
+                  >
+                    <ArrowLeft className="size-3.5" />
+                    All events
+                  </Button>
+                )}
+                <div className="mb-4 border-b pb-3">
+                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    Event #{selectedEvent.id}
+                  </div>
+                  <div className="mt-1 font-sans text-sm font-medium text-foreground">
+                    {selectedEvent.method}
+                  </div>
+                  <div className="mt-1 text-[10px] text-muted-foreground">
+                    Run {selectedEvent.agentRunId}
+                  </div>
                 </div>
-                <div className="mt-1 font-sans text-sm font-medium text-foreground">
-                  {selectedEvent.method}
-                </div>
-                <div className="mt-1 text-[10px] text-muted-foreground">
-                  Run {selectedEvent.agentRunId}
-                </div>
+                <JsonTreeNode
+                  key={selectedEvent.id}
+                  value={selectedEvent.payload}
+                  defaultOpen
+                />
               </div>
-              <JsonTreeNode
-                key={selectedEvent.id}
-                value={selectedEvent.payload}
-                defaultOpen
-              />
-            </div>
-          ) : (
-            <div className="flex min-h-48 items-center justify-center px-6 text-sm text-muted-foreground">
-              Select an event to inspect its payload.
-            </div>
-          )}
-        </aside>
+            ) : (
+              <div className="flex min-h-48 items-center justify-center px-6 text-sm text-muted-foreground">
+                Select an event to inspect its payload.
+              </div>
+            )}
+          </aside>
+        )}
       </div>
     </section>
   );
