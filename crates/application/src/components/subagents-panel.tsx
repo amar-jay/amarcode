@@ -6,7 +6,6 @@ import {
   Ban,
   ChevronRight,
   CircleAlert,
-  CircleCheck,
   CircleDashed,
   CircleX,
   LoaderCircle,
@@ -61,9 +60,9 @@ function subagentStatus(subagent: SubagentSession): Status {
           className: "text-destructive",
         };
       return {
-        label: "Done",
-        icon: CircleCheck,
-        className: "text-emerald-500",
+        label: "Idle",
+        icon: CircleDashed,
+        className: "text-muted-foreground",
       };
     default:
       return {
@@ -119,7 +118,9 @@ function Transcript({ items }: { items: SubagentTranscriptItem[] }) {
                 <span className="font-medium text-foreground">
                   {item.direction === "to"
                     ? "To subagent: "
-                    : "From subagent: "}
+                    : item.direction === "from"
+                      ? "From subagent: "
+                      : "Between sessions: "}
                 </span>
                 {item.text}
               </p>

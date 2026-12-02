@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -48,11 +48,18 @@ struct PendingCommand {
     command: Option<String>,
 }
 
+struct TerminalContext<'a> {
+    cwd: &'a Path,
+    additional: &'a [PathBuf],
+    is_child: bool,
+}
+
 struct TerminalProcess {
     workload: crate::workload::Workload,
     terminal_id: String,
     run_id: String,
     session_id: String,
+    is_child: bool,
     child: Mutex<Child>,
     output: Arc<Mutex<CapturedOutput>>,
     readers: Mutex<Vec<thread::JoinHandle<()>>>,
@@ -151,7 +158,12 @@ fn handle_terminal_request(
     method: &str,
     params: Value,
 ) -> Result<Value> {
-    let (expected_session, agent_id) = {
+    let workspace = inner
+        .store
+        .get_chat(chat_id)?
+        .ok_or_else(|| Error::msg("chat not found"))?
+        .workspace_path;
+    let (expected_session, agent_id, cwd, additional, is_child) = {
         let runs = inner
             .state
             .lock()
@@ -161,28 +173,38 @@ fn handle_terminal_request(
             .filter(|live| live.run_id == run_id)
             .ok_or_else(|| Error::msg("terminal request belongs to a replaced run"))?;
         // The chat's session, or one of its ACP subagents.
-        let mut sessions = vec![live
+        let root_session = live
             .acp_session_id
             .clone()
-            .ok_or_else(|| Error::msg("ACP session is not initialized"))?];
+            .ok_or_else(|| Error::msg("ACP session is not initialized"))?;
+        let mut sessions = vec![root_session];
         sessions.extend(live.subagents.keys().cloned());
-        (sessions, live.agent_id.clone())
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (cwd, additional) = super::subagents::effective_directories(
+            &live.subagents,
+            session_id,
+            Path::new(&workspace),
+        )?;
+        let is_child = live.subagents.contains_key(session_id);
+        (sessions, live.agent_id.clone(), cwd, additional, is_child)
     };
-    let workspace = inner
-        .store
-        .get_chat(chat_id)?
-        .ok_or_else(|| Error::msg("chat not found"))?
-        .workspace_path;
 
     match method {
         "terminal/create" => {
             let request: CreateTerminalRequest = parse(params)?;
             require_known_session(&request.session_id.to_string(), &expected_session)?;
-            let response = inner.terminals.create(
+            let response = inner.terminals.create_in_roots(
                 run_id,
                 chat_id,
                 &agent_id,
-                Path::new(&workspace),
+                TerminalContext {
+                    cwd: &cwd,
+                    additional: &additional,
+                    is_child,
+                },
                 request,
             )?;
             encode(response)
@@ -272,6 +294,7 @@ impl TerminalManager {
         }
     }
 
+    #[cfg(test)]
     fn create(
         &self,
         run_id: &str,
@@ -280,14 +303,42 @@ impl TerminalManager {
         workspace: &Path,
         request: CreateTerminalRequest,
     ) -> Result<CreateTerminalResponse> {
-        let root = workspace
+        self.create_in_roots(
+            run_id,
+            chat_id,
+            agent_id,
+            TerminalContext {
+                cwd: workspace,
+                additional: &[],
+                is_child: false,
+            },
+            request,
+        )
+    }
+
+    fn create_in_roots(
+        &self,
+        run_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        context: TerminalContext<'_>,
+        request: CreateTerminalRequest,
+    ) -> Result<CreateTerminalResponse> {
+        let root = context
+            .cwd
             .canonicalize()
             .map_err(|error| Error::msg(format!("invalid workspace: {error}")))?;
         let cwd = request.cwd.clone().unwrap_or_else(|| root.clone());
         let cwd = cwd
             .canonicalize()
             .map_err(|error| Error::msg(format!("invalid terminal cwd: {error}")))?;
-        if !cwd.is_dir() || !cwd.starts_with(&root) {
+        let in_roots = cwd.starts_with(&root)
+            || context.additional.iter().any(|directory| {
+                directory
+                    .canonicalize()
+                    .is_ok_and(|directory| cwd.starts_with(directory))
+            });
+        if !cwd.is_dir() || !in_roots {
             return Err(Error::msg(
                 "terminal cwd must be a directory inside the workspace",
             ));
@@ -354,6 +405,7 @@ impl TerminalManager {
             terminal_id: terminal_id.clone(),
             run_id: run_id.to_owned(),
             session_id: request.session_id.to_string(),
+            is_child: context.is_child,
             child: Mutex::new(child),
             output,
             readers: Mutex::new(readers),
@@ -363,7 +415,10 @@ impl TerminalManager {
             events: Mutex::new(TerminalEvents::default()),
             released: AtomicBool::new(false),
         });
-        if let Some(binding) = self.infer_binding(run_id, &request.command, &request.args) {
+        if let Some(binding) = (!context.is_child)
+            .then(|| self.infer_binding(run_id, &request.command, &request.args))
+            .flatten()
+        {
             if let Ok(mut events) = process.events.lock() {
                 events.binding = Some(binding);
             }
@@ -475,6 +530,9 @@ impl TerminalManager {
             let Ok(process) = self.process(run_id, terminal_id) else {
                 continue;
             };
+            if process.is_child {
+                continue;
+            }
             if let Ok(mut events) = process.events.lock() {
                 // An explicit reference from the agent replaces a guess.
                 if events
@@ -918,6 +976,101 @@ mod tests {
             &json!({ "toolCall": { "rawInput": { "command": command, "args": args, "cwd": "." } } }),
             &json!({ "outcome": { "outcome": "selected", "optionId": "allow-once" } }),
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_terminals_use_the_worktree_and_its_additional_roots() {
+        let parent = temp_workspace();
+        let worktree = temp_workspace();
+        let additional = temp_workspace();
+        let manager = TerminalManager::default();
+        let children = HashMap::from([(
+            "child".into(),
+            crate::protocol::SubagentSession {
+                session_id: "child".into(),
+                parent_session_id: Some("root".into()),
+                title: None,
+                description: None,
+                state: None,
+                stop_reason: None,
+                error: None,
+                can_cancel: false,
+                cwd: Some(worktree.to_string_lossy().into()),
+                additional_directories: Some(vec![additional.to_string_lossy().into()]),
+            },
+        )]);
+        let (cwd, roots) =
+            super::super::subagents::effective_directories(&children, "child", &parent).unwrap();
+        manager.bind_tool("run", "parent-message", &json!({"toolCallId": "parent-tool", "kind": "execute", "rawInput": {"command": "/bin/pwd"}}));
+        let response = manager
+            .create_in_roots(
+                "run",
+                "chat",
+                "third-party",
+                TerminalContext {
+                    cwd: &cwd,
+                    additional: &roots,
+                    is_child: true,
+                },
+                CreateTerminalRequest::new("child", "/bin/pwd"),
+            )
+            .unwrap();
+        let id = response.terminal_id.to_string();
+        let process = manager.process("run", &id).unwrap();
+        assert!(process.events.lock().unwrap().binding.is_none());
+        assert_eq!(manager.pending_commands.lock().unwrap().len(), 1);
+        manager
+            .wait("run", WaitForTerminalExitRequest::new("child", id.clone()))
+            .unwrap();
+        let output = manager
+            .output("run", TerminalOutputRequest::new("child", id.clone()))
+            .unwrap();
+        assert_eq!(output.output.trim(), worktree.to_string_lossy());
+        manager
+            .release("run", ReleaseTerminalRequest::new("child", id))
+            .unwrap();
+        let response = manager
+            .create_in_roots(
+                "run",
+                "chat",
+                "third-party",
+                TerminalContext {
+                    cwd: &cwd,
+                    additional: &roots,
+                    is_child: true,
+                },
+                CreateTerminalRequest::new("child", "/bin/pwd").cwd(additional.clone()),
+            )
+            .unwrap();
+        let id = response.terminal_id.to_string();
+        manager
+            .wait("run", WaitForTerminalExitRequest::new("child", id.clone()))
+            .unwrap();
+        let output = manager
+            .output("run", TerminalOutputRequest::new("child", id.clone()))
+            .unwrap();
+        assert_eq!(output.output.trim(), additional.to_string_lossy());
+        manager
+            .release("run", ReleaseTerminalRequest::new("child", id))
+            .unwrap();
+        assert!(manager
+            .create_in_roots(
+                "run",
+                "chat",
+                "third-party",
+                TerminalContext {
+                    cwd: &cwd,
+                    additional: &roots,
+                    is_child: true
+                },
+                CreateTerminalRequest::new("child", "/bin/pwd").cwd(parent.clone())
+            )
+            .is_err());
+        manager.release_run("run");
+        for path in [parent, worktree, additional] {
+            std::fs::remove_dir_all(path).unwrap();
+        }
     }
 
     #[test]

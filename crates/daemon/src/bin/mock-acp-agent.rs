@@ -121,6 +121,24 @@ fn main() {
                     }),
                 );
             }
+            Some("session/resume") if std::env::var("AMARCODE_MOCK_SUBAGENTS").is_ok() => {
+                // A failed setup may already have sent provisional child data.
+                notify(
+                    &mut stdout,
+                    "session/update",
+                    json!({
+                        "sessionId": params["sessionId"],
+                        "update": { "sessionUpdate": "subagent_update", "sessionId": "failed-resume-child",
+                            "capabilities": { "cancel": {} }, "state": { "state": "running" } }
+                    }),
+                );
+                reply_error(
+                    &mut stdout,
+                    id,
+                    -32603,
+                    "mock resume failed after announcement",
+                );
+            }
             Some("session/set_config_option") => {
                 match params.get("configId").and_then(Value::as_str) {
                     Some("mode") => {

@@ -323,6 +323,20 @@ impl SessionState {
         self.publish(&chat_id, events);
     }
 
+    pub fn clear_subagents(
+        &mut self,
+        chat_id: &str,
+        events: &tokio::sync::broadcast::Sender<EditorEvent>,
+    ) {
+        if let Some(live) = self.get_mut(chat_id) {
+            live.subagents.clear();
+        }
+        if let Some(snapshot) = self.snapshots.get_mut(chat_id) {
+            snapshot.subagents.clear();
+        }
+        self.publish(chat_id, events);
+    }
+
     pub fn claim_request(
         &mut self,
         request_id: &str,

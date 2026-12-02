@@ -109,7 +109,11 @@ state: string | null,
 /**
  * Why foreground work last stopped when `state` is `idle`.
  */
-stop_reason: string | null, error: JsonValue | null, can_cancel: boolean, cwd: string | null, };
+stop_reason: string | null, error: JsonValue | null, can_cancel: boolean, cwd: string | null,
+/**
+ * Omitted or cleared inherits the immediate parent; an empty list overrides it.
+ */
+additional_directories: Array<string> | null, };
 
 export type SessionRequestKind = "approval" | "input";
 

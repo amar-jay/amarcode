@@ -18,6 +18,7 @@ const child: SubagentSession = {
   error: null,
   can_cancel: true,
   cwd: null,
+  additional_directories: null,
 };
 
 describe("subagent transcripts", () => {
@@ -108,11 +109,20 @@ describe("subagent transcripts", () => {
       child: [
         {
           kind: "message",
-          id: "to-child",
+          id: JSON.stringify(["parent", "to-child"]),
+          senderSessionId: "parent",
+          recipientSessionId: "child",
           direction: "to",
           text: "Find the failing test.",
         },
-        { kind: "message", id: "reply", direction: "from", text: "Found it." },
+        {
+          kind: "message",
+          id: JSON.stringify(["child", "reply"]),
+          direction: "from",
+          text: "Found it.",
+          senderSessionId: "child",
+          recipientSessionId: "parent",
+        },
       ],
     });
   });
@@ -132,11 +142,135 @@ describe("subagent transcripts", () => {
       });
     apply("run-1", "old");
     apply("run-2", "new");
-    expect(store.get(subagentTranscriptsAtom)).toEqual({
+    expect(store.get(subagentTranscriptsAtom)).toMatchObject({
       chatId: "chat",
       runId: "run-2",
-      bySession: { child: [{ kind: "text", id: "text-0", text: "new" }] },
+      bySession: {
+        child: [
+          {
+            kind: "text",
+            id: JSON.stringify(["child", "text-0"]),
+            text: "new",
+          },
+        ],
+      },
     });
+  });
+
+  it("resolves incoming direction and late participant patches without replacing text", () => {
+    let items = reduceSubagentUpdate(
+      [],
+      {
+        sessionUpdate: "session_message_chunk",
+        messageId: "m",
+        content: { type: "text", text: "Investigate" },
+      },
+      "child",
+    );
+    expect(items[0]).toMatchObject({ direction: "unknown" });
+    items = reduceSubagentUpdate(
+      items,
+      {
+        sessionUpdate: "session_message",
+        messageId: "m",
+        senderSessionId: "parent",
+      },
+      "child",
+    );
+    expect(items[0]).toMatchObject({ direction: "to", text: "Investigate" });
+    items = reduceSubagentUpdate(
+      items,
+      {
+        sessionUpdate: "session_message",
+        messageId: "m",
+        senderSessionId: null,
+      },
+      "child",
+    );
+    expect(items[0]).toMatchObject({
+      direction: "unknown",
+      text: "Investigate",
+    });
+  });
+
+  it("scopes repeated message ids to the enclosing session and buffers chunks before metadata", () => {
+    const store = createStore();
+    const other = { ...child, session_id: "other" };
+    const apply = (sessionId: string, update: Record<string, unknown>) =>
+      store.set(applySubagentSessionUpdateAtom, {
+        chatId: "chat",
+        runId: "run",
+        sessionId,
+        update: update as never,
+        subagents: [child, other],
+      });
+    apply("child", {
+      sessionUpdate: "session_message",
+      messageId: "m",
+      senderSessionId: "parent",
+      content: [{ type: "text", text: "Child instruction" }],
+    });
+    apply("parent", {
+      sessionUpdate: "session_message_chunk",
+      messageId: "m",
+      content: { type: "text", text: "Other instruction" },
+    });
+    expect(store.get(subagentTranscriptsAtom)?.bySession.child).toHaveLength(1);
+    apply("parent", {
+      sessionUpdate: "session_message",
+      messageId: "m",
+      senderSessionId: "parent",
+      recipientSessionId: "other",
+    });
+    apply("parent", {
+      sessionUpdate: "session_message_chunk",
+      messageId: "m",
+      content: { type: "text", text: " continued" },
+    });
+    const transcripts = store.get(subagentTranscriptsAtom)?.bySession;
+    expect(transcripts?.child).toHaveLength(1);
+    expect(transcripts?.other).toEqual([
+      expect.objectContaining({
+        direction: "to",
+        text: "Other instruction continued",
+      }),
+    ]);
+  });
+
+  it("uses explicit message references to avoid showing both views of an instruction", () => {
+    const store = createStore();
+    const apply = (sessionId: string, update: Record<string, unknown>) =>
+      store.set(applySubagentSessionUpdateAtom, {
+        chatId: "chat",
+        runId: "run",
+        sessionId,
+        update: update as never,
+        subagents: [child],
+      });
+    apply("parent", {
+      sessionUpdate: "session_message",
+      messageId: "out",
+      recipientSessionId: "child",
+      content: [{ type: "text", text: "Investigate" }],
+    });
+    apply("child", {
+      sessionUpdate: "session_message",
+      messageId: "in",
+      senderSessionId: "parent",
+      content: [{ type: "text", text: "Investigate" }],
+    });
+    apply("parent", {
+      sessionUpdate: "session_message",
+      messageId: "out",
+      recipientMessageId: "in",
+    });
+    expect(store.get(subagentTranscriptsAtom)?.bySession.child).toEqual([
+      expect.objectContaining({
+        id: JSON.stringify(["child", "in"]),
+        direction: "to",
+        text: "Investigate",
+      }),
+    ]);
   });
 
   it("names the subagent behind a request", () => {

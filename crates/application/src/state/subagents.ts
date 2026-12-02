@@ -13,8 +13,12 @@ export type SubagentTranscriptItem =
   | {
       kind: "message";
       id: string;
-      /** `to` when the chat's agent wrote to the subagent, else `from`. */
-      direction: "to" | "from";
+      /** Relative to the displayed child; unknown until participants are reported. */
+      direction: "to" | "from" | "unknown";
+      senderSessionId?: string;
+      recipientSessionId?: string;
+      senderMessageId?: string;
+      recipientMessageId?: string;
       text: string;
     };
 
@@ -97,70 +101,115 @@ export function reduceSubagentUpdate(
             : current,
       );
     }
-    case "session_message": {
-      const id = asString(update.messageId);
-      if (!id) return items;
-      const text = "content" in update ? asText(update.content) : undefined;
-      const direction =
-        asString(update.recipientSessionId) === self ? "to" : "from";
-      return upsert(
-        items,
-        { kind: "message", id, direction, text: text ?? "" },
-        (current) =>
-          current.kind === "message" && text !== undefined
-            ? { ...current, text }
-            : current,
-      );
-    }
+    case "session_message":
     case "session_message_chunk": {
       const id = asString(update.messageId);
-      const text = asText(update.content);
-      if (!id || !text) return items;
-      return upsert(
-        items,
-        { kind: "message", id, direction: "to", text },
-        (current) =>
-          current.kind === "message"
-            ? { ...current, text: current.text + text }
-            : current,
+      if (!id) return items;
+      const previous = items.find(
+        (item) => item.kind === "message" && item.id === id,
       );
+      const current = previous?.kind === "message" ? previous : undefined;
+      const metadata = { ...current };
+      for (const key of [
+        "senderSessionId",
+        "recipientSessionId",
+        "senderMessageId",
+        "recipientMessageId",
+      ] as const) {
+        if (update.sessionUpdate === "session_message" && key in update) {
+          metadata[key] = asString(update[key]);
+        }
+      }
+      const direction = messageDirection(metadata, self, self);
+      const text =
+        update.sessionUpdate === "session_message_chunk"
+          ? (current?.text ?? "") + asText(update.content)
+          : "content" in update
+            ? asText(update.content)
+            : (current?.text ?? "");
+      const item: SubagentTranscriptItem = {
+        ...metadata,
+        kind: "message",
+        id,
+        direction,
+        text,
+      };
+      return upsert(items, item, () => item);
     }
     default:
       return items;
   }
 }
 
-/**
- * Which subagent's transcript an update belongs to. A child's own traffic
- * carries its id; messages between sessions may arrive on the chat's session
- * and are filed under the subagent they were sent to or received from.
- */
-export function subagentForUpdate(
-  sessionId: string,
-  update: Update,
+type Participants = { senderSessionId?: string; recipientSessionId?: string };
+
+function messageDirection(
+  message: Participants,
+  target: string,
+  source: string,
+): "to" | "from" | "unknown" {
+  if (message.senderSessionId === target) return "from";
+  if (message.recipientSessionId === target) return "to";
+  // On a child's incoming view the recipient may be omitted, and vice versa.
+  if (source === target && message.senderSessionId) return "to";
+  if (source === target && message.recipientSessionId) return "from";
+  return "unknown";
+}
+
+/** Keep wire identities in their original session, even before participants arrive. */
+export function projectSubagentTranscripts(
+  sources: SubagentTranscripts,
   subagents: SubagentSession[],
-  transcripts: SubagentTranscripts,
-): string | undefined {
+): SubagentTranscripts {
+  const result: SubagentTranscripts = {};
   const known = (id: string | undefined) =>
-    id && subagents.some((subagent) => subagent.session_id === id)
-      ? id
-      : undefined;
-  if (known(sessionId)) return sessionId;
-  const participant =
-    known(asString(update.recipientSessionId)) ??
-    known(asString(update.senderSessionId));
-  if (participant) return participant;
-  // A chunk names only its message; find who that message is with.
-  const messageId = asString(update.messageId);
-  return Object.entries(transcripts).find(([, items]) =>
-    items.some((item) => item.kind === "message" && item.id === messageId),
-  )?.[0];
+    subagents.some((child) => child.session_id === id);
+  for (const [source, items] of Object.entries(sources)) {
+    for (const item of items) {
+      const target = known(source)
+        ? source
+        : item.kind === "message"
+          ? known(item.recipientSessionId)
+            ? item.recipientSessionId
+            : known(item.senderSessionId)
+              ? item.senderSessionId
+              : undefined
+          : undefined;
+      if (!target) continue;
+      // Prefer the child's incoming view when the parent explicitly links to it.
+      if (
+        source !== target &&
+        item.kind === "message" &&
+        sources[target]?.some(
+          (view) =>
+            view.kind === "message" &&
+            ((item.senderSessionId === target &&
+              item.senderMessageId === view.id) ||
+              (item.recipientSessionId === target &&
+                item.recipientMessageId === view.id) ||
+              (view.senderSessionId === source &&
+                view.senderMessageId === item.id) ||
+              (view.recipientSessionId === source &&
+                view.recipientMessageId === item.id)),
+        )
+      )
+        continue;
+      const projected = { ...item, id: JSON.stringify([source, item.id]) };
+      if (projected.kind === "message")
+        projected.direction = messageDirection(projected, target, source);
+      (result[target] ??= []).push(projected);
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(result).map(([id, items]) => [id, items.slice(-MAX_ITEMS)]),
+  );
 }
 
 /** Transcripts for one chat's run; replaced when either changes. */
 export const subagentTranscriptsAtom = atom<{
   chatId: string;
   runId: string;
+  sources: SubagentTranscripts;
   bySession: SubagentTranscripts;
 } | null>(null);
 
@@ -184,20 +233,25 @@ export const applySubagentSessionUpdateAtom = atom(
     },
   ) => {
     if (!update || typeof update !== "object" || Array.isArray(update)) return;
+    const isChild = subagents.some((child) => child.session_id === sessionId);
+    const isMessage =
+      update.sessionUpdate === "session_message" ||
+      update.sessionUpdate === "session_message_chunk";
+    if (!isChild && !isMessage) return;
     const current = get(subagentTranscriptsAtom);
-    const bySession =
+    const sources =
       current?.chatId === chatId && current.runId === runId
-        ? current.bySession
+        ? current.sources
         : {};
-    const target = subagentForUpdate(sessionId, update, subagents, bySession);
-    if (!target) return;
-    const items = bySession[target] ?? [];
-    const next = reduceSubagentUpdate(items, update, target);
+    const items = sources[sessionId] ?? [];
+    const next = reduceSubagentUpdate(items, update, sessionId);
     if (next === items) return;
+    const updated = { ...sources, [sessionId]: next };
     set(subagentTranscriptsAtom, {
       chatId,
       runId,
-      bySession: { ...bySession, [target]: next },
+      sources: updated,
+      bySession: projectSubagentTranscripts(updated, subagents),
     });
   },
 );

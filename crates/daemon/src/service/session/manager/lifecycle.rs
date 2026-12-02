@@ -105,6 +105,9 @@ impl SessionManager {
             let live = state
                 .get(chat_id)
                 .ok_or_else(|| Error::msg(format!("no live run for chat: {chat_id}")))?;
+            if live.acp_session_id.is_none() {
+                return Err(Error::msg("ACP session setup has not succeeded"));
+            }
             let subagent = live
                 .subagents
                 .get(session_id)

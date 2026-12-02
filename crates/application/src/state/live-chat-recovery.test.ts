@@ -70,6 +70,7 @@ function snapshot(
     error_message: null,
     error_kind: null,
     context_restoration: null,
+    subagents: [],
     ...patch,
   };
 }

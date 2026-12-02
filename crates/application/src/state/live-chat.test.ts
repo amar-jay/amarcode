@@ -81,6 +81,7 @@ const sessionSnapshot = (
   error_message: null,
   error_kind: null,
   context_restoration: null,
+  subagents: [],
   ...patch,
 });
 
@@ -367,6 +368,7 @@ describe("dynamic session commands", () => {
         error_message: null,
         error_kind: null,
         context_restoration: null,
+        subagents: [],
       },
       chat,
       messages: [],

@@ -357,6 +357,19 @@ impl SessionManager {
                         ))
                     }
                     Err(error) => {
+                        // Drain pre-response announcements before invalidating this attempt.
+                        if let Err(drain_error) = client.sync_inbound(ACP_REQUEST_TIMEOUT) {
+                            warn!(%chat_id, run_id = %run.id, %drain_error, "could not drain inbound updates after failed ACP resume");
+                        }
+                        let children: Vec<_> = self.inner.state.lock()
+                            .map_err(|_| classify_message("session lock poisoned"))?
+                            .get(chat_id).map(|live| live.subagents.keys().cloned().collect()).unwrap_or_default();
+                        for child in children {
+                            super::subagents::cancel_pending_requests(&self.inner, &run.id, chat_id, &child)
+                                .map_err(|error| classify_message(&error.to_string()))?;
+                        }
+                        self.inner.state.lock().map_err(|_| classify_message("session lock poisoned"))?
+                            .clear_subagents(chat_id, &self.inner.events);
                         debug!(%chat_id, %agent_id, %error, "ACP session resume unavailable; creating a hydrated session");
                         let value = self.acp_request(
                             &run.id,
@@ -448,6 +461,16 @@ impl SessionManager {
         live.acp_session_id = acp_session_id.clone();
         live.session_configuration = session_configuration.clone();
         live.history_hydration = history_hydration;
+        let children: Vec<_> = live.subagents.values().cloned().collect();
+        for subagent in children {
+            let event = EditorEvent::SubagentUpdated {
+                chat_id: chat_id.to_owned(),
+                run_id: run.id.clone(),
+                subagent,
+            };
+            live_runs.transition(&event, None, &self.inner.events);
+            let _ = self.inner.events.send(event);
+        }
         drop(live_runs);
         self.publish_session_config(chat_id, &session_configuration)?;
 

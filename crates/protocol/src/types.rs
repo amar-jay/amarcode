@@ -257,6 +257,9 @@ pub struct SubagentSession {
     pub error: Option<Value>,
     pub can_cancel: bool,
     pub cwd: Option<String>,
+    /// Omitted or cleared inherits the immediate parent; an empty list overrides it.
+    #[serde(default)]
+    pub additional_directories: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

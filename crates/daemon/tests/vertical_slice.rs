@@ -1187,6 +1187,31 @@ async fn subagent_sessions_are_tracked_apart_from_the_chat() {
     .expect("cancel unknown subagent");
     assert!(unknown.get("error").is_some(), "{unknown}");
 
+    // Reconnect through a failed resume. Provisional children must not leak
+    // into the fallback session/new, even when they advertised cancellation.
+    let cancel_parent = rpc(
+        &addr,
+        json!({"method": "cancel", "params": {"chat_id": chat_id}}),
+    )
+    .await
+    .unwrap();
+    assert!(cancel_parent.get("result").is_some(), "{cancel_parent}");
+    let discovery = rpc(&addr, json!({"method": "discover_commands", "params": {"chat_id": chat_id, "agent_id": AGENT_ID}})).await.unwrap();
+    assert!(discovery.get("result").is_some(), "{discovery}");
+    let chat = rpc(
+        &addr,
+        json!({"method": "get_chat", "params": {"chat_id": chat_id}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        chat["result"]["session_state"]["subagents"],
+        json!([]),
+        "{chat}"
+    );
+    let stale_cancel = rpc(&addr, json!({"method": "cancel_subagent", "params": {"chat_id": chat_id, "session_id": "failed-resume-child"}})).await.unwrap();
+    assert!(stale_cancel.get("error").is_some(), "{stale_cancel}");
+
     subscriber.abort();
     let _ = daemon.kill();
     let _ = daemon.wait();
