@@ -36,10 +36,11 @@ enum PermissionKey {
 
 /// Permission decisions for one ACP session.
 ///
-/// The dialog offers exactly two options: `full-access` remembers the grant
+/// In the dialog, `full-access` remembers the grant
 /// and disables every later prompt in the session, while `auto-approve`
 /// allows one command and prompts again for the next sensitive action.
-/// Dismissing the prompt denies that command once without remembering.
+/// `reject-always` remembers a denial for the same command.
+/// Rejecting once or dismissing the prompt does not remember the denial.
 #[derive(Debug, Default)]
 pub struct PermissionState {
     remembered: Mutex<HashMap<PermissionKey, bool>>,
@@ -149,6 +150,16 @@ pub async fn execute(
                         "auto-approve",
                         "Auto approve",
                         PermissionOptionKind::AllowOnce,
+                    ),
+                    PermissionOption::new(
+                        "reject-once",
+                        "Reject once",
+                        PermissionOptionKind::RejectOnce,
+                    ),
+                    PermissionOption::new(
+                        "reject-always",
+                        "Always reject this command",
+                        PermissionOptionKind::RejectAlways,
                     ),
                 ],
             ));
@@ -463,6 +474,10 @@ fn permission_outcome<E>(
             permissions.remember(key, true);
             permissions.grant_full_access();
             true
+        }
+        "reject-always" => {
+            permissions.remember(key, false);
+            false
         }
         _ => false,
     }
@@ -1050,7 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn dismissal_denies_without_remembering() {
+    fn reject_once_denies_without_remembering() {
         let permissions = PermissionState::default();
         let key = PermissionKey::RunCommand {
             command: "cargo".into(),
@@ -1064,5 +1079,29 @@ mod tests {
         ));
         assert!(!permissions.has_full_access());
         assert_eq!(permissions.decision(&key), None);
+    }
+
+    #[test]
+    fn reject_always_remembers_only_the_matching_command() {
+        let permissions = PermissionState::default();
+        let key = PermissionKey::RunCommand {
+            command: "cargo".into(),
+            args: vec!["test".into()],
+            cwd: ".".into(),
+        };
+        assert!(!permission_outcome(
+            selected("reject-always"),
+            &permissions,
+            key.clone()
+        ));
+        assert_eq!(permissions.decision(&key), Some(false));
+        assert_eq!(
+            permissions.decision(&PermissionKey::RunCommand {
+                command: "cargo".into(),
+                args: vec!["build".into()],
+                cwd: ".".into(),
+            }),
+            None
+        );
     }
 }

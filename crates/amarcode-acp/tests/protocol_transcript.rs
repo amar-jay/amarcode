@@ -672,7 +672,7 @@ fn transcript_uses_permissioned_acp_terminal_lifecycle() {
                     message["params"]["toolCall"]["rawInput"]["args"],
                     json!(["hello terminal"])
                 );
-                assert_two_permission_options(&message);
+                assert_permission_options(&message);
                 json!({ "outcome": { "outcome": "selected", "optionId": "full-access" } })
             }
             "terminal/create" => {
@@ -775,17 +775,25 @@ fn command_call(id: &str, command: &str, args: &[&str]) -> Value {
     json!({"index":0,"id":id,"type":"function","function":{"name":"run_command","arguments":json!({"command":command,"args":args,"cwd":"."}).to_string()}})
 }
 
-fn assert_two_permission_options(message: &Value) {
+fn assert_permission_options(message: &Value) {
     let options = message["params"]["options"]
         .as_array()
-        .expect("two permission options");
-    assert_eq!(options.len(), 2);
+        .expect("permission options");
+    assert_eq!(options.len(), 4);
     assert!(options
         .iter()
         .any(|option| { option["optionId"] == "full-access" && option["kind"] == "allow_always" }));
     assert!(options
         .iter()
         .any(|option| { option["optionId"] == "auto-approve" && option["kind"] == "allow_once" }));
+    for (option_id, kind) in [
+        ("reject-once", "reject_once"),
+        ("reject-always", "reject_always"),
+    ] {
+        assert!(options
+            .iter()
+            .any(|option| option["optionId"] == option_id && option["kind"] == kind));
+    }
 }
 
 fn terminal_stub(agent: &mut AgentProcess, message: &Value, output: &str) {
@@ -793,7 +801,7 @@ fn terminal_stub(agent: &mut AgentProcess, message: &Value, output: &str) {
     let id = message["id"].clone();
     let result = match method {
         "session/request_permission" => {
-            assert_two_permission_options(message);
+            assert_permission_options(message);
             json!({ "outcome": { "outcome": "selected", "optionId": "auto-approve" } })
         }
         "terminal/create" => json!({ "terminalId": "terminal-1" }),
@@ -1010,7 +1018,7 @@ fn transcript_ignores_legacy_tool_limits_and_stops_on_repetition_with_balanced_h
         let id = message["id"].clone();
         let result = match method {
             Some("session/request_permission") => {
-                assert_two_permission_options(&message);
+                assert_permission_options(&message);
                 json!({ "outcome": { "outcome": "selected", "optionId": "auto-approve" } })
             }
             Some("terminal/create") => json!({ "terminalId": "terminal-1" }),
@@ -1175,7 +1183,7 @@ fn transcript_compacts_and_continues_the_same_turn_past_legacy_token_budget() {
         let id = message["id"].clone();
         let result = match method {
             Some("session/request_permission") => {
-                assert_two_permission_options(&message);
+                assert_permission_options(&message);
                 json!({ "outcome": { "outcome": "selected", "optionId": "auto-approve" } })
             }
             Some("terminal/create") => json!({ "terminalId": "terminal-1" }),

@@ -208,7 +208,8 @@ In auto-approve, the model sets `sensitive: false` for routine authorized work;
 `sensitive: true` or an omitted declaration requests approval. This relies on
 model judgment, not a command sandbox. Full access bypasses approval prompts.
 Both commands and file writes follow this policy. Permission dialogs offer an
-allow-once choice and a full-access grant; dismissing denies the action.
+allow-once choice, a full-access grant, and options to reject once or remember
+the rejection for the same command in this session. Dismissing denies the action once.
 
 The adapter signals a non-sensitive declaration to the host through the
 terminal request's reserved `_meta` key (`amarcode.sensitive`), so the host
