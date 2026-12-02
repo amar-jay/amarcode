@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
-import { LoaderCircle, MessageCircleQuestion, ShieldAlert } from "lucide-react";
+import {
+  ChevronDown,
+  LoaderCircle,
+  MessageCircleQuestion,
+  ShieldAlert,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { notifyAttention } from "@/lib/notify";
@@ -280,6 +291,31 @@ export function PendingAgentRequestCard({
     });
   }, [options]);
   const primaryOptionId = defaultOptionId(orderedOptions);
+  const actions = orderedOptions.flatMap((option) => {
+    const kind = option.kind;
+    const onceKind =
+      kind === "allow_always"
+        ? "allow_once"
+        : kind === "reject_always"
+          ? "reject_once"
+          : null;
+    if (onceKind && orderedOptions.some((other) => other.kind === onceKind))
+      return [];
+    const alwaysKind =
+      kind === "allow_once"
+        ? "allow_always"
+        : kind === "reject_once"
+          ? "reject_always"
+          : null;
+    return [
+      {
+        option,
+        alternatives: alwaysKind
+          ? orderedOptions.filter((other) => other.kind === alwaysKind)
+          : [],
+      },
+    ];
+  });
 
   const [answer, setAnswer] = useState("");
   // The option or choice being sent, so only its button shows progress.
@@ -304,12 +340,13 @@ export function PendingAgentRequestCard({
 
   // Number keys pick an option or choice, unless the user is typing.
   const shortcuts = isApproval
-    ? orderedOptions.map(
-        (option) => () =>
-          void submit(
-            option.optionId,
-            selectedPermissionResult(option.optionId),
-          ),
+    ? actions.map(
+        ({ option }) =>
+          () =>
+            void submit(
+              option.optionId,
+              selectedPermissionResult(option.optionId),
+            ),
       )
     : choices.map(
         (item, index) => () =>
@@ -341,23 +378,31 @@ export function PendingAgentRequestCard({
     key: string,
     label: string,
     index: number,
-    tone: "primary" | "reject" | "neutral",
+    tone: "preferred" | "reject" | "neutral",
     onClick: () => void,
+    split = false,
   ) => (
     <Button
       key={key}
       type="button"
       size="sm"
-      variant={tone === "primary" ? "default" : "outline"}
+      variant={tone === "preferred" ? "secondary" : "outline"}
       disabled={sending !== null}
       onClick={onClick}
       className={cn(
         "h-7 max-w-full gap-1.5 text-xs",
+        split && "rounded-r-none",
         tone === "reject" &&
           "text-destructive hover:bg-destructive/10 hover:text-destructive",
       )}
     >
-      {sending === key ? (
+      {sending === key ||
+      (split &&
+        actions.some(
+          ({ option, alternatives }) =>
+            option.optionId === key &&
+            alternatives.some((item) => item.optionId === sending),
+        )) ? (
         <LoaderCircle className="size-3 animate-spin" />
       ) : (
         shortcuts.length <= 9 && (
@@ -373,10 +418,10 @@ export function PendingAgentRequestCard({
       role="region"
       aria-live="polite"
       aria-label={isApproval ? "Permission required" : "Input needed"}
-      className="mb-2 overflow-hidden rounded-lg border border-amber-500/40 bg-amber-500/5 text-sm shadow-sm"
+      className="mb-2 overflow-hidden rounded-lg border border-border bg-muted/20 text-sm"
     >
       <header className="flex items-center gap-2 px-3 pt-2 text-xs font-medium">
-        <Icon className="size-3.5 text-amber-600 dark:text-amber-400" />
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
         {isApproval ? "Permission required" : "Input needed"}
         <span className="font-normal text-muted-foreground">
           · {requester ? `subagent “${requester}”` : "the agent"} is waiting
@@ -386,7 +431,7 @@ export function PendingAgentRequestCard({
       <div className="space-y-2 px-3 py-2">
         {isApproval ? (
           (action?.command || action?.path || action?.title) && (
-            <div className="rounded-md border bg-background/60 px-2.5 py-1.5">
+            <div className="rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5">
               {action?.command ? (
                 <pre className="max-h-32 overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
                   {action.command}
@@ -426,19 +471,67 @@ export function PendingAgentRequestCard({
 
         <div className="flex flex-wrap items-center gap-1.5">
           {isApproval ? (
-            orderedOptions.map((option, index) =>
-              optionButton(
+            actions.map(({ option, alternatives }, index) => {
+              const label =
+                option.kind === "allow_once"
+                  ? "Allow"
+                  : option.kind === "reject_once"
+                    ? "Deny"
+                    : option.name;
+              const tone = isRejectKind(option.kind, option.optionId)
+                ? "reject"
+                : option.optionId === primaryOptionId
+                  ? "preferred"
+                  : "neutral";
+              const button = optionButton(
                 option.optionId,
-                option.name,
+                label,
                 index,
-                option.optionId === primaryOptionId
-                  ? "primary"
-                  : isRejectKind(option.kind, option.optionId)
-                    ? "reject"
-                    : "neutral",
+                tone,
                 shortcuts[index],
-              ),
-            )
+                alternatives.length > 0,
+              );
+              if (alternatives.length === 0) return button;
+              return (
+                <div key={option.optionId} className="inline-flex max-w-full">
+                  {button}
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={tone === "preferred" ? "secondary" : "outline"}
+                        aria-label={`${label} options`}
+                        disabled={sending !== null}
+                        className="h-7 shrink-0 rounded-l-none border-l border-l-border px-1.5"
+                      >
+                        <ChevronDown className="size-3" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-max max-w-64">
+                      {alternatives.map((item) => (
+                        <DropdownMenuItem
+                          key={item.optionId}
+                          disabled={sending !== null}
+                          onSelect={() =>
+                            void submit(
+                              item.optionId,
+                              selectedPermissionResult(item.optionId),
+                            )
+                          }
+                        >
+                          {alternatives.length === 1
+                            ? item.kind === "allow_always"
+                              ? "Allow always"
+                              : "Deny always"
+                            : item.name}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              );
+            })
           ) : choices.length > 0 ? (
             choices.map((item, index) =>
               optionButton(
@@ -468,6 +561,7 @@ export function PendingAgentRequestCard({
               />
               <Button
                 type="submit"
+                variant="secondary"
                 size="sm"
                 className="h-7 text-xs"
                 disabled={!answer.trim() || sending !== null}

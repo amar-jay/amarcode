@@ -23,6 +23,7 @@ describe("pending agent request", () => {
         },
         options: [
           { optionId: "reject", name: "Reject", kind: "reject_once" },
+          { optionId: "never", name: "Always deny", kind: "reject_always" },
           { optionId: "always", name: "Always allow", kind: "allow_always" },
           { optionId: "once", name: "Allow once", kind: "allow_once" },
         ],
@@ -33,13 +34,29 @@ describe("pending agent request", () => {
     expect(html).toContain('aria-label="Permission required"');
     expect(html).toContain("cargo test");
     expect(html).toContain("/repo");
-    // One button per option, the default (allow once) first and reject last, each with
-    // its number shortcut; no separate radio-and-continue step.
     const labels = [
       ...html.matchAll(/<kbd[^>]*>(\d)<\/kbd><span[^>]*>([^<]+)</g),
     ].map(([, key, label]) => `${key}:${label}`);
-    expect(labels).toEqual(["1:Allow once", "2:Always allow", "3:Reject"]);
+    expect(labels).toEqual(["1:Allow", "2:Deny"]);
+    expect(html).toContain('aria-label="Allow options"');
+    expect(html).toContain('aria-label="Deny options"');
     expect(html).not.toContain("Continue");
+  });
+
+  test("only shows a dropdown for the side with an always option", () => {
+    const html = render({
+      kind: "approval",
+      requestId: "r3",
+      details: {
+        options: [
+          { optionId: "once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject", name: "Reject once", kind: "reject_once" },
+          { optionId: "never", name: "Always reject", kind: "reject_always" },
+        ],
+      },
+    });
+    expect(html).not.toContain('aria-label="Allow options"');
+    expect(html).toContain('aria-label="Deny options"');
   });
 
   test("offers an input request's choices as one-click buttons", () => {
