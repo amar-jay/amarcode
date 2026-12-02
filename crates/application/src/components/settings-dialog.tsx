@@ -217,7 +217,7 @@ export function SettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         ref={setDialogContentElement}
-        className="h-125! w-200! max-w-200! overflow-visible p-0"
+        className="h-125! w-200! max-w-200! overflow-visible p-0 max-md:h-[calc(100dvh-1.5rem)]! max-md:w-[calc(100vw-1.5rem)]! max-md:max-w-none!"
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
@@ -256,7 +256,29 @@ export function SettingsDialog({
             </SidebarContent>
           </Sidebar>
           <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-popover">
-            <header className="flex h-16 shrink-0 items-center px-6">
+            <header className="flex h-14 shrink-0 items-center px-4 md:hidden">
+              <Cog className="mr-2 size-4 text-muted-foreground" />
+              <span className="text-sm font-medium">Settings</span>
+            </header>
+            {/* Mobile has no sidebar: pages are a scrollable row of tabs. */}
+            <nav
+              aria-label="Settings pages"
+              className="flex shrink-0 gap-1 overflow-x-auto border-b px-3 pb-2 [scrollbar-width:none] md:hidden"
+            >
+              {navigation.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-current={page === id ? "page" : undefined}
+                  onClick={() => setPage(id)}
+                  className="flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-muted aria-[current=page]:bg-muted aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+                >
+                  <Icon className="size-3.5" />
+                  {label}
+                </button>
+              ))}
+            </nav>
+            <header className="hidden h-16 shrink-0 items-center px-6 md:flex">
               <Breadcrumb>
                 <BreadcrumbList>
                   <BreadcrumbItem className="hidden md:block">
@@ -274,8 +296,8 @@ export function SettingsDialog({
             <div
               className={
                 page === "connection"
-                  ? "flex min-h-0 flex-1 flex-col overflow-y-auto p-6"
-                  : "flex flex-1 flex-col overflow-y-hidden p-6"
+                  ? "flex min-h-0 flex-1 flex-col overflow-y-auto p-4 md:p-6"
+                  : "flex min-h-0 flex-1 flex-col overflow-y-auto p-4 md:overflow-y-hidden md:p-6"
               }
             >
               {page === "appearance" ? (
@@ -991,7 +1013,7 @@ function AppearancePanel({
       <RadioGroup
         value={theme}
         onValueChange={(value) => onThemeChange(value as Theme)}
-        className="mt-3 grid grid-cols-3 gap-3"
+        className="mt-3 grid grid-cols-3 gap-2 md:gap-3"
       >
         {themeChoices.map(({ value, label, description, Icon }) => (
           <label

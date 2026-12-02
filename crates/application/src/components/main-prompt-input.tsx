@@ -45,6 +45,7 @@ import {
 import { AgentSelectionDialog } from "./agent-selection-dialog";
 import { useCommandDiscovery } from "@/hooks/use-command-discovery";
 import { useDictation } from "@/hooks/use-dictation";
+import { cn } from "@/lib/utils";
 import { SessionConfigControls } from "./session-config-controls";
 import NewChatOptionsMenu from "./new-chat-options-menu";
 import { DictationControls } from "./dictation-controls";
@@ -147,6 +148,7 @@ function AppPromptInput({
     textareaContainerRef: composerRef,
     onError: (message) => notify(message, "error"),
   });
+  const dictating = dictation.status !== "idle";
 
   const commandDiscovery = useCommandDiscovery({
     chatId,
@@ -276,7 +278,33 @@ function AppPromptInput({
             />
           </PromptInputBody>
           <PromptInputFooter>
-            <PromptInputTools className="flex-1">
+            {dictating && (
+              <span
+                aria-hidden="true"
+                className="hidden min-w-0 items-center gap-2 px-2 text-xs text-muted-foreground @max-[480px]/prompt:flex"
+              >
+                {dictation.status === "recording" && (
+                  <span className="size-2 shrink-0 animate-pulse rounded-full bg-destructive" />
+                )}
+                <span className="truncate">
+                  {dictation.status === "recording"
+                    ? "Recording"
+                    : dictation.status === "transcribing"
+                      ? "Transcribing…"
+                      : dictation.status === "requesting"
+                        ? "Waiting for microphone…"
+                        : "Transcription failed"}
+                </span>
+              </span>
+            )}
+            {/* While dictating on a narrow composer the recording controls need
+                the room, so the session tools step aside until it ends. */}
+            <PromptInputTools
+              className={cn(
+                "flex-1",
+                dictating && "@max-[480px]/prompt:hidden",
+              )}
+            >
               {remoteIdentity && (
                 <PromptInputButton
                   tooltip={remoteIdentity}
@@ -351,7 +379,7 @@ function AppPromptInput({
                 </Context>
               )}
             </PromptInputTools>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center gap-1">
               <DictationControls dictation={dictation} />
               {isWorking && onStop && (
                 <PromptInputButton
