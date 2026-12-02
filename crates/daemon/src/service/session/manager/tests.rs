@@ -368,6 +368,7 @@ fn stale_pending_request_cannot_target_replacement_client() {
             streaming_message_ids: HashMap::new(),
             last_streaming_message_id: None,
             active_user_message_id: None,
+            subagents: Default::default(),
         },
     );
     manager.inner.state.lock().expect("pending").pending.insert(
@@ -491,6 +492,7 @@ fn failed_prompt_interrupts_partial_messages() {
             )]),
             last_streaming_message_id: Some("partial-message".to_owned()),
             active_user_message_id: Some("user-message".to_owned()),
+            subagents: Default::default(),
         },
     );
     manager.inner.state.lock().expect("pending").pending.insert(
@@ -628,6 +630,7 @@ fn cancel_interrupts_partial_messages() {
             )]),
             last_streaming_message_id: Some("partial-message".to_owned()),
             active_user_message_id: Some("user-message".to_owned()),
+            subagents: Default::default(),
         },
     );
 

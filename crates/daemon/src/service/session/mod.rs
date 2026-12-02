@@ -19,6 +19,7 @@
 //! - [`manager`] public `SessionManager` API (start/prompt/cancel/respond)
 //! - [`inbound`] ACP inbound worker + notification routing
 //! - [`messages`] streaming assistant messages, parts, run completion
+//! - [`subagents`] ACP subagent (child) sessions
 //! - [`types`] shared live-run state and public result types
 //! - [`util`] pure helpers (timestamps, payload extraction, emit)
 
@@ -28,6 +29,7 @@ mod manager;
 mod messages;
 mod runtime;
 pub(crate) mod session_config;
+mod subagents;
 mod terminal;
 mod types;
 mod usage;

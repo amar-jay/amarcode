@@ -81,6 +81,8 @@ pub(super) struct LiveRun {
     pub(super) last_streaming_message_id: Option<String>,
     /// User message id for the in-flight prompt turn, if any.
     pub(super) active_user_message_id: Option<String>,
+    /// ACP subagent sessions announced on this run, by child session id.
+    pub(super) subagents: HashMap<String, crate::protocol::SubagentSession>,
 }
 
 /// Shared pieces used by SessionManager methods and inbound worker threads.

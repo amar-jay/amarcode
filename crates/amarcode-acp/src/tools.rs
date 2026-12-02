@@ -7,14 +7,15 @@ use std::{
 
 use crate::provider::ModelToolCall;
 use agent_client_protocol::{
-    schema::v1::{
+    v1::schema::{
         ContentBlock, CreateTerminalRequest, Diff, KillTerminalRequest, PermissionOption,
         PermissionOptionKind, ReleaseTerminalRequest, RequestPermissionOutcome,
         RequestPermissionRequest, SessionId, SessionNotification, SessionUpdate, Terminal,
         TerminalOutputRequest, ToolCall as AcpToolCall, ToolCallContent, ToolCallStatus,
         ToolCallUpdate, ToolCallUpdateFields, ToolKind, WaitForTerminalExitRequest,
     },
-    Client, ConnectionTo,
+    v1::ConnectionTo,
+    Client,
 };
 use serde_json::{json, Value};
 use tokio::sync::watch;
@@ -448,7 +449,7 @@ fn permission_key(call: &ModelToolCall, arguments: &Value) -> Option<PermissionK
 }
 
 fn permission_outcome<E>(
-    response: Result<agent_client_protocol::schema::v1::RequestPermissionResponse, E>,
+    response: Result<agent_client_protocol::v1::schema::RequestPermissionResponse, E>,
     permissions: &PermissionState,
     key: PermissionKey,
 ) -> bool {
@@ -710,7 +711,7 @@ fn terminal_update(
     connection: &ConnectionTo<Client>,
     session_id: &SessionId,
     call: &ModelToolCall,
-    terminal_id: agent_client_protocol::schema::v1::TerminalId,
+    terminal_id: agent_client_protocol::v1::schema::TerminalId,
 ) {
     let fields = ToolCallUpdateFields::new()
         .status(ToolCallStatus::InProgress)
@@ -732,7 +733,7 @@ fn update(
     if let Some(result) = result {
         fields = fields
             .content(vec![ToolCallContent::from(ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new(result),
+                agent_client_protocol::v1::schema::TextContent::new(result),
             ))])
             .raw_output(json!({ "text": result }));
     }
@@ -792,7 +793,7 @@ fn truncate(mut value: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::{RequestPermissionResponse, SelectedPermissionOutcome};
+    use agent_client_protocol::v1::schema::{RequestPermissionResponse, SelectedPermissionOutcome};
 
     fn model_call(name: &str) -> ModelToolCall {
         ModelToolCall {

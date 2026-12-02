@@ -11,8 +11,8 @@ pub use types::{
     ChatSessionSnapshot, ContextCost, ContextUsage, GetChatResult, Message, MessageDetail,
     MessagePart, MessagePartKind, MessageRole, MessageStatus, RunStatus, SessionCommands,
     SessionConfigAssignment, SessionConfigOption, SessionConfigSelectChoice, SessionConfigValue,
-    SessionPendingRequest, SessionRequestKind, SessionTurnSnapshot, TurnStatus, WorkspaceChange,
-    WorkspaceDiff, WorkspaceInfo,
+    SessionPendingRequest, SessionRequestKind, SessionTurnSnapshot, SubagentSession, TurnStatus,
+    WorkspaceChange, WorkspaceDiff, WorkspaceInfo,
 };
 
 /// Increment when a wire change is not backward compatible.
@@ -68,6 +68,7 @@ pub fn typescript_bindings() -> String {
         ChatSessionSnapshot::decl(&config),
         SessionTurnSnapshot::decl(&config),
         SessionPendingRequest::decl(&config),
+        SubagentSession::decl(&config),
         SessionRequestKind::decl(&config),
         ChatDetail::decl(&config),
         GetChatResult::decl(&config),
@@ -116,6 +117,7 @@ pub fn typescript_bindings() -> String {
         rpc::SetSessionConfigOptionParams::decl(&config),
         rpc::SetSessionConfigOptionResult::decl(&config),
         rpc::PromptResultDto::decl(&config),
+        rpc::CancelSubagentParams::decl(&config),
         rpc::CancelResult::decl(&config),
         rpc::RespondAgentError::decl(&config),
         rpc::RespondAgentParams::decl(&config),

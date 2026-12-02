@@ -6,24 +6,22 @@ use std::{
 };
 
 use agent_client_protocol::{
-    schema::{
-        v1::{
-            AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification,
-            CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk, Cost,
-            DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
-            InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
-            LoadSessionResponse, MessageId, NewSessionRequest, NewSessionResponse,
-            PromptCapabilities, PromptRequest, PromptResponse, ResumeSessionRequest,
-            ResumeSessionResponse, SessionCapabilities, SessionCloseCapabilities,
-            SessionConfigOption, SessionConfigOptionCategory, SessionConfigOptionValue,
-            SessionDeleteCapabilities, SessionId, SessionInfo, SessionListCapabilities,
-            SessionNotification, SessionResumeCapabilities, SessionUpdate,
-            SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
-            UsageUpdate,
-        },
-        ProtocolVersion,
+    schema::ProtocolVersion,
+    v1::schema::{
+        AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification,
+        CloseSessionRequest, CloseSessionResponse, ContentBlock, ContentChunk, Cost,
+        DeleteSessionRequest, DeleteSessionResponse, Implementation, InitializeRequest,
+        InitializeResponse, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+        LoadSessionResponse, MessageId, NewSessionRequest, NewSessionResponse, PromptCapabilities,
+        PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
+        SessionCapabilities, SessionCloseCapabilities, SessionConfigOption,
+        SessionConfigOptionCategory, SessionConfigOptionValue, SessionDeleteCapabilities,
+        SessionId, SessionInfo, SessionListCapabilities, SessionNotification,
+        SessionResumeCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+        SetSessionConfigOptionResponse, StopReason, TextContent, UsageUpdate,
     },
-    Agent, Client, ConnectTo, ConnectionTo, Error, Responder, Stdio,
+    v1::{ConnectionTo, Responder},
+    Agent, Client, ConnectTo, Error, Stdio,
 };
 use reqwest::Client as HttpClient;
 use tokio::sync::{watch, Mutex};
@@ -384,7 +382,7 @@ impl Runtime {
                 models
                     .iter()
                     .map(|id| {
-                        agent_client_protocol::schema::v1::SessionConfigSelectOption::new(
+                        agent_client_protocol::v1::schema::SessionConfigSelectOption::new(
                             id.clone(),
                             id.clone(),
                         )
@@ -629,7 +627,7 @@ impl Runtime {
 }
 
 fn permission_option(full_access: bool) -> SessionConfigOption {
-    use agent_client_protocol::schema::v1::SessionConfigSelectOption;
+    use agent_client_protocol::v1::schema::SessionConfigSelectOption;
     SessionConfigOption::select(
         "permission",
         "Permissions",
@@ -658,7 +656,7 @@ fn build_agent(runtime: Runtime) -> impl agent_client_protocol::ConnectTo<Client
     let close_runtime = runtime;
 
     Agent
-        .builder()
+        .v1()
         .name("amarcode-acp")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _connection| {
@@ -800,7 +798,7 @@ fn build_agent(runtime: Runtime) -> impl agent_client_protocol::ConnectTo<Client
                 let session_id = request.session_id;
                 let request_cancellation = responder.cancellation();
                 let message_id =
-                    agent_client_protocol::schema::v1::MessageId::new(Uuid::new_v4().to_string());
+                    agent_client_protocol::v1::schema::MessageId::new(Uuid::new_v4().to_string());
                 connection.clone().spawn(async move {
                     let turn = run_agent_turn(
                         &runtime,
@@ -875,7 +873,7 @@ async fn run_agent_turn(
     model: String,
     permissions: Arc<crate::tools::PermissionState>,
     session_id: SessionId,
-    mut message_id: agent_client_protocol::schema::v1::MessageId,
+    mut message_id: agent_client_protocol::v1::schema::MessageId,
     connection: ConnectionTo<Client>,
     cancellation: watch::Receiver<bool>,
 ) -> Result<Completion<TurnOutcome>, String> {
@@ -1217,7 +1215,7 @@ async fn run_agent_turn(
                 &session_id,
             );
         }
-        message_id = agent_client_protocol::schema::v1::MessageId::new(Uuid::new_v4().to_string());
+        message_id = agent_client_protocol::v1::schema::MessageId::new(Uuid::new_v4().to_string());
     }
     unreachable!("bounded agent loop always stops")
 }
@@ -1647,7 +1645,7 @@ mod tests {
     fn converts_acp_images_to_openai_image_urls() {
         let prompt = vec![
             ContentBlock::Text(TextContent::new("describe this")),
-            ContentBlock::Image(agent_client_protocol::schema::v1::ImageContent::new(
+            ContentBlock::Image(agent_client_protocol::v1::schema::ImageContent::new(
                 "AQID",
                 "image/png",
             )),
@@ -1672,7 +1670,7 @@ mod tests {
     #[test]
     fn rejects_unsupported_image_mime_types() {
         let prompt = vec![ContentBlock::Image(
-            agent_client_protocol::schema::v1::ImageContent::new("AQID", "image/svg+xml"),
+            agent_client_protocol::v1::schema::ImageContent::new("AQID", "image/svg+xml"),
         )];
         assert!(provider_prompt_content(&prompt).is_err());
     }

@@ -219,6 +219,7 @@ impl SessionManager {
                 streaming_message_ids: HashMap::new(),
                 last_streaming_message_id: None,
                 active_user_message_id: None,
+                subagents: Default::default(),
             },
         );
         drop(state);
@@ -256,6 +257,9 @@ impl SessionManager {
                         "form": {}
                     },
                     "terminal": true,
+                    // ACP subagents: the agent may expose delegated work as
+                    // child sessions, routed in `subagents.rs`.
+                    "subagents": {},
                     // Agents that run commands themselves (Claude, Codex) only
                     // send a display terminal through this `_meta` extension;
                     // without it Claude falls back to a markdown code block.

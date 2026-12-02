@@ -34,6 +34,8 @@ fn command(base: &Path, tcp: &str, ws: &str) -> Command {
         .env_remove("AMARCODE_WS_TOKEN_FILE")
         .env_remove("AMARCODE_WS_TLS_CERT")
         .env_remove("AMARCODE_WS_TLS_KEY")
+        // Never read or overwrite the developer's saved `amarcoded ssh` session.
+        .env("AMARCODE_SSH_SESSION_FILE", base.join("ssh-session.json"))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     cmd
@@ -462,6 +464,10 @@ async fn ssh_cli_prompts_for_hidden_token_and_runs_a_real_remote_shell() {
     let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_amarcode-daemon"));
     command.arg("ssh");
     command.env_remove("AMARCODE_WS_TOKEN_FILE");
+    // Start from no saved session (so the URL is asked for) and keep the
+    // developer's real one untouched.
+    let session_file = base.path().join("ssh-session.json");
+    command.env("AMARCODE_SSH_SESSION_FILE", &session_file);
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);
     let mut writer = pair.master.take_writer().unwrap();
@@ -485,14 +491,14 @@ async fn ssh_cli_prompts_for_hidden_token_and_runs_a_real_remote_shell() {
         let mut phase = 0;
         while let Some(bytes) = rx.recv().await {
             output.push_str(&String::from_utf8_lossy(&bytes));
-            if phase == 0 && output.contains("Remote daemon URL:") {
+            if phase == 0 && output.contains("Remote daemon URL") {
                 writer
                     .write_all(format!("ws://{remote}/rpc\n").as_bytes())
                     .unwrap();
                 phase = 1;
             }
-            if phase == 1 && output.contains("Daemon access token:") {
-                // rpassword prints the prompt before disarming echo, so answering
+            if phase == 1 && output.contains("Daemon access token") {
+                // the prompt is printed before echo is disarmed, so answering
                 // the instant it appears can echo a pasted token. Give the
                 // disarming call a moment to land before typing.
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -636,6 +642,10 @@ async fn ssh_cli_token_file_and_sigterm_restore_the_local_terminal() {
     let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_amarcode-daemon"));
     command.args(["ssh", &format!("ws://{remote}/rpc"), "--token-file"]);
     command.arg(base.path().join("com.amarcode.desktop/access-token"));
+    command.env(
+        "AMARCODE_SSH_SESSION_FILE",
+        base.path().join("ssh-session.json"),
+    );
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().unwrap();
@@ -668,7 +678,7 @@ async fn ssh_cli_token_file_and_sigterm_restore_the_local_terminal() {
         let _ = child.kill();
     }
     let output = started.unwrap();
-    assert!(!output.contains("Daemon access token:"));
+    assert!(!output.contains("Daemon access token"));
     assert_ne!(pair.master.get_termios().unwrap().local_flags, before);
     nix::sys::signal::kill(
         nix::unistd::Pid::from_raw(child.process_id().unwrap() as i32),
@@ -791,6 +801,10 @@ async fn standalone_ssh_client_supports_tls_and_rejects_untrusted_certificates()
         "--token-file",
     ]);
     command.arg(token_path);
+    command.env(
+        "AMARCODE_SSH_SESSION_FILE",
+        base.path().join("ssh-session.json"),
+    );
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().unwrap();

@@ -1,4 +1,5 @@
 import { atom } from "jotai";
+import { applySubagentSessionUpdateAtom } from "./subagents";
 import { CHAT_HISTORY_PAGE_SIZE, mergeChatHistory } from "@/lib/chat-history";
 import { daemonApi } from "@/api";
 import type {
@@ -847,6 +848,25 @@ export const applyLiveChatEventAtom = atom(
         ...live,
         sessionConfig: options,
         sessionConfigAgentId: session?.agent?.id ?? live.sessionConfigAgentId,
+      });
+      return;
+    }
+
+    if (
+      event.type === "subagentSessionUpdate" &&
+      event.payload.chat_id === live.chatId
+    ) {
+      if (
+        live.sessionState &&
+        event.payload.run_id !== live.sessionState.run_id
+      )
+        return;
+      set(applySubagentSessionUpdateAtom, {
+        chatId: live.chatId,
+        runId: event.payload.run_id,
+        sessionId: event.payload.session_id,
+        update: event.payload.update,
+        subagents: live.sessionState?.subagents ?? [],
       });
       return;
     }

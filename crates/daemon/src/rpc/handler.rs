@@ -159,6 +159,9 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
             set_session_config_option(app, params).await?,
         )),
         methods::CANCEL => Ok(DispatchOutcome::Result(cancel(app, params).await?)),
+        methods::CANCEL_SUBAGENT => {
+            Ok(DispatchOutcome::Result(cancel_subagent(app, params).await?))
+        }
         methods::RESPOND_PERMISSION | methods::RESPOND_INPUT => {
             Ok(DispatchOutcome::Result(respond_agent(app, params).await?))
         }
@@ -566,6 +569,18 @@ async fn cancel(app: &App, params: Value) -> Result<Value> {
             app.sessions.cancel(&chat_id)
         }
     })?;
+    to_value(CancelResult {
+        cancelled: true,
+        chat_id: p.chat_id,
+    })
+}
+
+async fn cancel_subagent(app: &App, params: Value) -> Result<Value> {
+    let p: crate::protocol::rpc::CancelSubagentParams = parse_params(params)?;
+    if p.chat_id.trim().is_empty() || p.session_id.trim().is_empty() {
+        return Err(Error::msg("chat_id and session_id must not be empty"));
+    }
+    tokio::task::block_in_place(|| app.sessions.cancel_subagent(&p.chat_id, &p.session_id))?;
     to_value(CancelResult {
         cancelled: true,
         chat_id: p.chat_id,

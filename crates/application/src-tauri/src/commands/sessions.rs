@@ -1,9 +1,10 @@
 //! Tauri IPC adapters for sessions operations.
 use crate::daemon::DaemonClient;
 use amarcode_protocol::rpc::{
-    CancelParams, CancelResult, DiscoverCommandsParams, PromptAttachment, PromptParams,
-    PromptResultDto, RespondAgentParams, RespondAgentResult, SetSessionConfigOptionParams,
-    SetSessionConfigOptionResult, TranscribeAudioParams, TranscribeAudioResult,
+    CancelParams, CancelResult, CancelSubagentParams, DiscoverCommandsParams, PromptAttachment,
+    PromptParams, PromptResultDto, RespondAgentParams, RespondAgentResult,
+    SetSessionConfigOptionParams, SetSessionConfigOptionResult, TranscribeAudioParams,
+    TranscribeAudioResult,
 };
 use amarcode_protocol::{SessionCommands, SessionConfigAssignment, SessionConfigValue};
 use tauri::State;
@@ -84,6 +85,20 @@ pub async fn cancel(
     chat_id: String,
 ) -> Result<CancelResult, String> {
     client.cancel(CancelParams { chat_id }).await
+}
+
+#[tauri::command]
+pub async fn cancel_subagent(
+    client: State<'_, DaemonClient>,
+    chat_id: String,
+    session_id: String,
+) -> Result<CancelResult, String> {
+    client
+        .cancel_subagent(CancelSubagentParams {
+            chat_id,
+            session_id,
+        })
+        .await
 }
 
 #[tauri::command]

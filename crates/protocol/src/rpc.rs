@@ -49,6 +49,7 @@ pub mod methods {
     pub const PROMPT: &str = "prompt";
     pub const SET_SESSION_CONFIG_OPTION: &str = "set_session_config_option";
     pub const CANCEL: &str = "cancel";
+    pub const CANCEL_SUBAGENT: &str = "cancel_subagent";
     pub const RESPOND_PERMISSION: &str = "respond_permission";
     pub const RESPOND_INPUT: &str = "respond_input";
     pub const TRANSCRIBE_AUDIO: &str = "transcribe_audio";
@@ -494,6 +495,14 @@ pub struct PromptResultDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CancelParams {
     pub chat_id: String,
+}
+
+/// Stop one subagent's current work. Its session stays open and the chat's
+/// own turn continues.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CancelSubagentParams {
+    pub chat_id: String,
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

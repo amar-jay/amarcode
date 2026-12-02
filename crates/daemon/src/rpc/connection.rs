@@ -254,6 +254,12 @@ fn event_matches(
         }
         | EditorEvent::ContextUsageUpdated {
             chat_id, run_id, ..
+        }
+        | EditorEvent::SubagentUpdated {
+            chat_id, run_id, ..
+        }
+        | EditorEvent::SubagentSessionUpdate {
+            chat_id, run_id, ..
         } => EventScope {
             chat_id: Some(chat_id.clone()),
             run_id: Some(run_id.clone()),

@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     CreateTerminalRequest, CreateTerminalResponse, KillTerminalRequest, KillTerminalResponse,
     ReleaseTerminalRequest, ReleaseTerminalResponse, TerminalExitStatus, TerminalOutputRequest,
     TerminalOutputResponse, WaitForTerminalExitRequest, WaitForTerminalExitResponse,
@@ -160,12 +160,13 @@ fn handle_terminal_request(
             .get(chat_id)
             .filter(|live| live.run_id == run_id)
             .ok_or_else(|| Error::msg("terminal request belongs to a replaced run"))?;
-        (
-            live.acp_session_id
-                .clone()
-                .ok_or_else(|| Error::msg("ACP session is not initialized"))?,
-            live.agent_id.clone(),
-        )
+        // The chat's session, or one of its ACP subagents.
+        let mut sessions = vec![live
+            .acp_session_id
+            .clone()
+            .ok_or_else(|| Error::msg("ACP session is not initialized"))?];
+        sessions.extend(live.subagents.keys().cloned());
+        (sessions, live.agent_id.clone())
     };
     let workspace = inner
         .store
@@ -176,7 +177,7 @@ fn handle_terminal_request(
     match method {
         "terminal/create" => {
             let request: CreateTerminalRequest = parse(params)?;
-            require_session(&request.session_id.to_string(), &expected_session)?;
+            require_known_session(&request.session_id.to_string(), &expected_session)?;
             let response = inner.terminals.create(
                 run_id,
                 chat_id,
@@ -188,23 +189,23 @@ fn handle_terminal_request(
         }
         "terminal/output" => {
             let request: TerminalOutputRequest = parse(params)?;
-            require_session(&request.session_id.to_string(), &expected_session)?;
+            require_known_session(&request.session_id.to_string(), &expected_session)?;
             encode(inner.terminals.output(run_id, request)?)
         }
         "terminal/wait_for_exit" => {
             let request: WaitForTerminalExitRequest = parse(params)?;
-            require_session(&request.session_id.to_string(), &expected_session)?;
+            require_known_session(&request.session_id.to_string(), &expected_session)?;
             encode(inner.terminals.wait(run_id, request)?)
         }
         "terminal/kill" => {
             let request: KillTerminalRequest = parse(params)?;
-            require_session(&request.session_id.to_string(), &expected_session)?;
+            require_known_session(&request.session_id.to_string(), &expected_session)?;
             inner.terminals.kill(run_id, request)?;
             encode(KillTerminalResponse::new())
         }
         "terminal/release" => {
             let request: ReleaseTerminalRequest = parse(params)?;
-            require_session(&request.session_id.to_string(), &expected_session)?;
+            require_known_session(&request.session_id.to_string(), &expected_session)?;
             inner.terminals.release(run_id, request)?;
             encode(ReleaseTerminalResponse::new())
         }
@@ -857,6 +858,16 @@ fn exit_status(status: ExitStatus) -> TerminalExitStatus {
     result
 }
 
+fn require_known_session(actual: &str, sessions: &[String]) -> Result<()> {
+    if sessions.iter().any(|session| session == actual) {
+        Ok(())
+    } else {
+        Err(Error::msg(
+            "terminal request belongs to another ACP session",
+        ))
+    }
+}
+
 fn require_session(actual: &str, expected: &str) -> Result<()> {
     if actual == expected {
         Ok(())
@@ -890,7 +901,7 @@ fn encode<T: serde::Serialize>(value: T) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_client_protocol::schema::v1::SessionId;
+    use agent_client_protocol::v1::schema::SessionId;
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -1039,8 +1050,8 @@ mod tests {
                 &workspace,
                 CreateTerminalRequest::new("session", "/bin/sh -c 'printf \"$CI-$TERM\"'")
                     .env(vec![
-                        agent_client_protocol::schema::v1::EnvVariable::new("CI", "true"),
-                        agent_client_protocol::schema::v1::EnvVariable::new(
+                        agent_client_protocol::v1::schema::EnvVariable::new("CI", "true"),
+                        agent_client_protocol::v1::schema::EnvVariable::new(
                             "TERM",
                             "xterm-256color",
                         ),
@@ -1077,7 +1088,7 @@ mod tests {
             crate::service::amarcode_acp::AGENT_ID,
             &workspace,
             CreateTerminalRequest::new("session", "/bin/true")
-                .env(vec![agent_client_protocol::schema::v1::EnvVariable::new(
+                .env(vec![agent_client_protocol::v1::schema::EnvVariable::new(
                     "LD_PRELOAD",
                     "/tmp/x.so",
                 )])

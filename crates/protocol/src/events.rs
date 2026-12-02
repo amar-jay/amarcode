@@ -96,4 +96,18 @@ pub enum EditorEvent {
         chat_id: String,
         options: Vec<SessionConfigOption>,
     },
+    /// A subagent was announced or changed. Also reflected in the session snapshot.
+    SubagentUpdated {
+        chat_id: String,
+        run_id: String,
+        subagent: crate::SubagentSession,
+    },
+    /// Live traffic from a subagent's own session: its ACP `session/update`
+    /// `update` object (messages, tool calls, plan, ...), unchanged.
+    SubagentSessionUpdate {
+        chat_id: String,
+        run_id: String,
+        session_id: String,
+        update: Value,
+    },
 }

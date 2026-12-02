@@ -1,4 +1,6 @@
 import { QueuedPrompts } from "./queued-prompts";
+import { SubagentsPanel } from "./subagents-panel";
+import { subagentRequester } from "@/state/subagents";
 import { ChatHistoryLoader } from "./chat-history-loader";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
@@ -433,6 +435,10 @@ export function LiveChatScreen() {
           <PendingAgentRequestCard
             key={live.pendingRequest.requestId}
             request={live.pendingRequest}
+            requester={subagentRequester(
+              live.pendingRequest.details,
+              live.sessionState?.subagents,
+            )}
             onRespond={async (result) => {
               await respond(result);
             }}
@@ -450,6 +456,14 @@ export function LiveChatScreen() {
               startNewChat();
               await refreshChats();
             }}
+          />
+        )}
+        {chatId && (
+          <SubagentsPanel
+            chatId={chatId}
+            runId={live.sessionState?.run_id ?? null}
+            subagents={live.sessionState?.subagents ?? []}
+            onCancel={daemonApi.cancelSubagent}
           />
         )}
         <QueuedPrompts

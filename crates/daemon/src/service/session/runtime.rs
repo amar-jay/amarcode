@@ -61,6 +61,7 @@ impl SessionState {
                     error_message: None,
                     error_kind: None,
                     context_restoration: None,
+                    subagents: vec![],
                 });
         snapshot.revision = 2;
         snapshot.run_id = Some("run-1".into());
@@ -97,6 +98,7 @@ impl SessionState {
                 error_message: None,
                 error_kind: None,
                 context_restoration: None,
+                subagents: vec![],
             })
             .clone()
     }
@@ -123,7 +125,8 @@ impl SessionState {
         let chat_id = match event {
             EditorEvent::RunUpdated { .. } => run.map(|r| r.chat_id.clone()),
             EditorEvent::TurnUpdated { chat_id, .. }
-            | EditorEvent::ContextRestoration { chat_id, .. } => Some(chat_id.clone()),
+            | EditorEvent::ContextRestoration { chat_id, .. }
+            | EditorEvent::SubagentUpdated { chat_id, .. } => Some(chat_id.clone()),
             EditorEvent::ApprovalRequired { request_id, .. }
             | EditorEvent::QuestionRequired { request_id, .. } => {
                 self.pending.get(request_id).map(|p| p.chat_id.clone())
@@ -157,6 +160,7 @@ impl SessionState {
                     snapshot.turn = None;
                     snapshot.pending_requests.clear();
                     snapshot.context_restoration = None;
+                    snapshot.subagents.clear();
                 } else if snapshot.run_id.as_deref().is_some_and(|id| id != run_id) {
                     return;
                 }
@@ -171,6 +175,14 @@ impl SessionState {
                 ) {
                     snapshot.pending_requests.clear();
                     snapshot.context_restoration = None;
+                    // Subagents end with the agent process. Keep them visible,
+                    // but never as still running, and no longer cancellable.
+                    for subagent in &mut snapshot.subagents {
+                        if subagent.state.as_deref() != Some("idle") {
+                            subagent.state = None;
+                        }
+                        subagent.can_cancel = false;
+                    }
                     if let Some(turn) = snapshot
                         .turn
                         .as_mut()
@@ -235,8 +247,24 @@ impl SessionState {
                 snapshot.error_kind = *error_kind;
                 snapshot.context_restoration = None;
                 if *status != TurnStatus::Started {
-                    snapshot.pending_requests.clear();
-                    self.pending.retain(|_, p| p.run_id != *run_id);
+                    // A subagent can keep working, and asking, after the
+                    // parent's turn ends; its requests stay answerable.
+                    let child_sessions: Vec<String> = snapshot
+                        .subagents
+                        .iter()
+                        .map(|subagent| subagent.session_id.clone())
+                        .collect();
+                    let from_child = |details: &serde_json::Value| {
+                        details
+                            .get("sessionId")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|id| child_sessions.iter().any(|child| child == id))
+                    };
+                    snapshot
+                        .pending_requests
+                        .retain(|request| from_child(&request.details));
+                    self.pending
+                        .retain(|_, p| p.run_id != *run_id || from_child(&p.params));
                 }
             }
             EditorEvent::ApprovalRequired {
@@ -266,6 +294,22 @@ impl SessionState {
                         },
                         details: details.clone(),
                     });
+                }
+            }
+            EditorEvent::SubagentUpdated {
+                run_id, subagent, ..
+            } => {
+                if snapshot.run_id.as_deref() != Some(run_id) {
+                    return;
+                }
+                match snapshot
+                    .subagents
+                    .iter_mut()
+                    .find(|known| known.session_id == subagent.session_id)
+                {
+                    Some(known) if known == subagent => return,
+                    Some(known) => *known = subagent.clone(),
+                    None => snapshot.subagents.push(subagent.clone()),
                 }
             }
             EditorEvent::ContextRestoration { run_id, source, .. } => {

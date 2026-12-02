@@ -92,6 +92,58 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Stop one ACP subagent's foreground work with `session/cancel`. The
+    /// child stays open and the chat's own turn continues; the agent confirms
+    /// with an `idle` state whose stop reason is `cancelled`.
+    pub fn cancel_subagent(&self, chat_id: &str, session_id: &str) -> Result<()> {
+        let (run_id, client, pending) = {
+            let state = self
+                .inner
+                .state
+                .lock()
+                .map_err(|_| Error::msg("session lock poisoned"))?;
+            let live = state
+                .get(chat_id)
+                .ok_or_else(|| Error::msg(format!("no live run for chat: {chat_id}")))?;
+            let subagent = live
+                .subagents
+                .get(session_id)
+                .ok_or_else(|| Error::msg(format!("unknown subagent session: {session_id}")))?;
+            if !subagent.can_cancel {
+                return Err(Error::msg("this subagent cannot be cancelled"));
+            }
+            let run_id = live.run_id.clone();
+            // Its open requests must be answered as cancelled.
+            let pending: Vec<(String, String)> = state
+                .pending
+                .values()
+                .filter(|request| {
+                    request.run_id == run_id
+                        && request.params.get("sessionId").and_then(Value::as_str)
+                            == Some(session_id)
+                })
+                .map(|request| (request.request_id.clone(), request.method.clone()))
+                .collect();
+            (run_id, Arc::clone(&live.client), pending)
+        };
+        self.acp_notify(
+            &run_id,
+            &client,
+            AgentRpcMethod::Cancel,
+            json!({ "sessionId": session_id }),
+        )?;
+        for (request_id, method) in pending {
+            let cancelled =
+                if AgentEventMethod::from(method.as_str()) == AgentEventMethod::InputRequested {
+                    json!({ "action": "cancel" })
+                } else {
+                    json!({ "outcome": { "outcome": "cancelled" } })
+                };
+            let _ = self.respond_to_agent(&request_id, cancelled);
+        }
+        Ok(())
+    }
+
     /// Permanently delete a chat after its current turn has settled and its
     /// live ACP process, if any, has been stopped.
     pub fn delete_chat(&self, chat_id: &str) -> Result<()> {

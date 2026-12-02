@@ -9,7 +9,7 @@ name = "amarcode-acp"
 path = "src/main.rs"
 
 [dependencies]
-agent-client-protocol = "2"
+agent-client-protocol = { version = "5", features = ["stdio"] }
 bytes = "1"
 futures-util = "0.3"
 httpdate = "1"

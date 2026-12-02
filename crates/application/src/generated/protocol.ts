@@ -84,11 +84,32 @@ export type MessagePart = { message_id: string, ordinal: number, kind: MessagePa
 
 export type MessageDetail = { message: Message, parts: Array<MessagePart>, agent_id: string | null, };
 
-export type ChatSessionSnapshot = { daemon_instance_id: string, chat_id: string, revision: number, run_id: string | null, agent_id: string | null, run_status: RunStatus | null, turn: SessionTurnSnapshot | null, pending_requests: Array<SessionPendingRequest>, error_message: string | null, error_kind: AgentFailureKind | null, context_restoration: string | null, };
+export type ChatSessionSnapshot = { daemon_instance_id: string, chat_id: string, revision: number, run_id: string | null, agent_id: string | null, run_status: RunStatus | null, turn: SessionTurnSnapshot | null, pending_requests: Array<SessionPendingRequest>, error_message: string | null, error_kind: AgentFailureKind | null, context_restoration: string | null,
+/**
+ * ACP subagent (child) sessions announced during the live run.
+ */
+subagents: Array<SubagentSession>, };
 
 export type SessionTurnSnapshot = { user_message_id: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, };
 
 export type SessionPendingRequest = { request_id: string, kind: SessionRequestKind, details: JsonValue, };
+
+export type SubagentSession = { session_id: string,
+/**
+ * The session that announced it: the chat's session, or another
+ * subagent for nested delegation.
+ */
+parent_session_id: string | null, title: string | null, description: string | null,
+/**
+ * `running`, `requires_action`, `idle` or `unknown`; other values are
+ * agent-specific. `None` means the state is not confirmed, for example
+ * after the agent connection ended. It never means idle.
+ */
+state: string | null,
+/**
+ * Why foreground work last stopped when `state` is `idle`.
+ */
+stop_reason: string | null, error: JsonValue | null, can_cancel: boolean, cwd: string | null, };
 
 export type SessionRequestKind = "approval" | "input";
 
@@ -210,6 +231,8 @@ export type SetSessionConfigOptionResult = { chat_id: string, options: Array<Ses
 
 export type PromptResultDto = { run_id: string, chat_id: string, agent_id: string, user_message_id: string, acp_session_id: string | null, };
 
+export type CancelSubagentParams = { chat_id: string, session_id: string, };
+
 export type CancelResult = { cancelled: boolean, chat_id: string, };
 
 export type RespondAgentError = { code: number, message: string, data: JsonValue | null, };
@@ -222,4 +245,4 @@ export type TranscribeAudioParams = { audio_base64: string, mime_type: string, l
 
 export type TranscribeAudioResult = { text: string, };
 
-export type EditorEvent = { "type": "sessionStateUpdated", "payload": { snapshot: ChatSessionSnapshot, } } | { "type": "chatUpdated", "payload": { chat_id: string, } } | { "type": "runUpdated", "payload": { run_id: string, status: RunStatus, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "turnUpdated", "payload": { chat_id: string, run_id: string, user_message_id: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "contextRestoration", "payload": { chat_id: string, run_id: string, source: string, } } | { "type": "contextUsageUpdated", "payload": { chat_id: string, run_id: string, usage: ContextUsage, } } | { "type": "messageUpdated", "payload": { message_id: string, status: MessageStatus, } } | { "type": "messagePartAdded", "payload": { message_id: string, ordinal: number, kind: MessagePartKind, } } | { "type": "approvalRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "questionRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "workspaceFilesChanged", "payload": { workspace_path: string, paths: Array<string>, } } | { "type": "agentConnectionChanged", "payload": { agent_id: string, connected: boolean, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "agentAuthRequired", "payload": { agent_id: string, run_id: string | null, methods: JsonValue, } } | { "type": "sessionCommandsUpdated", "payload": { chat_id: string, catalog: SessionCommands, } } | { "type": "sessionConfigUpdated", "payload": { chat_id: string, options: Array<SessionConfigOption>, } };
+export type EditorEvent = { "type": "sessionStateUpdated", "payload": { snapshot: ChatSessionSnapshot, } } | { "type": "chatUpdated", "payload": { chat_id: string, } } | { "type": "runUpdated", "payload": { run_id: string, status: RunStatus, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "turnUpdated", "payload": { chat_id: string, run_id: string, user_message_id: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "contextRestoration", "payload": { chat_id: string, run_id: string, source: string, } } | { "type": "contextUsageUpdated", "payload": { chat_id: string, run_id: string, usage: ContextUsage, } } | { "type": "messageUpdated", "payload": { message_id: string, status: MessageStatus, } } | { "type": "messagePartAdded", "payload": { message_id: string, ordinal: number, kind: MessagePartKind, } } | { "type": "approvalRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "questionRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "workspaceFilesChanged", "payload": { workspace_path: string, paths: Array<string>, } } | { "type": "agentConnectionChanged", "payload": { agent_id: string, connected: boolean, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "agentAuthRequired", "payload": { agent_id: string, run_id: string | null, methods: JsonValue, } } | { "type": "sessionCommandsUpdated", "payload": { chat_id: string, catalog: SessionCommands, } } | { "type": "sessionConfigUpdated", "payload": { chat_id: string, options: Array<SessionConfigOption>, } } | { "type": "subagentUpdated", "payload": { chat_id: string, run_id: string, subagent: SubagentSession, } } | { "type": "subagentSessionUpdate", "payload": { chat_id: string, run_id: string, session_id: string, update: JsonValue, } };

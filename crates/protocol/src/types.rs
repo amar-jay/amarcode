@@ -233,6 +233,30 @@ pub struct ChatSessionSnapshot {
     pub error_message: Option<String>,
     pub error_kind: Option<AgentFailureKind>,
     pub context_restoration: Option<String>,
+    /// ACP subagent (child) sessions announced during the live run.
+    #[serde(default)]
+    pub subagents: Vec<SubagentSession>,
+}
+
+/// An ACP subagent: a child session the agent created and owns. Clients only
+/// observe it, answer its requests, and cancel it when `can_cancel` is set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SubagentSession {
+    pub session_id: String,
+    /// The session that announced it: the chat's session, or another
+    /// subagent for nested delegation.
+    pub parent_session_id: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// `running`, `requires_action`, `idle` or `unknown`; other values are
+    /// agent-specific. `None` means the state is not confirmed, for example
+    /// after the agent connection ended. It never means idle.
+    pub state: Option<String>,
+    /// Why foreground work last stopped when `state` is `idle`.
+    pub stop_reason: Option<String>,
+    pub error: Option<Value>,
+    pub can_cancel: bool,
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

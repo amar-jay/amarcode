@@ -461,6 +461,7 @@ mod tests {
                         )]),
                         last_streaming_message_id: Some("new-message".to_owned()),
                         active_user_message_id: None,
+                        subagents: Default::default(),
                     },
                 )])
                 .into(),

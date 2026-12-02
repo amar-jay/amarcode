@@ -23,6 +23,8 @@ import urllib.request
 
 PUBLIC_KEY = '5ef56cd7772e8c601ca9c5a15378b7088fc558e7edcde73770cbb116d9e255d2'
 REGISTRY = 'https://updates.amarcode.amarjay.com'
+# Ember, matching the amarcoded CLI (256-colour 208 and 215).
+EMBER, EMBER_LIGHT = 'color(208)', 'color(215)'
 
 
 
@@ -55,13 +57,13 @@ class InstallerUI:
         if not animated:
             self.line(message)
         try:
-            with self.console.status(message, spinner='dots') if animated else nullcontext():
+            with self.console.status(message, spinner='dots', spinner_style=EMBER) if animated else nullcontext():
                 yield
         except BaseException:
             self.line(message + ' failed', style='red')
             raise
         if animated:
-            self.line(message + ' done', style='green')
+            self.line(message + ' done', style=EMBER_LIGHT)
 
 
 ui = InstallerUI()
@@ -108,7 +110,7 @@ def start_command(command, loopback_only=False):
 
 def installation_summary(version, command, root, bun_bin, uv_bin, loopback_only, starting):
     ui.line()
-    ui.line('Amarcode ' + version + ' is ready.', style='green')
+    ui.line('Amarcode ' + version + ' is ready.', style='bold ' + EMBER)
     if starting:
         ui.line('Starting daemon…')
     else:

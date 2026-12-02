@@ -224,9 +224,12 @@ function typingInField(target: EventTarget | null): boolean {
  */
 export function PendingAgentRequestCard({
   request,
+  requester,
   onRespond,
 }: {
   request: PendingAgentRequest;
+  /** Set when an ACP subagent, not the chat's agent, is asking. */
+  requester?: string;
   onRespond: (result: JsonValue) => Promise<void>;
 }) {
   const isApproval = request.kind === "approval";
@@ -376,7 +379,7 @@ export function PendingAgentRequestCard({
         <Icon className="size-3.5 text-amber-600 dark:text-amber-400" />
         {isApproval ? "Permission required" : "Input needed"}
         <span className="font-normal text-muted-foreground">
-          · the agent is waiting
+          · {requester ? `subagent “${requester}”` : "the agent"} is waiting
         </span>
       </header>
 

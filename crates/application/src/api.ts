@@ -386,6 +386,9 @@ export const daemonApi = {
     invoke("set_session_config_option", { chatId, configId, value }),
   cancel: (chatId: string): Promise<CancelResult> =>
     invoke("cancel", { chatId }),
+  /** Stop one ACP subagent's work; the chat's own turn continues. */
+  cancelSubagent: (chatId: string, sessionId: string): Promise<CancelResult> =>
+    invoke("cancel_subagent", { chatId, sessionId }),
 
   respondPermission: (
     requestId: string,

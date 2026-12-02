@@ -14,7 +14,7 @@ path = "src/bin/test-client-cli.rs"
 
 [dependencies]
 amarcode-transport = { path = "../transport" }
-agent-client-protocol = "2"
+agent-client-protocol = "5"
 amarcode-protocol = { path = "../protocol" }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }

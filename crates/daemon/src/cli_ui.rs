@@ -15,12 +15,12 @@ fn theme() -> ColorfulTheme {
     let ember = Style::new().for_stderr().color256(EMBER);
     ColorfulTheme {
         prompt_prefix: style("?".to_owned()).for_stderr().color256(EMBER),
-        success_prefix: style("✔".to_owned()).for_stderr().color256(EMBER),
+        success_prefix: style("●".to_owned()).for_stderr().color256(EMBER),
         error_prefix: style("✘".to_owned()).for_stderr().red(),
         values_style: ember.clone(),
         active_item_style: ember.clone().bold(),
         active_item_prefix: style("❯".to_owned()).for_stderr().color256(EMBER),
-        checked_item_prefix: style("✔".to_owned()).for_stderr().color256(EMBER),
+        checked_item_prefix: style("●".to_owned()).for_stderr().color256(EMBER),
         picked_item_prefix: style("❯".to_owned()).for_stderr().color256(EMBER),
         ..ColorfulTheme::default()
     }
@@ -84,7 +84,7 @@ impl Spinner {
         bar.set_style(
             ProgressStyle::with_template(&format!("{{spinner:.{EMBER}}} {{msg}} {{elapsed:.dim}}"))
                 .expect("valid template")
-                .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "✓"]),
+                .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "●"]),
         );
         bar.enable_steady_tick(Duration::from_millis(90));
         Self(Some(bar))

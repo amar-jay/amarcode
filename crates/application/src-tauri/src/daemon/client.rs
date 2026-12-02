@@ -6,13 +6,14 @@
 use super::{bridge::DaemonBridge, EventSubscription};
 use amarcode_protocol::rpc::{
     methods, AmarcodeAcpConfigResult, AuthenticateAgentParams, AuthenticateAgentResult,
-    CancelParams, CancelResult, CommitWorkspaceChangesParams, CreateChatParams, DaemonConfigResult,
-    DeleteChatParams, DeleteChatResult, DiscoverCommandsParams, GetAttachmentParams,
-    GetAttachmentResult, GetChatParams, GetMessagePartsParams, GetWorkspaceFileDiffParams,
-    HealthResult, InstallAgentParams, InstallAgentResult, ListAcpEventsForChatParams,
-    ListAcpEventsResult, ListAgentRunsForChatParams, ListAgentRunsResult, ListAgentsResult,
-    ListChatsParams, ListChatsResult, ListWorkspaceFilesParams, PromptParams, PromptResultDto,
-    RespondAgentParams, RespondAgentResult, SaveWorkspaceFileParams, SearchWorkspaceContentParams,
+    CancelParams, CancelResult, CancelSubagentParams, CommitWorkspaceChangesParams,
+    CreateChatParams, DaemonConfigResult, DeleteChatParams, DeleteChatResult,
+    DiscoverCommandsParams, GetAttachmentParams, GetAttachmentResult, GetChatParams,
+    GetMessagePartsParams, GetWorkspaceFileDiffParams, HealthResult, InstallAgentParams,
+    InstallAgentResult, ListAcpEventsForChatParams, ListAcpEventsResult,
+    ListAgentRunsForChatParams, ListAgentRunsResult, ListAgentsResult, ListChatsParams,
+    ListChatsResult, ListWorkspaceFilesParams, PromptParams, PromptResultDto, RespondAgentParams,
+    RespondAgentResult, SaveWorkspaceFileParams, SearchWorkspaceContentParams,
     SetAmarcodeAcpConfigParams, SetDaemonConfigParams, SetSessionConfigOptionParams,
     SetSessionConfigOptionResult, SubscribeEventsParams, TranscribeAudioParams,
     TranscribeAudioResult, UpdateChatParams, VacuumDatabaseResult, VersionResult,
@@ -219,6 +220,13 @@ impl DaemonClient {
 
     pub async fn cancel(&self, params: CancelParams) -> Result<CancelResult, String> {
         self.call(methods::CANCEL, params).await
+    }
+
+    pub async fn cancel_subagent(
+        &self,
+        params: CancelSubagentParams,
+    ) -> Result<CancelResult, String> {
+        self.call(methods::CANCEL_SUBAGENT, params).await
     }
 
     pub async fn respond_permission(

@@ -47,6 +47,12 @@ fn main() {
 
         match method {
             Some("initialize") => {
+                if std::env::var("AMARCODE_MOCK_SUBAGENTS").is_ok() {
+                    assert_eq!(
+                        params.pointer("/clientCapabilities/subagents"),
+                        Some(&json!({}))
+                    );
+                }
                 if std::env::var("AMARCODE_MOCK_TERMINAL").is_ok() {
                     assert_eq!(
                         params.pointer("/clientCapabilities/terminal"),
@@ -191,6 +197,9 @@ fn main() {
                 }
                 let text = extract_prompt_text(&params);
                 let reply_text = format!("mock echo: {text}");
+                if std::env::var("AMARCODE_MOCK_SUBAGENTS").is_ok() {
+                    delegate_to_subagent(&mut stdout, &session_id);
+                }
                 if std::env::var("AMARCODE_MOCK_COMMANDS").is_ok() {
                     let commands = if text.starts_with("/review") {
                         json!([])
@@ -263,6 +272,24 @@ fn main() {
                 );
                 reply(&mut stdout, id, json!({ "stopReason": "end_turn" }));
             }
+            Some("session/cancel")
+                if std::env::var("AMARCODE_MOCK_SUBAGENTS").is_ok()
+                    && params.get("sessionId") == Some(&json!(MOCK_SUBAGENT)) =>
+            {
+                // Cancelling a child stops its work but keeps it open.
+                notify(
+                    &mut stdout,
+                    "session/update",
+                    json!({
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "subagent_update",
+                            "sessionId": MOCK_SUBAGENT,
+                            "state": { "state": "idle", "stopReason": "cancelled" }
+                        }
+                    }),
+                );
+            }
             Some("session/cancel") | Some("session/close") | Some("session/load") => {
                 reply(&mut stdout, id, json!({}));
             }
@@ -279,6 +306,81 @@ fn main() {
             None => {}
         }
     }
+}
+
+const MOCK_SUBAGENT: &str = "mock-subagent-1";
+
+/// Announce a child session and send the kinds of traffic on it that must
+/// stay out of the parent chat: a message, a title, usage and a tool call.
+fn delegate_to_subagent(stdout: &mut impl Write, parent: &str) {
+    let child_update = |stdout: &mut _, update: Value| {
+        notify(
+            stdout,
+            "session/update",
+            json!({ "sessionId": MOCK_SUBAGENT, "update": update }),
+        )
+    };
+    notify(
+        stdout,
+        "session/update",
+        json!({
+            "sessionId": parent,
+            "update": {
+                "sessionUpdate": "subagent_update",
+                "sessionId": MOCK_SUBAGENT,
+                "title": "Test investigator",
+                "description": "Investigates failing tests.",
+                "capabilities": { "cancel": {} },
+                "state": { "state": "running" }
+            }
+        }),
+    );
+    notify(
+        stdout,
+        "session/update",
+        json!({
+            "sessionId": parent,
+            "update": {
+                "sessionUpdate": "session_message",
+                "messageId": "to-child-1",
+                "senderSessionId": parent,
+                "recipientSessionId": MOCK_SUBAGENT,
+                "content": [{ "type": "text", "text": "Find the failing test." }]
+            }
+        }),
+    );
+    child_update(
+        stdout,
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "child-message",
+            "content": { "type": "text", "text": "child-only text" }
+        }),
+    );
+    child_update(
+        stdout,
+        json!({ "sessionUpdate": "session_info_update", "title": "Child session title" }),
+    );
+    child_update(
+        stdout,
+        json!({ "sessionUpdate": "usage_update", "used": 99999, "size": 100000 }),
+    );
+    child_update(
+        stdout,
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "child-tool", "title": "Child tool" }),
+    );
+    notify(
+        stdout,
+        "session/update",
+        json!({
+            "sessionId": parent,
+            "update": {
+                "sessionUpdate": "subagent_update",
+                "sessionId": MOCK_SUBAGENT,
+                "state": { "state": "idle", "stopReason": "end_turn" }
+            }
+        }),
+    );
 }
 
 fn config_options(mode: &str, brave_mode: bool, model: &str, thought_level: &str) -> Value {

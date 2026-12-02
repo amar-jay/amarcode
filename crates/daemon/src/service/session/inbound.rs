@@ -407,6 +407,26 @@ fn apply_session_update(
 ) -> Result<()> {
     let update = payload.get("update").unwrap_or(payload);
     let kind = session_update_kind(payload).unwrap_or("");
+    let session_id = payload.get("sessionId").and_then(Value::as_str);
+
+    // Subagents: announcements arrive on the spawning session; a child's own
+    // traffic carries the child's id and stays out of the chat's state.
+    if kind == "subagent_update" {
+        return super::subagents::apply_subagent_update(inner, run_id, chat_id, session_id, update);
+    }
+    if let Some(child) = session_id {
+        if super::subagents::is_subagent(inner, run_id, chat_id, child)? {
+            super::subagents::forward_session_update(inner, run_id, chat_id, child, update);
+            return Ok(());
+        }
+    }
+    if matches!(kind, "session_message" | "session_message_chunk") {
+        // Messages between the chat's session and its subagents.
+        if let Some(session_id) = session_id {
+            super::subagents::forward_session_update(inner, run_id, chat_id, session_id, update);
+        }
+        return Ok(());
+    }
 
     match kind {
         "agent_message_chunk" => {
@@ -1038,6 +1058,7 @@ mod tests {
                         streaming_message_ids: HashMap::new(),
                         last_streaming_message_id: None,
                         active_user_message_id: None,
+                        subagents: Default::default(),
                     },
                 )])
                 .into(),

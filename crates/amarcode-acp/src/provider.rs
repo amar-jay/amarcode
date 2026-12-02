@@ -4,12 +4,13 @@ use std::{
 };
 
 use agent_client_protocol::{
-    schema::v1::{
+    v1::schema::{
         ContentBlock, ContentChunk, MessageId, SessionId, SessionNotification, SessionUpdate,
         TextContent, ToolCall as AcpToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
         ToolCallUpdateFields, ToolKind,
     },
-    Client as AcpClient, ConnectionTo,
+    v1::ConnectionTo,
+    Client as AcpClient,
 };
 use futures_util::StreamExt;
 use reqwest::Client as HttpClient;

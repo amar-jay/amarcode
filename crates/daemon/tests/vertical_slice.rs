@@ -966,3 +966,229 @@ async fn wait_for_command_catalog(addr: &str, chat_id: &str, count: usize) -> Va
         }
     }).await.expect("latest command catalog")
 }
+
+/// ACP subagents: the daemon opts in, tracks the announced child, keeps the
+/// child's traffic out of the chat's transcript, title and usage, forwards it
+/// to subscribers, and cancels only the child on request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subagent_sessions_are_tracked_apart_from_the_chat() {
+    let mock_agent = env_bin("mock-acp-agent");
+    let daemon_bin = env_bin("amarcode-daemon");
+    let app_dir = std::env::temp_dir().join(format!("amarcode-subagents-{}", uuid_simple()));
+    let workspace = app_dir.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let addr = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind free port");
+        let port = listener.local_addr().expect("free port address").port();
+        format!("127.0.0.1:{port}")
+    };
+    let mut daemon = Command::new(&daemon_bin)
+        .env("AMARCODE_APPDIR", &app_dir)
+        .env("AMARCODE_DAEMON_ADDR", &addr)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn daemon");
+    wait_for_tcp(&addr, Duration::from_secs(5))
+        .await
+        .expect("daemon did not start");
+    rpc(&addr, json!({"method": "health"}))
+        .await
+        .expect("health");
+    insert_mock_agent_with_environment(
+        &app_dir,
+        &mock_agent,
+        &chrono_now(),
+        vec![("AMARCODE_MOCK_SUBAGENTS".into(), "1".into())],
+    );
+
+    let mut sub = TcpStream::connect(&addr).await.expect("subscribe connect");
+    write_rpc(
+        &mut sub,
+        json!({"method": "subscribe_events", "params": {}}),
+    )
+    .await;
+    read_rpc(&mut sub).await.expect("subscribe ack");
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let subscriber = tokio::spawn(async move {
+        let mut lines = BufReader::new(sub).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if event_tx.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let create = rpc(
+        &addr,
+        json!({"method": "create_chat", "params": {
+            "workspace_path": workspace.to_string_lossy(), "title": "Parent chat"
+        }}),
+    )
+    .await
+    .expect("create_chat");
+    let chat_id = create["result"]["id"].as_str().expect("chat id").to_owned();
+    let prompt = rpc(
+        &addr,
+        json!({"method": "prompt", "params": {
+            "chat_id": chat_id, "agent_id": AGENT_ID, "text": "delegate"
+        }}),
+    )
+    .await
+    .expect("prompt");
+    assert!(prompt.get("result").is_some(), "prompt failed: {prompt}");
+    let parent = prompt["result"]["acp_session_id"].clone();
+    assert!(parent.is_string(), "{prompt}");
+
+    // Collect what subscribers saw until the child is reported idle.
+    let mut subagent_updates = Vec::new();
+    let mut child_traffic = Vec::new();
+    let mut usage = Vec::new();
+    let mut snapshot_subagents = Value::Null;
+    let collect = |event: &Value,
+                   subagent_updates: &mut Vec<Value>,
+                   child_traffic: &mut Vec<Value>,
+                   usage: &mut Vec<Value>,
+                   snapshot_subagents: &mut Value| {
+        let payload = &event["event"]["payload"];
+        match event["event"]["type"].as_str() {
+            Some("subagentUpdated") => subagent_updates.push(payload["subagent"].clone()),
+            Some("subagentSessionUpdate") => child_traffic.push(payload.clone()),
+            Some("contextUsageUpdated") => usage.push(payload["usage"].clone()),
+            Some("sessionStateUpdated") if payload["snapshot"]["chat_id"] == chat_id.as_str() => {
+                *snapshot_subagents = payload["snapshot"]["subagents"].clone()
+            }
+            _ => {}
+        }
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while snapshot_subagents.pointer("/0/state") != Some(&json!("idle")) {
+        let event = tokio::time::timeout_at(deadline, event_rx.recv())
+            .await
+            .expect("subagent events before timeout")
+            .expect("event stream open");
+        collect(
+            &event,
+            &mut subagent_updates,
+            &mut child_traffic,
+            &mut usage,
+            &mut snapshot_subagents,
+        );
+    }
+
+    let first = &subagent_updates[0];
+    assert_eq!(first["session_id"], "mock-subagent-1");
+    assert_eq!(first["parent_session_id"], parent);
+    assert_eq!(first["title"], "Test investigator");
+    assert_eq!(first["state"], "running");
+    assert_eq!(first["can_cancel"], true);
+    let last = &snapshot_subagents[0];
+    assert_eq!(last["title"], "Test investigator", "absent fields are kept");
+    assert_eq!(last["stop_reason"], "end_turn");
+
+    let kinds: Vec<_> = child_traffic
+        .iter()
+        .map(|item| {
+            (
+                item["session_id"].clone(),
+                item["update"]["sessionUpdate"].clone(),
+            )
+        })
+        .collect();
+    for expected in [
+        (parent.clone(), json!("session_message")),
+        (json!("mock-subagent-1"), json!("agent_message_chunk")),
+        (json!("mock-subagent-1"), json!("session_info_update")),
+        (json!("mock-subagent-1"), json!("usage_update")),
+        (json!("mock-subagent-1"), json!("tool_call")),
+    ] {
+        assert!(
+            kinds.contains(&expected),
+            "missing {expected:?} in {kinds:?}"
+        );
+    }
+    assert!(
+        usage.iter().all(|item| item["used"] != 99999),
+        "a child's usage must not replace the chat's: {usage:?}"
+    );
+
+    let store = amarcode_daemon::store::Store::open(&app_dir.join("workspace.sqlite3"))
+        .expect("reopen store");
+    let transcript: Vec<String> = store
+        .messages(&chat_id)
+        .expect("messages")
+        .into_iter()
+        .map(|message| message.content)
+        .collect();
+    assert!(
+        transcript
+            .iter()
+            .any(|text| text.contains("mock echo: delegate")),
+        "{transcript:?}"
+    );
+    assert!(
+        transcript
+            .iter()
+            .all(|text| !text.contains("child-only text")),
+        "child text leaked into the chat: {transcript:?}"
+    );
+    let parts: Vec<String> = store
+        .messages(&chat_id)
+        .expect("messages")
+        .iter()
+        .flat_map(|message| store.message_parts(&message.id).expect("parts"))
+        .map(|part| part.content_json)
+        .collect();
+    assert!(
+        parts.iter().all(|part| !part.contains("child-tool")),
+        "child tool call leaked into the chat: {parts:?}"
+    );
+    assert_eq!(
+        store.get_chat(&chat_id).expect("chat").expect("chat").title,
+        "Parent chat",
+        "a child's title must not rename the chat"
+    );
+
+    // Cancelling stops only the child; the agent confirms with idle/cancelled.
+    let cancel = rpc(
+        &addr,
+        json!({"method": "cancel_subagent", "params": {
+            "chat_id": chat_id, "session_id": "mock-subagent-1"
+        }}),
+    )
+    .await
+    .expect("cancel_subagent");
+    assert_eq!(cancel["result"]["cancelled"], true, "{cancel}");
+    while snapshot_subagents.pointer("/0/stop_reason") != Some(&json!("cancelled")) {
+        let event = tokio::time::timeout_at(
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            event_rx.recv(),
+        )
+        .await
+        .expect("cancellation confirmed before timeout")
+        .expect("event stream open");
+        collect(
+            &event,
+            &mut subagent_updates,
+            &mut child_traffic,
+            &mut usage,
+            &mut snapshot_subagents,
+        );
+    }
+    let unknown = rpc(
+        &addr,
+        json!({"method": "cancel_subagent", "params": {
+            "chat_id": chat_id, "session_id": "not-a-subagent"
+        }}),
+    )
+    .await
+    .expect("cancel unknown subagent");
+    assert!(unknown.get("error").is_some(), "{unknown}");
+
+    subscriber.abort();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let _ = std::fs::remove_dir_all(&app_dir);
+}
