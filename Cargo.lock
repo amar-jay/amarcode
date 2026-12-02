@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "amarcode-daemon"
-version = "0.9.17"
+version = "0.9.18"
 dependencies = [
  "agent-client-protocol",
  "amarcode-protocol",
