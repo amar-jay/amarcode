@@ -210,7 +210,9 @@ export default function App() {
         </div>
       </div>
       <Toaster
-        position="bottom-right"
+        // On phones the prompt box and keyboard own the bottom of the screen.
+        position={isMobile ? "top-center" : "bottom-right"}
+        mobileOffset={{ top: "max(16px, env(safe-area-inset-top))" }}
         closeButton
         theme={toasterTheme}
         className="pointer-events-auto z-100!"
