@@ -47,6 +47,24 @@ impl SessionConfiguration {
         Self { options }
     }
 
+    /// The selected model as the agent names it, when it offers a model choice.
+    pub(super) fn model_label(&self) -> Option<String> {
+        let option = self
+            .options
+            .iter()
+            .find(|option| option.category.as_deref() == Some("model"))
+            .or_else(|| self.options.iter().find(|option| option.id == "model"))?;
+        let value = option.current_value.as_str()?;
+        Some(
+            option
+                .options
+                .iter()
+                .find(|choice| choice.value == value)
+                .map_or(value, |choice| choice.name.as_str())
+                .to_owned(),
+        )
+    }
+
     pub(super) fn as_protocol(&self) -> Vec<SessionConfigOption> {
         self.options.clone()
     }

@@ -33,6 +33,8 @@ pub struct MessageDetail {
     pub message: Message,
     pub parts: Vec<MessagePart>,
     pub agent_id: Option<String>,
+    /// The model that wrote an assistant message, when the agent reported one.
+    pub model: Option<String>,
 }
 
 #[derive(Clone)]
@@ -119,10 +121,12 @@ impl ChatManager {
                 .map(|run_id| self.store.get_run(run_id))
                 .transpose()?
                 .flatten();
+            let model = self.store.message_model(&message.id)?;
             detailed.push(MessageDetail {
                 message,
                 parts,
                 agent_id: run.as_ref().map(|run| run.agent_id.clone()),
+                model,
             });
         }
         let session_config = self.store.session_config(id)?;

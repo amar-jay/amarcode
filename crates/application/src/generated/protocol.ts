@@ -82,7 +82,11 @@ export type Message = { id: string, chat_id: string, agent_run_id: string | null
 
 export type MessagePart = { message_id: string, ordinal: number, kind: MessagePartKind, content_json: string, };
 
-export type MessageDetail = { message: Message, parts: Array<MessagePart>, agent_id: string | null, };
+export type MessageDetail = { message: Message, parts: Array<MessagePart>, agent_id: string | null,
+/**
+ * The model that wrote an assistant message, when the agent reported one.
+ */
+model?: string | null, };
 
 export type ChatSessionSnapshot = { daemon_instance_id: string, chat_id: string, revision: number, run_id: string | null, agent_id: string | null, run_status: RunStatus | null, turn: SessionTurnSnapshot | null, pending_requests: Array<SessionPendingRequest>, error_message: string | null, error_kind: AgentFailureKind | null, context_restoration: string | null,
 /**

@@ -26,6 +26,29 @@ impl Store {
         self.touch_chat(&message.chat_id)
     }
 
+    /// Record the model an assistant message was written with.
+    pub fn set_message_model(&self, id: &str, model: &str) -> Result<()> {
+        self.connection()?
+            .execute(
+                "UPDATE messages SET model=?2 WHERE id=?1",
+                params![id, model],
+            )
+            .map_err(to_error)?;
+        Ok(())
+    }
+
+    pub fn message_model(&self, id: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .connection()?
+            .query_row("SELECT model FROM messages WHERE id=?1", [id], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()
+            .map_err(to_error)?
+            .flatten())
+    }
+
     pub fn update_message(&self, id: &str, content: &str, status: MessageStatus) -> Result<()> {
         self.connection()?
             .execute(

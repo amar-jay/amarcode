@@ -486,6 +486,17 @@ async fn create_chat_prompt_store_and_events() {
         stopped["result"]["session_commands"].is_null(),
         "stopped catalogs must not be restored from storage"
     );
+    let replies = stopped["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|detail| detail["message"]["role"] == "assistant")
+        .collect::<Vec<_>>();
+    assert!(!replies.is_empty());
+    assert!(
+        replies.iter().all(|detail| detail["model"] == "Capable"),
+        "each reply records the model it was written with, by its name: {replies:?}"
+    );
     let restored_command = rpc(
         &addr,
         json!({ "method": "prompt", "params": {

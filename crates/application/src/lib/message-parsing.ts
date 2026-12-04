@@ -122,9 +122,29 @@ export type ChatBlock =
       diffs: DiffArtifact[];
       terminals: TerminalArtifact[];
       agentId: string | null;
+      /** The model that wrote the end of this reply, when the agent said. */
+      model: string | null;
       startedAt: string;
       completedAt: string;
     };
+
+/** Who wrote a reply: the agent, and the model when the agent reported one. */
+export type ReplyAuthor = { agentId: string | null; model: string | null };
+
+/**
+ * Whether `next` was written by a different agent or model than `previous`.
+ * An unknown model (older messages, agents without a model choice) is never
+ * a change on its own.
+ */
+export function authorChanged(
+  previous: ReplyAuthor | null,
+  next: ReplyAuthor,
+): boolean {
+  if (!previous) return false;
+  if (previous.agentId && next.agentId && previous.agentId !== next.agentId)
+    return true;
+  return Boolean(previous.model && next.model && previous.model !== next.model);
+}
 
 type TimelineStep = {
   key: string;
@@ -139,7 +159,9 @@ export type AssistantEntry =
   | { kind: "reasoning"; key: string; steps: TimelineStep[] }
   | { kind: "diff"; key: string; artifact: DiffArtifact }
   | { kind: "terminal"; key: string; terminal: TerminalArtifact }
-  | { kind: "text"; key: string; content: string };
+  | { kind: "text"; key: string; content: string }
+  /** The agent switched model partway through this reply. */
+  | { kind: "handoff"; key: string; model: string };
 
 /**
  * Combine consecutive reasoning entries into one, as happens once the entries
@@ -185,7 +207,17 @@ function orderedEntries(
     leadingText = false;
     entries.push({ kind: "text", key, content });
   };
-  for (const { message, parts } of block.items) {
+  let model: string | null = null;
+  for (const { message, parts, model: itemModel } of block.items) {
+    if (itemModel) {
+      if (model && model !== itemModel)
+        entries.push({
+          kind: "handoff",
+          key: `${message.id}-handoff`,
+          model: itemModel,
+        });
+      model = itemModel;
+    }
     for (const part of [...parts].sort((a, b) => a.ordinal - b.ordinal)) {
       const key = `${message.id}-${part.kind === "thinking" ? "thinking" : "tool"}-${part.ordinal}`;
       if (part.kind === "text") {
@@ -499,6 +531,7 @@ export function groupChatBlocks(
       diffs: [],
       terminals: [],
       agentId: item.agent_id,
+      model: null,
       startedAt: item.message.created_at,
       completedAt: item.message.updated_at,
     });
@@ -576,6 +609,7 @@ export function groupChatBlocks(
         : "",
     );
     block.agentId = block.items.find((item) => item.agent_id)?.agent_id ?? null;
+    block.model = block.items.findLast((item) => item.model)?.model ?? null;
     block.startedAt =
       previous?.kind === "user"
         ? previous.item.message.created_at
@@ -591,4 +625,32 @@ export function groupChatBlocks(
     for (const key of cache.keys()) if (!keys.has(key)) cache.delete(key);
   }
   return blocks;
+}
+
+/**
+ * Where the chat moved to a different agent or model, keyed by the block the
+ * marker goes before: the prompt that started the reply, or the reply itself.
+ */
+export function replyHandoffs(blocks: ChatBlock[]): Map<string, ReplyAuthor> {
+  const handoffs = new Map<string, ReplyAuthor>();
+  let previous: ReplyAuthor | null = null;
+  for (const [index, block] of blocks.entries()) {
+    if (block.kind !== "assistant") continue;
+    const first: ReplyAuthor = {
+      agentId: block.agentId,
+      model: block.items.find((item) => item.model)?.model ?? null,
+    };
+    if (authorChanged(previous, first)) {
+      const prompt = blocks[index - 1];
+      const anchor =
+        prompt?.kind === "user" &&
+        prompt.item.message.agent_run_id ===
+          block.items[0]?.message.agent_run_id
+          ? prompt
+          : block;
+      handoffs.set(anchor.key, first);
+    }
+    previous = { agentId: block.agentId, model: block.model };
+  }
+  return handoffs;
 }

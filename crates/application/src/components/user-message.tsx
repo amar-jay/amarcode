@@ -24,6 +24,7 @@ import {
 import { Shimmer } from "./ai-elements/shimmer";
 import { AttachedFiles, AttachedImages } from "./attached-image";
 import { DiffArtifactCard } from "./diff-artifact-card";
+import { ModelHandoff } from "./model-handoff";
 import { StreamingCaret } from "./streaming-caret";
 import { TerminalArtifactCard } from "./terminal-artifact-card";
 
@@ -299,6 +300,7 @@ export const UserMessage = memo(function UserMessage({
                 </ChainOfThoughtContent>
               </ChainOfThought>
             )}
+            {entry.kind === "handoff" && <ModelHandoff model={entry.model} />}
             {entry.kind === "diff" && (
               <DiffArtifactCard
                 artifact={entry.artifact}
@@ -361,6 +363,12 @@ export const UserMessage = memo(function UserMessage({
                 displayedBlock.agentId ??
                 "Unknown ACP"}
             </span>
+            {displayedBlock.model && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="min-w-0 truncate">{displayedBlock.model}</span>
+              </>
+            )}
           </footer>
         )}
       </MessageContent>

@@ -452,3 +452,77 @@ describe("consecutive reasoning", () => {
     ).toEqual(["a"]);
   });
 });
+
+describe("model handoffs", () => {
+  const load = async () => {
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem: () => undefined,
+    });
+    return import("./message-parsing");
+  };
+  const message = (
+    id: string,
+    role: "user" | "assistant",
+    run: string,
+    agent: string | null,
+    model: string | null,
+  ): MessageDetail => ({
+    message: {
+      id,
+      chat_id: "chat",
+      agent_run_id: run,
+      role,
+      content: `${id} text`,
+      status: "complete",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:01Z",
+    },
+    parts: [],
+    agent_id: agent,
+    model,
+  });
+
+  it("marks the prompt where another agent or model took over", async () => {
+    const { groupChatBlocks, replyHandoffs } = await load();
+    const blocks = groupChatBlocks(
+      [
+        message("u1", "user", "r1", null, null),
+        message("a1", "assistant", "r1", "claude", "Opus"),
+        message("u2", "user", "r2", null, null),
+        message("a2", "assistant", "r2", "claude", "Opus"),
+        message("u3", "user", "r3", null, null),
+        message("a3", "assistant", "r3", "claude", "Sonnet"),
+        message("u4", "user", "r4", null, null),
+        message("a4", "assistant", "r4", "codex", null),
+        // An unknown model alone is not a switch.
+        message("u5", "user", "r5", null, null),
+        message("a5", "assistant", "r5", "codex", "GPT"),
+      ],
+      false,
+      false,
+    );
+    expect(Object.fromEntries(replyHandoffs(blocks))).toEqual({
+      u3: { agentId: "claude", model: "Sonnet" },
+      u4: { agentId: "codex", model: null },
+    });
+    const last = blocks.at(-1);
+    expect(last?.kind === "assistant" && last.model).toBe("GPT");
+  });
+
+  it("marks a switch partway through one reply", async () => {
+    const { groupChatBlocks } = await load();
+    const [, reply] = groupChatBlocks(
+      [
+        message("u1", "user", "r1", null, null),
+        message("a1", "assistant", "r1", "claude", "Opus"),
+        message("a2", "assistant", "r1", "claude", "Sonnet"),
+      ],
+      false,
+      false,
+    );
+    expect(
+      reply?.kind === "assistant" && reply.entries.map((entry) => entry.kind),
+    ).toEqual(["text", "handoff", "text"]);
+  });
+});
