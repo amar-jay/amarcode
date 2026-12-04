@@ -9,7 +9,7 @@ use crate::{
     Error, Result,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
@@ -22,6 +22,9 @@ type Waiter = mpsc::SyncSender<Result<PromptResult>>;
 struct Workers {
     active: HashMap<String, Arc<AtomicBool>>,
     waiters: HashMap<String, Waiter>,
+    /// Chats whose running turn is being cancelled to send a waiting message
+    /// now. That turn's end must not pause the queue.
+    interrupting: HashSet<String>,
 }
 
 pub struct PromptQueue {
@@ -194,6 +197,45 @@ impl PromptQueue {
         self.changed(&params.chat_id);
         Ok(state)
     }
+    /// Send a waiting message now: move it to the front, resume the queue and,
+    /// when a turn is running, stop it with `cancel` so the message goes next.
+    ///
+    /// `cancel` runs while the queue lock is held, so the worker cannot claim
+    /// the next job first and have that cancelled instead.
+    pub fn send_now(
+        self: &Arc<Self>,
+        chat_id: &str,
+        id: &str,
+        cancel: impl FnOnce() -> Result<()>,
+    ) -> Result<PromptQueueState> {
+        let mut workers = self
+            .workers
+            .lock()
+            .map_err(|_| Error::msg("Queue lock poisoned"))?;
+        self.check_open()?;
+        self.store.prioritize_prompt_job(chat_id, id)?;
+        self.store.pause_prompt_queue(chat_id, None)?;
+        let running = self
+            .state(chat_id)?
+            .items
+            .iter()
+            .any(|item| item.status == "running");
+        if let Some(signal) = workers.active.get(chat_id).filter(|_| running) {
+            // Like Stop: the signal also covers a turn still starting up.
+            signal.store(true, Ordering::SeqCst);
+            workers.interrupting.insert(chat_id.to_owned());
+            if let Err(error) = cancel() {
+                workers.interrupting.remove(chat_id);
+                return Err(error);
+            }
+        } else {
+            self.kick(chat_id, &mut workers)?;
+        }
+        drop(workers);
+        let state = self.state(chat_id)?;
+        self.changed(chat_id);
+        Ok(state)
+    }
     pub fn pause(&self, chat_id: &str, reason: &str) -> Result<bool> {
         let guard = self
             .workers
@@ -238,30 +280,35 @@ impl PromptQueue {
                 (self.execute)(prompt, &stopped)
             }))
             .unwrap_or_else(|_| Err(Error::msg("Prompt worker panicked")));
-            let failure = if stopped.load(Ordering::SeqCst) {
-                Some(
-                    if self.closing.load(Ordering::SeqCst) {
-                        "Daemon is shutting down. Queue paused."
-                    } else {
-                        "Stopped by you. Queue paused."
-                    }
-                    .to_owned(),
-                )
-            } else {
-                match &result {
-                    Err(error) => Some(error.to_string()),
-                    Ok(result) => result
-                        .stop_reason
-                        .as_deref()
-                        .filter(|reason| *reason != "end_turn")
-                        .map(|reason| format!("Turn stopped: {reason}. Queue paused.")),
-                }
-            };
             let completed = (|| -> Result<()> {
                 let mut workers = self
                     .workers
                     .lock()
                     .map_err(|_| Error::msg("Queue lock poisoned"))?;
+                // A turn ended to send a waiting message now finishes cleanly
+                // and leaves the queue running; stopping still pauses it.
+                let interrupted = workers.interrupting.remove(chat);
+                let failure = if interrupted && !self.closing.load(Ordering::SeqCst) {
+                    None
+                } else if stopped.load(Ordering::SeqCst) {
+                    Some(
+                        if self.closing.load(Ordering::SeqCst) {
+                            "Daemon is shutting down. Queue paused."
+                        } else {
+                            "Stopped by you. Queue paused."
+                        }
+                        .to_owned(),
+                    )
+                } else {
+                    match &result {
+                        Err(error) => Some(error.to_string()),
+                        Ok(result) => result
+                            .stop_reason
+                            .as_deref()
+                            .filter(|reason| *reason != "end_turn")
+                            .map(|reason| format!("Turn stopped: {reason}. Queue paused.")),
+                    }
+                };
                 self.store.finish_prompt_job(&id, failure.as_deref())?;
                 if let Some(error) = failure.as_deref() {
                     self.store.pause_prompt_queue(chat, Some(error))?;

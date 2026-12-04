@@ -306,3 +306,60 @@ fn concurrent_retries_only_deliver_once() {
     wait(|| queue.state(&chat).unwrap().items.is_empty());
     assert!(read.recv_timeout(Duration::from_millis(80)).is_err());
 }
+#[test]
+fn send_now_stops_the_running_turn_and_sends_that_message_next() {
+    let (store, chat, events) = setup();
+    let (started, read) = mpsc::channel();
+    let (release, receive) = mpsc::channel::<()>();
+    let receive = Mutex::new(receive);
+    let queue = PromptQueue::new(store, events, move |p, stopped| {
+        started.send(p.text.clone()).unwrap();
+        receive.lock().unwrap().recv().unwrap();
+        let mut result = result(p);
+        if stopped.load(Ordering::SeqCst) {
+            result.stop_reason = Some("cancelled".into());
+        }
+        Ok(result)
+    });
+    queue.enqueue("one", prompt(&chat, "first")).unwrap();
+    assert_eq!(read.recv_timeout(Duration::from_secs(2)).unwrap(), "first");
+    queue.enqueue("two", prompt(&chat, "second")).unwrap();
+    queue.enqueue("three", prompt(&chat, "urgent")).unwrap();
+
+    let cancelled = AtomicBool::new(false);
+    queue
+        .send_now(&chat, "three", || {
+            cancelled.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    assert!(cancelled.load(Ordering::SeqCst));
+    // The agent ends the cancelled turn; the chosen message goes next.
+    release.send(()).unwrap();
+    assert_eq!(read.recv_timeout(Duration::from_secs(2)).unwrap(), "urgent");
+    let state = queue.state(&chat).unwrap();
+    assert!(!state.paused, "{:?}", state.reason);
+    assert!(state.items.iter().all(|item| item.id != "one"));
+    release.send(()).unwrap();
+    assert_eq!(read.recv_timeout(Duration::from_secs(2)).unwrap(), "second");
+    release.send(()).unwrap();
+    wait(|| queue.state(&chat).unwrap().items.is_empty());
+}
+#[test]
+fn send_now_resumes_a_paused_queue_without_cancelling() {
+    let (store, chat, events) = setup();
+    let (started, read) = mpsc::channel();
+    let queue = PromptQueue::new(store, events, move |p, _| {
+        started.send(p.text.clone()).unwrap();
+        Ok(result(p))
+    });
+    queue.update(action(&chat, "pause", None, None)).unwrap();
+    queue.enqueue("one", prompt(&chat, "first")).unwrap();
+    queue.enqueue("two", prompt(&chat, "second")).unwrap();
+    queue
+        .send_now(&chat, "two", || panic!("nothing is running"))
+        .unwrap();
+    assert_eq!(read.recv_timeout(Duration::from_secs(2)).unwrap(), "second");
+    assert_eq!(read.recv_timeout(Duration::from_secs(2)).unwrap(), "first");
+    assert!(queue.send_now(&chat, "missing", || Ok(())).is_err());
+}

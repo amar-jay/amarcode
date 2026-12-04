@@ -117,6 +117,23 @@ impl Store {
         }
         Ok(())
     }
+    /// Move a waiting message ahead of every other job, so it is claimed next.
+    pub fn prioritize_prompt_job(&self, chat_id: &str, id: &str) -> Result<()> {
+        let changed = self
+            .connection()?
+            .execute(
+                "UPDATE prompt_jobs SET sequence=(SELECT MIN(sequence)-1 FROM prompt_jobs)
+                 WHERE id=?1 AND chat_id=?2 AND status='queued'",
+                params![id, chat_id],
+            )
+            .map_err(to_error)?;
+        if changed == 0 {
+            return Err(Error::msg(
+                "This message has already started or was removed",
+            ));
+        }
+        Ok(())
+    }
     pub fn edit_prompt_job(&self, chat_id: &str, id: &str, text: &str) -> Result<()> {
         let connection = self.connection()?;
         let payload:Option<String>=connection.query_row("SELECT payload_json FROM prompt_jobs WHERE id=?1 AND chat_id=?2 AND status='queued'",params![id,chat_id],|r|r.get(0)).optional().map_err(to_error)?;
