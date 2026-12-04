@@ -6,6 +6,7 @@ import { notify, notifyToast } from "@/lib/notify";
 import { LogIn, Trash2 } from "lucide-react";
 
 type LiveChatFailureToastProps = {
+  chatId: string;
   error: string;
   errorKind: AgentFailureKind | null;
   authRequired: {
@@ -34,6 +35,7 @@ function failureTitle(kind: AgentFailureKind | null): string {
 }
 
 export function LiveChatFailureToast({
+  chatId,
   error,
   errorKind,
   authRequired,
@@ -95,12 +97,16 @@ export function LiveChatFailureToast({
               },
             }
           : undefined;
-    notifyToast(failureTitle(errorKind), {
-      id,
-      description: error,
-      duration: 12_000,
-      action,
-    });
-  }, [errorKind, error, agentId, runId, canDeleteChat, openSetup]);
+    notifyToast(
+      failureTitle(errorKind),
+      {
+        id,
+        description: error,
+        duration: 12_000,
+        action,
+      },
+      chatId,
+    );
+  }, [chatId, errorKind, error, agentId, runId, canDeleteChat, openSetup]);
   return null;
 }

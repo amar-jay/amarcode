@@ -64,7 +64,10 @@ export async function enableWebNotifications(): Promise<WebNotificationState> {
       // Older Safari takes a callback and returns nothing.
       await new Promise<void>((resolve) => {
         const request = Notification.requestPermission(() => resolve());
-        void request?.then(() => resolve(), () => resolve());
+        void request?.then(
+          () => resolve(),
+          () => resolve(),
+        );
       });
     } catch {
       // Treated as not granted below.
@@ -121,6 +124,7 @@ export async function showWebNotification(
   title: string,
   body: string,
   tag?: string,
+  chatId?: string,
 ) {
   if (webNotificationState() !== "on" || pageIsActive()) return;
   const options: NotificationOptions = {
@@ -128,6 +132,7 @@ export async function showWebNotification(
     tag,
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",
+    ...(chatId ? { data: { chatId } } : {}),
   };
   try {
     // Mobile browsers only show notifications through a service worker
@@ -147,6 +152,8 @@ export async function showWebNotification(
     }
     const notification = new Notification(title, options);
     notification.onclick = () => {
+      if (chatId)
+        window.location.hash = new URLSearchParams({ chat: chatId }).toString();
       window.focus();
       notification.close();
     };

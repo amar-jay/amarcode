@@ -37,8 +37,10 @@ async function sendWhenAppIsUnfocused(
   title: string,
   body: string,
   tag?: string,
+  chatId?: string,
 ) {
   if (tag) {
+    if (chatId) tag = JSON.stringify([chatId, tag]);
     const now = Date.now();
     for (const [sent, at] of recentlySent)
       if (now - at > RESEND_AFTER_MS) recentlySent.delete(sent);
@@ -46,7 +48,7 @@ async function sendWhenAppIsUnfocused(
     recentlySent.set(tag, now);
   }
   // Remote sessions run in a browser, which has its own notifications.
-  if (isWeb) return showWebNotification(title, body, tag);
+  if (isWeb) return showWebNotification(title, body, tag, chatId);
   try {
     const pageIsFocused = () =>
       typeof document !== "undefined" && document.hasFocus();
@@ -73,17 +75,23 @@ export function notify(
   message: string,
   kind: NotificationKind = "info",
   options?: ExternalToast,
+  chatId?: string,
 ) {
   toast[kind](message, options);
   void sendWhenAppIsUnfocused(
     kind === "info" ? "Amarcode" : `Amarcode, ${kind}`,
     message,
     toastTag(options?.id),
+    chatId,
   );
 }
 
 /** For Sonner features such as an action button that have no OS equivalent. */
-export function notifyToast(message: string, options?: NotifyToastOptions) {
+export function notifyToast(
+  message: string,
+  options?: NotifyToastOptions,
+  chatId?: string,
+) {
   const action = options?.action;
   if (action && typeof action === "object" && "icon" in action) {
     const id = toast(message, {
@@ -102,12 +110,17 @@ export function notifyToast(message: string, options?: NotifyToastOptions) {
   }
   const body =
     typeof options?.description === "string" ? options.description : message;
-  void sendWhenAppIsUnfocused("Amarcode", body, toastTag(options?.id));
+  void sendWhenAppIsUnfocused("Amarcode", body, toastTag(options?.id), chatId);
 }
 
 /** Announces a background event that is already represented by a blocking dialog. */
-export function notifyAttention(id: string, title: string, body: string) {
+export function notifyAttention(
+  id: string,
+  title: string,
+  body: string,
+  chatId?: string,
+) {
   if (announcedAttention.has(id)) return;
   announcedAttention.add(id);
-  void sendWhenAppIsUnfocused(title, body, id);
+  void sendWhenAppIsUnfocused(title, body, id, chatId);
 }

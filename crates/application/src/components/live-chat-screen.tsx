@@ -454,6 +454,7 @@ export function LiveChatScreen() {
       <div className="px-4 pb-4">
         {live.pendingRequest && (
           <PendingAgentRequestCard
+            chatId={live.chatId}
             key={live.pendingRequest.requestId}
             request={live.pendingRequest}
             requester={subagentRequester(
@@ -467,6 +468,7 @@ export function LiveChatScreen() {
         )}
         {live.error && (
           <LiveChatFailureToast
+            chatId={live.chatId}
             error={live.error}
             errorKind={live.errorKind}
             authRequired={live.authRequired}
