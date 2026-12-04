@@ -64,20 +64,29 @@ function sameQueuedInput(a: QueuedDeliveryInput, b: QueuedDeliveryInput) {
 
 const announcedFailures = new Set<string>();
 
-function announceAgentFailure(message: string | null | undefined) {
+function announceAgentFailure(
+  message: string | null | undefined,
+  chatId: string,
+) {
   const text = message?.trim();
   if (!text) return;
-  if (announcedFailures.has(text)) return;
-  announcedFailures.add(text);
+  const key = JSON.stringify([chatId, text]);
+  if (announcedFailures.has(key)) return;
+  announcedFailures.add(key);
   // Keep the set bounded for long-lived app sessions.
   if (announcedFailures.size > 100) {
     const oldest = announcedFailures.values().next().value;
     if (oldest) announcedFailures.delete(oldest);
   }
-  notify(text, "error", {
-    id: `agent-failure:${text}`,
-    duration: 12_000,
-  });
+  notify(
+    text,
+    "error",
+    {
+      id: `agent-failure:${text}`,
+      duration: 12_000,
+    },
+    chatId,
+  );
 }
 
 function isChatDetail(value: Chat | ChatDetail): value is ChatDetail {
@@ -239,7 +248,7 @@ export const applySessionSnapshotAtom = atom(
         snapshot.error_kind === "auth_required" ? live.authRequired : null,
     });
     if (snapshot.error_message && snapshot.error_kind !== "auth_required")
-      announceAgentFailure(snapshot.error_message);
+      announceAgentFailure(snapshot.error_message, snapshot.chat_id);
     if (request && shouldAutomaticallyApprove) {
       set(
         autoApprovalsInFlightAtom,
@@ -431,7 +440,7 @@ export const failStartedPromptAtom = atom(
         errorKind: "error",
       });
     }
-    announceAgentFailure(input.error);
+    announceAgentFailure(input.error, input.chatId);
   },
 );
 
@@ -1033,7 +1042,7 @@ export const submitLivePromptAtom = atom(
         error,
         errorKind: "error",
       });
-      announceAgentFailure(error);
+      announceAgentFailure(error, live.chatId);
       throw cause;
     }
   },

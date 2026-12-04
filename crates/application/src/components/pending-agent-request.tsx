@@ -234,10 +234,12 @@ function typingInField(target: EventTarget | null): boolean {
  * text field has focus.
  */
 export function PendingAgentRequestCard({
+  chatId,
   request,
   requester,
   onRespond,
 }: {
+  chatId?: string;
   request: PendingAgentRequest;
   /** Set when an ACP subagent, not the chat's agent, is asking. */
   requester?: string;
@@ -264,8 +266,8 @@ export function PendingAgentRequestCard({
         action?.title ??
         "Amarcode is waiting for your approval.")
       : (presentation?.message ?? "Amarcode is waiting for your response.");
-    notifyAttention(`agent-request:${request.requestId}`, title, body);
-  }, [action, isApproval, presentation, request.requestId]);
+    notifyAttention(`agent-request:${request.requestId}`, title, body, chatId);
+  }, [action, chatId, isApproval, presentation, request.requestId]);
 
   const orderedOptions = useMemo(() => {
     if (options.length === 0) {

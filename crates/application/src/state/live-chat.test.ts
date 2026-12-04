@@ -186,6 +186,7 @@ describe("agent failure notifications", () => {
         id: "agent-failure:Internal error: provider returned 401 Unauthorized: API key expired.",
         duration: 12_000,
       }),
+      chat.id,
     );
   });
 });

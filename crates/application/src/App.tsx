@@ -14,7 +14,7 @@ import { DaemonConnectionDialog } from "@/components/daemon-connection-dialog";
 import { UpdateDialog } from "@/components/update-dialog";
 import { Toaster } from "@/components/ui/sonner";
 import { daemonApi } from "@/api";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSidebar } from "@/components/ui/sidebar";
 import {
   useAppCommands,
@@ -118,6 +118,45 @@ export default function App() {
   const openStartedChat = useSetAtom(openStartedChatAtom);
   const selectAgentById = useSetAtom(selectAgentByIdAtom);
   const refreshChats = useSetAtom(refreshChatsAtom);
+
+  useEffect(() => {
+    if (!isWeb) return;
+    const openLinkedChat = () => {
+      const fragment = new URLSearchParams(window.location.hash.slice(1));
+      const chatId = fragment.get("chat");
+      if (!chatId || !chats.some((chat) => chat.id === chatId)) return;
+      selectChat(chatId);
+      setWorkspaceMaximized(false);
+      if (!workspacePinned) setWorkspaceOpen(false);
+      fragment.delete("chat");
+      const url = new URL(window.location.href);
+      url.hash = fragment.toString();
+      window.history.replaceState(window.history.state, "", url);
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (
+        event.data?.type !== "open-notification-chat" ||
+        typeof event.data.chatId !== "string"
+      )
+        return;
+      window.location.hash = new URLSearchParams({
+        chat: event.data.chatId,
+      }).toString();
+    };
+    openLinkedChat();
+    window.addEventListener("hashchange", openLinkedChat);
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("hashchange", openLinkedChat);
+      navigator.serviceWorker?.removeEventListener("message", onMessage);
+    };
+  }, [
+    chats,
+    selectChat,
+    setWorkspaceMaximized,
+    setWorkspaceOpen,
+    workspacePinned,
+  ]);
 
   const focusPrompt = () => {
     setWorkspaceMaximized(false);

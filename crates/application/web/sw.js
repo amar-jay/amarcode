@@ -80,9 +80,23 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
-      .then((windows) => {
-        const open = windows.find((client) => "focus" in client);
-        return open ? open.focus() : self.clients.openWindow("/");
+      .then(async (windows) => {
+        const chatId = event.notification.data?.chatId;
+        const hash =
+          typeof chatId === "string"
+            ? new URLSearchParams({ chat: chatId }).toString()
+            : "";
+        const target = new URL(self.registration.scope);
+        target.hash = hash;
+        const open = windows.find((client) => {
+          const url = new URL(client.url);
+          return (
+            url.origin === target.origin && url.pathname === target.pathname
+          );
+        });
+        if (!open) return self.clients.openWindow(target.href);
+        if (hash) open.postMessage({ type: "open-notification-chat", chatId });
+        return open.focus();
       }),
   );
 });

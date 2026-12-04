@@ -16,8 +16,7 @@ const storage = new Map<string, string>();
 const created: { title: string; options: NotificationOptions }[] = [];
 const showNotification = vi.fn();
 let registration:
-  | { active?: object; showNotification: typeof showNotification }
-  | undefined;
+  { active?: object; showNotification: typeof showNotification } | undefined;
 let ready: Promise<unknown>;
 
 class FakeNotification {
@@ -107,10 +106,18 @@ test("stays quiet when turned off in Settings, despite permission", async () => 
 
 test("uses the service worker when one is active, as mobile browsers require", async () => {
   registration = { active: {}, showNotification };
-  await showWebNotification("Input needed", "Choose a name.");
+  await showWebNotification(
+    "Input needed",
+    "Choose a name.",
+    undefined,
+    "chat-42",
+  );
   expect(showNotification).toHaveBeenCalledWith(
     "Input needed",
-    expect.objectContaining({ body: "Choose a name." }),
+    expect.objectContaining({
+      body: "Choose a name.",
+      data: { chatId: "chat-42" },
+    }),
   );
   expect(created).toEqual([]);
 });
