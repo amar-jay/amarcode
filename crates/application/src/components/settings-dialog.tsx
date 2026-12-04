@@ -217,7 +217,7 @@ export function SettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         ref={setDialogContentElement}
-        className="h-125! w-200! max-w-200! overflow-visible p-0 max-md:h-[calc(100dvh-1.5rem)]! max-md:w-[calc(100vw-1.5rem)]! max-md:max-w-none!"
+        className="h-125! w-200! max-w-200! overflow-visible p-0 max-md:h-[70dvh]! max-md:w-[calc(100vw-1.5rem)]! max-md:max-w-none!"
       >
         <DialogTitle className="sr-only">Settings</DialogTitle>
         <DialogDescription className="sr-only">
