@@ -1,19 +1,30 @@
 import { useState } from "react";
-import { ListPlus, Paperclip, Pause, Pencil, Play, X } from "lucide-react";
+import {
+  CornerDownLeft,
+  ListPlus,
+  Paperclip,
+  Pause,
+  Pencil,
+  Play,
+  X,
+} from "lucide-react";
 import type { PromptQueueState } from "@/types";
 import { Button } from "./ui/button";
 import { TooltipButton } from "./ui/tooltip-button";
 
 type Action = {
-  action: "pause" | "resume" | "remove" | "edit";
+  action: "pause" | "resume" | "remove" | "edit" | "send_now";
   id?: string;
   text?: string;
 };
 export function QueuedPrompts({
   queue,
+  running = false,
   onUpdate,
 }: {
   queue?: PromptQueueState;
+  /** Whether a turn is running, which "Send now" stops first. */
+  running?: boolean;
   onUpdate: (action: Action) => Promise<void>;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -136,6 +147,23 @@ export function QueuedPrompts({
                 </p>
               )}
             </div>
+            {item.status === "queued" && editing !== item.id && (
+              <TooltipButton
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                title={
+                  running
+                    ? "Stop the current turn and send this now"
+                    : "Send this now"
+                }
+                aria-label="Send now"
+                disabled={busy}
+                onClick={() => void update({ action: "send_now", id: item.id })}
+              >
+                <CornerDownLeft className="size-3" />
+              </TooltipButton>
+            )}
             {item.status === "queued" && editing !== item.id && (
               <TooltipButton
                 type="button"

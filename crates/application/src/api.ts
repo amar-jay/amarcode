@@ -363,7 +363,7 @@ export const daemonApi = {
     }),
   updatePromptQueue: (
     chatId: string,
-    action: "pause" | "resume" | "remove" | "edit",
+    action: "pause" | "resume" | "remove" | "edit" | "send_now",
     id?: string,
     text?: string,
   ): Promise<import("@/types").PromptQueueState> =>

@@ -1045,7 +1045,7 @@ export const updatePromptQueueAtom = atom(
     get,
     set,
     input: {
-      action: "pause" | "resume" | "remove" | "edit";
+      action: "pause" | "resume" | "remove" | "edit" | "send_now";
       id?: string;
       text?: string;
     },

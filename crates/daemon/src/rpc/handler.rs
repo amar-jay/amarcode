@@ -150,9 +150,18 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
         }
         methods::UPDATE_PROMPT_QUEUE => {
             let p: crate::protocol::rpc::UpdatePromptQueueParams = parse_params(params)?;
-            Ok(DispatchOutcome::Result(to_value(
-                tokio::task::block_in_place(|| app.prompt_queue.update(p))?,
-            )?))
+            let state = tokio::task::block_in_place(|| {
+                if p.action != "send_now" {
+                    return app.prompt_queue.update(p);
+                }
+                let id =
+                    p.id.as_deref()
+                        .ok_or_else(|| Error::msg("Missing queued message ID"))?;
+                app.prompt_queue.send_now(&p.chat_id, id, || {
+                    app.sessions.cancel_if_running(&p.chat_id)
+                })
+            })?;
+            Ok(DispatchOutcome::Result(to_value(state)?))
         }
         methods::PROMPT => Ok(DispatchOutcome::Result(prompt(app, params).await?)),
         methods::SET_SESSION_CONFIG_OPTION => Ok(DispatchOutcome::Result(

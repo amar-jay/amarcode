@@ -469,6 +469,7 @@ export function LiveChatScreen() {
         <QueuedPrompts
           key={`queue-${chatId}`}
           queue={live.detail?.prompt_queue}
+          running={isWorking}
           onUpdate={updateQueue}
         />
         <AppPromptInput

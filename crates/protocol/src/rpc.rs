@@ -461,6 +461,9 @@ pub struct EnqueuePromptParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// `action` is `pause`, `resume`, `remove` (needs `id`), `edit` (needs `id` and
+/// `text`) or `send_now` (needs `id`): move that waiting message to the front and
+/// stop the running turn, if any, so it is sent next.
 pub struct UpdatePromptQueueParams {
     pub chat_id: String,
     pub action: String,
