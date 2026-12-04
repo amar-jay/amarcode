@@ -75,6 +75,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0010_prompt_queue",
         include_str!("../../migrations/0010_prompt_queue.sql"),
     ),
+    (
+        "0011_message_model",
+        include_str!("../../migrations/0011_message_model.sql"),
+    ),
 ];
 
 /// Persisted ACP traffic row (DB form of [`RpcEnvelope`] plus run metadata).

@@ -1,8 +1,16 @@
 import { QueuedPrompts } from "./queued-prompts";
+import { ModelHandoff } from "./model-handoff";
 import { SubagentsPanel } from "./subagents-panel";
 import { subagentRequester } from "@/state/subagents";
 import { ChatHistoryLoader } from "./chat-history-loader";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { LoaderCircle } from "lucide-react";
 import {
@@ -47,6 +55,7 @@ import {
 } from "@/state";
 import {
   groupChatBlocks,
+  replyHandoffs,
   type ChatBlock,
   type ChatBlockCache,
 } from "@/lib/message-parsing";
@@ -201,6 +210,7 @@ export function LiveChatScreen() {
     () => groupChatBlocks(messages, isWorking, verboseReasoning, blockCache),
     [messages, isWorking, verboseReasoning, blockCache],
   );
+  const handoffs = useMemo(() => replyHandoffs(blocks), [blocks]);
 
   const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase();
   const matchingBlockKeys = useMemo(
@@ -376,33 +386,44 @@ export function LiveChatScreen() {
           {blocks.map((block) => {
             const matches = matchingBlockKeySet.has(block.key);
             const active = block.key === activeMatchKey;
+            const handoff = handoffs.get(block.key);
             return (
-              <div
-                key={block.key}
-                data-chat-search-key={block.key}
-                style={
-                  block.kind === "assistant" && !block.streaming
-                    ? {
-                        contentVisibility: "auto",
-                        containIntrinsicSize: "auto 160px",
-                      }
-                    : undefined
-                }
-                className={`rounded-lg transition-[background-color,box-shadow] motion-reduce:scroll-auto ${
-                  active
-                    ? "bg-primary/8 ring-2 ring-primary/35"
-                    : matches
-                      ? "bg-primary/4 ring-1 ring-primary/15"
-                      : ""
-                }`}
-              >
-                <UserMessage
-                  block={block}
-                  verboseReasoning={verboseReasoning}
-                  waitingLabel={waitingLabel}
-                  agentNames={agentNames}
-                />
-              </div>
+              <Fragment key={block.key}>
+                {handoff && (
+                  <ModelHandoff
+                    agent={
+                      handoff.agentId &&
+                      (agentNames.get(handoff.agentId) ?? handoff.agentId)
+                    }
+                    model={handoff.model}
+                  />
+                )}
+                <div
+                  data-chat-search-key={block.key}
+                  style={
+                    block.kind === "assistant" && !block.streaming
+                      ? {
+                          contentVisibility: "auto",
+                          containIntrinsicSize: "auto 160px",
+                        }
+                      : undefined
+                  }
+                  className={`rounded-lg transition-[background-color,box-shadow] motion-reduce:scroll-auto ${
+                    active
+                      ? "bg-primary/8 ring-2 ring-primary/35"
+                      : matches
+                        ? "bg-primary/4 ring-1 ring-primary/15"
+                        : ""
+                  }`}
+                >
+                  <UserMessage
+                    block={block}
+                    verboseReasoning={verboseReasoning}
+                    waitingLabel={waitingLabel}
+                    agentNames={agentNames}
+                  />
+                </div>
+              </Fragment>
             );
           })}
           {showTurnPlaceholder && <TurnLoadingIndicator label={waitingLabel} />}

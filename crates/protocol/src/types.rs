@@ -216,6 +216,10 @@ pub struct MessageDetail {
     pub message: Message,
     pub parts: Vec<MessagePart>,
     pub agent_id: Option<String>,
+    /// The model that wrote an assistant message, when the agent reported one.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
 }
 
 /// Authoritative runtime state. Revisions are comparable only within one daemon instance.

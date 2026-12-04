@@ -203,6 +203,9 @@ pub(super) fn ensure_streaming_message(
         updated_at: now,
     };
     inner.store.create_message(&message)?;
+    if let Some(model) = live.session_configuration.model_label() {
+        inner.store.set_message_model(&message.id, &model)?;
+    }
     live.streaming_message_ids
         .insert(stream_key.to_owned(), message.id.clone());
     live.last_streaming_message_id = Some(message.id.clone());
