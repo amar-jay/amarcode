@@ -9,6 +9,7 @@ import { toast, type ExternalToast } from "sonner";
 import { createElement } from "react";
 import type { LucideIcon } from "lucide-react";
 import { ToastIconAction } from "@/components/toast-icon-action";
+import { showWebNotification } from "@/lib/web-notifications";
 
 type IconToastAction = { label: string; icon: LucideIcon; onClick: () => void };
 type NotifyToastOptions = Omit<ExternalToast, "action"> & {
@@ -18,6 +19,9 @@ type NotifyToastOptions = Omit<ExternalToast, "action"> & {
 export type NotificationKind = "success" | "error" | "info" | "warning";
 
 const announcedAttention = new Set<string>();
+/** Toast ids recently sent to the OS, so two toasts for one event alert once. */
+const recentlySent = new Map<string, number>();
+const RESEND_AFTER_MS = 10_000;
 let permissionRequest: Promise<boolean> | undefined;
 
 async function hasNotificationPermission(): Promise<boolean> {
@@ -29,8 +33,20 @@ async function hasNotificationPermission(): Promise<boolean> {
   return permissionRequest;
 }
 
-async function sendWhenAppIsUnfocused(title: string, body: string) {
-  if (isWeb) return;
+async function sendWhenAppIsUnfocused(
+  title: string,
+  body: string,
+  tag?: string,
+) {
+  if (tag) {
+    const now = Date.now();
+    for (const [sent, at] of recentlySent)
+      if (now - at > RESEND_AFTER_MS) recentlySent.delete(sent);
+    if (recentlySent.has(tag)) return;
+    recentlySent.set(tag, now);
+  }
+  // Remote sessions run in a browser, which has its own notifications.
+  if (isWeb) return showWebNotification(title, body, tag);
   try {
     const pageIsFocused = () =>
       typeof document !== "undefined" && document.hasFocus();
@@ -49,6 +65,10 @@ async function sendWhenAppIsUnfocused(title: string, body: string) {
   }
 }
 
+/** A toast's id doubles as the OS notification tag, so updates don't stack. */
+const toastTag = (id: string | number | undefined) =>
+  id === undefined ? undefined : `toast:${id}`;
+
 export function notify(
   message: string,
   kind: NotificationKind = "info",
@@ -58,6 +78,7 @@ export function notify(
   void sendWhenAppIsUnfocused(
     kind === "info" ? "Amarcode" : `Amarcode, ${kind}`,
     message,
+    toastTag(options?.id),
   );
 }
 
@@ -81,12 +102,12 @@ export function notifyToast(message: string, options?: NotifyToastOptions) {
   }
   const body =
     typeof options?.description === "string" ? options.description : message;
-  void sendWhenAppIsUnfocused("Amarcode", body);
+  void sendWhenAppIsUnfocused("Amarcode", body, toastTag(options?.id));
 }
 
 /** Announces a background event that is already represented by a blocking dialog. */
 export function notifyAttention(id: string, title: string, body: string) {
   if (announcedAttention.has(id)) return;
   announcedAttention.add(id);
-  void sendWhenAppIsUnfocused(title, body);
+  void sendWhenAppIsUnfocused(title, body, id);
 }
