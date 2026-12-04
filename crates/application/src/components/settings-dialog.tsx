@@ -81,6 +81,12 @@ import {
 } from "@/components/ui/sidebar";
 import { Switch } from "@/components/ui/switch";
 import {
+  disableWebNotifications,
+  enableWebNotifications,
+  webNotificationState,
+  type WebNotificationState,
+} from "@/lib/web-notifications";
+import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -1163,6 +1169,7 @@ function GeneralPanel({
           checked={verboseReasoning}
           onCheckedChange={setVerboseReasoning}
         />
+        {isWeb && <WebNotificationsRow />}
       </div>
       <div className="mt-4 flex items-center justify-between border-y border-border py-1 mb-4">
         <p className="text-[11px] text-muted-foreground">
@@ -1388,15 +1395,57 @@ function PalettePreview({ palette }: { palette: AppPalette }) {
   );
 }
 
+const webNotificationDescriptions: Record<WebNotificationState, string> = {
+  on: "Notify you when an agent needs approval or a run fails while this page isn't in view.",
+  off: "Notify you when an agent needs approval or a run fails while this page isn't in view.",
+  blocked:
+    "Notifications are blocked for this site. Allow them in your browser's site settings, then turn this on.",
+  unsupported:
+    "This browser can't show notifications here. They need an https address; on iPhone and iPad, add Amarcode to the Home Screen first.",
+};
+
+function WebNotificationsRow() {
+  const [state, setState] = useState(webNotificationState);
+  // Permission can change in the browser's site settings while the app is open.
+  useEffect(() => {
+    const refresh = () => setState(webNotificationState());
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+  return (
+    <PreferenceRow
+      title="Background notifications"
+      description={webNotificationDescriptions[state]}
+      checked={state === "on"}
+      disabled={state === "unsupported" || state === "blocked"}
+      onCheckedChange={(checked) => {
+        if (checked) {
+          // No await before this: the browser needs the click's gesture.
+          void enableWebNotifications().then(setState);
+        } else {
+          disableWebNotifications();
+          setState(webNotificationState());
+        }
+      }}
+    />
+  );
+}
+
 function PreferenceRow({
   title,
   description,
   checked,
+  disabled,
   onCheckedChange,
 }: {
   title: string;
   description: string;
   checked: boolean;
+  disabled?: boolean;
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
@@ -1407,7 +1456,11 @@ function PreferenceRow({
           {description}
         </p>
       </div>
-      <Switch checked={checked} onCheckedChange={onCheckedChange} />
+      <Switch
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onCheckedChange}
+      />
     </div>
   );
 }

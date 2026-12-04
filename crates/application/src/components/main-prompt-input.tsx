@@ -25,6 +25,7 @@ import { connectionIdentity } from "@/lib/daemon-connection-form";
 import { useAgentCatalog } from "@/hooks/use-agent-catalog";
 import { daemonApi } from "@/api";
 import { notify } from "@/lib/notify";
+import { suggestWebNotifications } from "@/lib/web-notifications";
 import { useWorkspacePicker } from "@/hooks/use-workspace-picker";
 import type {
   AgentInfo,
@@ -162,6 +163,8 @@ function AppPromptInput({
     const text = message.text.trim();
     const attachments = toPromptAttachments(message.files);
     if (!text && attachments.length === 0) return;
+    // Work is starting that may need attention while the page is away.
+    suggestWebNotifications();
     if (onSendPrompt) {
       await onSendPrompt(text, attachments, assignmentsFromOptions(options));
       return;

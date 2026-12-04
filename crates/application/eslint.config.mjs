@@ -66,6 +66,12 @@ export default tseslint.config(
     },
   },
   {
+    files: ["web/sw.js"],
+    languageOptions: {
+      globals: globals.serviceworker,
+    },
+  },
+  {
     files: ["src/components/ai-elements/persona.tsx"],
     rules: {
       "react-hooks/immutability": "off",

@@ -196,3 +196,25 @@ test("does not send when the app regains focus during the permission dialog", as
   await settle();
   expect(mocks.send).not.toHaveBeenCalled();
 });
+
+test("two toasts for one event send one native notification", async () => {
+  notify("Rate limited", "error", { id: "agent-failure:Rate limited" });
+  notifyToast("Agent run failed", {
+    id: "agent-failure:Rate limited",
+    description: "Rate limited",
+  });
+  notifyToast("Agent run failed", {
+    id: "agent-failure:Other",
+    description: "Other",
+  });
+  await settle();
+  expect(mocks.send).toHaveBeenCalledTimes(2);
+  expect(mocks.send).toHaveBeenCalledWith({
+    title: "Amarcode, error",
+    body: "Rate limited",
+  });
+  expect(mocks.send).toHaveBeenCalledWith({
+    title: "Amarcode",
+    body: "Other",
+  });
+});

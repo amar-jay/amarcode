@@ -72,3 +72,17 @@ self.addEventListener("fetch", (event) => {
     );
   }
 });
+
+// A notification shown while the app was in the background: bring the app
+// back, focusing an open window rather than opening another.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then((windows) => {
+        const open = windows.find((client) => "focus" in client);
+        return open ? open.focus() : self.clients.openWindow("/");
+      }),
+  );
+});
