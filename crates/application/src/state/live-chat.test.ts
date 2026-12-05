@@ -42,12 +42,19 @@ vi.mock("@/api", () => ({
   },
 }));
 
-import { activeSessionAtom } from "./navigation";
+import {
+  activeSessionAtom,
+  bindSessionAgentAtom,
+  selectChatAtom,
+} from "./navigation";
+import { agentsAtom, selectedAgentIdAtom } from "./agents";
+import { chatsAtom } from "./chats";
 import {
   applyLiveChatEventAtom,
   applySessionSnapshotAtom,
   failStartedPromptAtom,
   liveChatAtom,
+  liveChatAgentAtom,
   openLiveChatAtom,
   loadLiveChatAtom,
   setLiveSessionConfigOptionAtom,
@@ -66,6 +73,27 @@ const chat = {
   updated_at: "2026-01-01T00:00:00Z",
   archived_at: null,
 };
+
+it("restores separate agent choices when switching between chats", () => {
+  const store = createStore();
+  const agents = [
+    { id: "agent-1", name: "First", available: true },
+    { id: "agent-2", name: "Second", available: true },
+  ] as import("@/types").AgentInfo[];
+  const secondChat = { ...chat, id: "chat-2" };
+  store.set(agentsAtom, agents);
+  store.set(chatsAtom, [chat, secondChat]);
+  store.set(selectedAgentIdAtom, agents[0].id);
+  store.set(selectChatAtom, secondChat.id);
+  store.set(bindSessionAgentAtom, agents[1]);
+  store.set(selectChatAtom, chat.id);
+  store.set(openLiveChatAtom, chat.id);
+  store.set(applySessionSnapshotAtom, sessionSnapshot());
+  expect(store.get(liveChatAgentAtom)?.id).toBe(agents[0].id);
+  store.set(selectChatAtom, secondChat.id);
+  expect(store.get(liveChatAgentAtom)?.id).toBe(agents[1].id);
+  expect(store.get(selectedAgentIdAtom)).toBe(agents[0].id);
+});
 
 const sessionSnapshot = (
   patch: Partial<import("@/types").ChatSessionSnapshot> = {},
