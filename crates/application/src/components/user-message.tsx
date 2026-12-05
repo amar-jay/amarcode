@@ -6,6 +6,7 @@ import {
   groupChatBlocks,
   mergeCompletedReasoning,
 } from "@/lib/message-parsing";
+import { summarizeReasoning } from "@/lib/reasoning-summary";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { daemonApi } from "@/api";
 import { notify } from "@/lib/notify";
@@ -246,84 +247,88 @@ export const UserMessage = memo(function UserMessage({
   return (
     <Message from="assistant" key={block.key} className="space-between">
       <MessageContent className="w-full space-y-2">
-        {visibleEntries.map((entry, index) => (
-          <div key={entry.key}>
-            {entry.kind === "reasoning" && (
-              <ChainOfThought
-                open={
-                  reasoningOpen[entry.key] ??
-                  (displayedBlock.streaming &&
-                    index === visibleEntries.length - 1)
-                }
-                defaultOpen={false}
-                onOpenChange={(open) => {
-                  setReasoningOpen((current) => ({
-                    ...current,
-                    [entry.key]: open,
-                  }));
-                  if (open) void loadDetails().catch(() => {});
-                }}
-                className="space-y-0"
-              >
-                <ChainOfThoughtHeader className="py-1">
-                  {displayedBlock.streaming &&
-                  index === visibleEntries.length - 1 ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <LoaderCircle className="size-3 animate-spin" />
-                      Reasoning…
-                    </span>
-                  ) : (
-                    "Reasoning"
-                  )}
-                </ChainOfThoughtHeader>
-                <ChainOfThoughtContent className="mt-0 space-y-1">
-                  {entry.steps.map((step, stepIndex) => (
-                    <ChainOfThoughtStep
-                      key={step.key}
-                      icon={step.icon}
-                      kind={step.kind}
-                      label={reasoningLabel(
-                        step.label,
-                        step.kind,
-                        verboseReasoning,
-                      )}
-                      description={step.description}
-                      status={
-                        displayedBlock.streaming &&
-                        index === visibleEntries.length - 1 &&
-                        stepIndex === entry.steps.length - 1
-                          ? "active"
-                          : "complete"
-                      }
-                    />
-                  ))}
-                </ChainOfThoughtContent>
-              </ChainOfThought>
-            )}
-            {entry.kind === "handoff" && <ModelHandoff model={entry.model} />}
-            {entry.kind === "diff" && (
-              <DiffArtifactCard
-                artifact={entry.artifact}
-                onExpand={loadDetails}
-              />
-            )}
-            {entry.kind === "terminal" && (
-              <TerminalArtifactCard
-                terminal={entry.terminal}
-                onExpand={loadDetails}
-              />
-            )}
-            {entry.kind === "text" && (
-              <AssistantText
-                content={entry.content}
-                streaming={
-                  displayedBlock.streaming &&
-                  index === visibleEntries.length - 1
-                }
-              />
-            )}
-          </div>
-        ))}
+        {visibleEntries.map((entry, index) => {
+          const running =
+            displayedBlock.streaming && index === visibleEntries.length - 1;
+          const summary =
+            entry.kind === "reasoning"
+              ? summarizeReasoning(entry.steps, running)
+              : null;
+          return (
+            <div key={entry.key}>
+              {entry.kind === "reasoning" && summary && (
+                <ChainOfThought
+                  open={
+                    reasoningOpen[entry.key] ??
+                    (displayedBlock.streaming &&
+                      index === visibleEntries.length - 1)
+                  }
+                  defaultOpen={false}
+                  onOpenChange={(open) => {
+                    setReasoningOpen((current) => ({
+                      ...current,
+                      [entry.key]: open,
+                    }));
+                    if (open) void loadDetails().catch(() => {});
+                  }}
+                  className="space-y-0"
+                >
+                  <ChainOfThoughtHeader
+                    className="py-1"
+                    icon={summary.icon}
+                    busy={running}
+                  >
+                    {summary.label}
+                  </ChainOfThoughtHeader>
+                  <ChainOfThoughtContent className="mt-0 space-y-1">
+                    {entry.steps.map((step, stepIndex) => (
+                      <ChainOfThoughtStep
+                        key={step.key}
+                        icon={step.icon}
+                        kind={step.kind}
+                        label={reasoningLabel(
+                          step.label,
+                          step.kind,
+                          verboseReasoning,
+                        )}
+                        description={step.description}
+                        status={
+                          displayedBlock.streaming &&
+                          index === visibleEntries.length - 1 &&
+                          stepIndex === entry.steps.length - 1
+                            ? "active"
+                            : "complete"
+                        }
+                      />
+                    ))}
+                  </ChainOfThoughtContent>
+                </ChainOfThought>
+              )}
+              {entry.kind === "handoff" && <ModelHandoff model={entry.model} />}
+              {entry.kind === "diff" && (
+                <DiffArtifactCard
+                  artifact={entry.artifact}
+                  onExpand={loadDetails}
+                />
+              )}
+              {entry.kind === "terminal" && (
+                <TerminalArtifactCard
+                  terminal={entry.terminal}
+                  onExpand={loadDetails}
+                />
+              )}
+              {entry.kind === "text" && (
+                <AssistantText
+                  content={entry.content}
+                  streaming={
+                    displayedBlock.streaming &&
+                    index === visibleEntries.length - 1
+                  }
+                />
+              )}
+            </div>
+          );
+        })}
         {!hasVisibleContent && displayedBlock.streaming && (
           <div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
             <LoaderCircle className="size-3.5 shrink-0 animate-spin" />
