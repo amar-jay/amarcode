@@ -70,10 +70,16 @@ export const ChainOfThought = memo(
 
 export type ChainOfThoughtHeaderProps = ComponentProps<
   typeof CollapsibleTrigger
->;
+> & { icon?: LucideIcon; busy?: boolean };
 
 export const ChainOfThoughtHeader = memo(
-  ({ className, children, ...props }: ChainOfThoughtHeaderProps) => {
+  ({
+    className,
+    children,
+    icon: Icon = BrainIcon,
+    busy,
+    ...props
+  }: ChainOfThoughtHeaderProps) => {
     const { isOpen, setIsOpen } = useChainOfThought();
 
     return (
@@ -85,13 +91,19 @@ export const ChainOfThoughtHeader = memo(
           )}
           {...props}
         >
-          <BrainIcon className="size-4" />
-          <span className="flex-1 text-left">
+          <Icon
+            aria-hidden="true"
+            className={cn(
+              "size-4 shrink-0",
+              busy && "motion-safe:animate-spin",
+            )}
+          />
+          <span className="min-w-0 flex-1 text-left">
             {children ?? "Chain of Thought"}
           </span>
           <ChevronDownIcon
             className={cn(
-              "size-4 transition-transform",
+              "size-4 shrink-0 transition-transform",
               isOpen ? "rotate-180" : "rotate-0",
             )}
           />

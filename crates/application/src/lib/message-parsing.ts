@@ -146,7 +146,7 @@ export function authorChanged(
   return Boolean(previous.model && next.model && previous.model !== next.model);
 }
 
-type TimelineStep = {
+export type TimelineStep = {
   key: string;
   label: string;
   kind: string;
