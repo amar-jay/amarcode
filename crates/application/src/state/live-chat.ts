@@ -32,7 +32,8 @@ import {
   rememberSessionSnapshotAtom,
 } from "./daemon-events";
 import { refreshChatsAtom } from "./chats";
-import { activeSessionAtom } from "./navigation";
+import { activeSessionAtom, chatAgentChoicesAtom } from "./navigation";
+import { agentsAtom, selectedAgentAtom } from "./agents";
 import { hasAcpSessionMode, rememberSessionConfig } from "./session-config";
 
 type QueuedDeliveryInput = {
@@ -150,6 +151,25 @@ const emptyLiveChat = (
 });
 
 export const liveChatAtom = atom<LiveChatState | null>(null);
+
+export const liveChatAgentAtom = atom((get) => {
+  const session = get(activeSessionAtom);
+  if (!session) return undefined;
+  const live = get(liveChatAtom);
+  const current = live?.chatId === session.chat.id ? live : null;
+  const agentId =
+    get(chatAgentChoicesAtom)[session.chat.id] ??
+    current?.sessionState?.agent_id ??
+    current?.detail?.messages.findLast((message) => message.agent_id)
+      ?.agent_id ??
+    session.agent?.id;
+  if (agentId)
+    return (
+      get(agentsAtom).find((agent) => agent.id === agentId) ??
+      (session.agent?.id === agentId ? session.agent : undefined)
+    );
+  return current?.detail ? get(selectedAgentAtom) : undefined;
+});
 export const liveChatHasQueuedDeliveryAtom = atom((get) => {
   const attempt = get(queuedDeliveryAttemptAtom);
   return Boolean(attempt && attempt.chatId === get(liveChatAtom)?.chatId);
@@ -529,6 +549,7 @@ export const loadLiveChatAtom = atom(
           runId: sessionCommands?.run_id ?? current.runId,
           sessionConfig: result.session_config ?? current.sessionConfig,
           sessionConfigAgentId:
+            result.session_state?.agent_id ??
             configAgentId ??
             current.sessionConfigAgentId ??
             get(activeSessionAtom)?.agent?.id ??
@@ -851,12 +872,12 @@ export const applyLiveChatEventAtom = atom(
       event.payload.chat_id === live.chatId
     ) {
       const options = event.payload.options;
-      const session = get(activeSessionAtom);
-      if (session?.agent?.id) rememberSessionConfig(session.agent.id, options);
+      const agentId = live.sessionState?.agent_id ?? live.sessionConfigAgentId;
+      if (agentId) rememberSessionConfig(agentId, options);
       set(liveChatAtom, {
         ...live,
         sessionConfig: options,
-        sessionConfigAgentId: session?.agent?.id ?? live.sessionConfigAgentId,
+        sessionConfigAgentId: agentId,
       });
       return;
     }
@@ -1095,8 +1116,8 @@ export const setLiveSessionConfigOptionAtom = atom(
   async (get, set, input: { configId: string; value: SessionConfigValue }) => {
     const live = get(liveChatAtom);
     if (!live) return;
-    const session = get(activeSessionAtom);
-    if (!session?.agent?.id || live.sessionConfigAgentId !== session.agent.id) {
+    const agentId = get(liveChatAgentAtom)?.id;
+    if (!agentId || live.sessionConfigAgentId !== agentId) {
       return;
     }
     const optimistic = live.sessionConfig.map((option) =>
@@ -1111,7 +1132,7 @@ export const setLiveSessionConfigOptionAtom = atom(
         : option,
     );
     set(liveChatAtom, { ...live, sessionConfig: optimistic });
-    rememberSessionConfig(session.agent.id, optimistic);
+    rememberSessionConfig(agentId, optimistic);
     try {
       const result = await daemonApi.setSessionConfigOption(
         live.chatId,
@@ -1123,9 +1144,9 @@ export const setLiveSessionConfigOptionAtom = atom(
       set(liveChatAtom, {
         ...current,
         sessionConfig: result.options,
-        sessionConfigAgentId: session.agent.id,
+        sessionConfigAgentId: agentId,
       });
-      rememberSessionConfig(session.agent.id, result.options);
+      rememberSessionConfig(agentId, result.options);
     } catch (cause) {
       console.info("Session config will apply when this chat starts:", cause);
     }

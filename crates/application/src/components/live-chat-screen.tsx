@@ -35,6 +35,7 @@ import {
   bindSessionAgentAtom,
   clearLiveChatFailureAtom,
   liveChatAtom,
+  liveChatAgentAtom,
   liveChatIsWorkingAtom,
   liveChatHasQueuedDeliveryAtom,
   loadLiveChatAtom,
@@ -42,7 +43,6 @@ import {
   openLiveChatAtom,
   refreshChatsAtom,
   respondLiveRequestAtom,
-  selectedAgentAtom,
   setLiveSessionConfigOptionAtom,
   startNewChatAtom,
   stopLiveChatAtom,
@@ -115,7 +115,7 @@ export function LiveChatScreen() {
   const hasPendingQueueDelivery = useAtomValue(liveChatHasQueuedDeliveryAtom);
   const verboseReasoning = useAtomValue(verboseReasoningAtom);
   const agents = useAtomValue(agentsAtom);
-  const agent = useAtomValue(selectedAgentAtom) ?? session?.agent;
+  const agent = useAtomValue(liveChatAgentAtom);
   const workspacePath = session?.chat.workspace_path ?? "";
 
   const openLiveChat = useSetAtom(openLiveChatAtom);

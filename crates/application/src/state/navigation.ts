@@ -1,7 +1,7 @@
 import { atom } from "jotai";
+import { atomWithStorage } from "jotai/utils";
 import type { AgentInfo, Chat } from "@/types";
 import { chatsAtom } from "./chats";
-import { selectedAgentAtom, selectAgentAtom } from "./agents";
 import {
   workspacePathAtom,
   daemonWorkspacePathAtom,
@@ -23,6 +23,12 @@ export type ActiveSession = {
 };
 
 export const activeSessionAtom = atom<ActiveSession | null>(null);
+export const chatAgentChoicesAtom = atomWithStorage<Record<string, string>>(
+  "amarcode-chat-agent-choices",
+  {},
+  undefined,
+  { getOnInit: true },
+);
 
 /** Apply the server suggestion without changing an open chat or a manually chosen project. */
 export const applyDaemonWorkspaceAtom = atom(null, (get, set, path: string) => {
@@ -40,7 +46,6 @@ export const selectChatAtom = atom(null, (get, set, chatId: string) => {
   if (!chat) return;
   set(activeSessionAtom, {
     chat,
-    agent: get(selectedAgentAtom),
     initialRunId: null,
     initialTurnActive: false,
   });
@@ -66,7 +71,10 @@ export const openStartedChatAtom = atom(
       agent: AgentInfo;
     },
   ) => {
-    set(selectAgentAtom, payload.agent);
+    set(chatAgentChoicesAtom, (choices) => ({
+      ...choices,
+      [payload.chat.id]: payload.agent.id,
+    }));
     set(activeSessionAtom, {
       chat: payload.chat,
       agent: payload.agent,
@@ -82,11 +90,15 @@ export const setWorkspacePathAtom = atom(null, (_get, set, path: string) => {
   set(activeSessionAtom, null);
 });
 
-/** Keep the open session's agent in sync when the composer agent changes. */
+/** Save a composer selection for the open chat. */
 export const bindSessionAgentAtom = atom(null, (get, set, agent: AgentInfo) => {
-  set(selectAgentAtom, agent);
   const session = get(activeSessionAtom);
-  if (session) set(activeSessionAtom, { ...session, agent });
+  if (!session) return;
+  set(chatAgentChoicesAtom, (choices) => ({
+    ...choices,
+    [session.chat.id]: agent.id,
+  }));
+  set(activeSessionAtom, { ...session, agent });
 });
 
 /** An explicit desktop launch selects a new local workspace without changing defaults. */
