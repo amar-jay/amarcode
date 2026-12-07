@@ -13,7 +13,10 @@ import (
 	"github.com/amar-jay/amarcode/crates/amarbot/pion/daemon"
 )
 
-const replyRefresh = 150 * time.Millisecond
+const (
+	replyRefresh  = 150 * time.Millisecond
+	maxReplyPages = 16
+)
 
 var errAgentStopped = errors.New("voice agent turn was cancelled")
 
@@ -303,7 +306,7 @@ func (s *session) readReply(ctx context.Context, identity daemon.PromptResult) (
 		return "", errReadReply
 	}
 	reply, found := replyText(detail, identity)
-	for !found && detail.HasOlderMessages != nil && *detail.HasOlderMessages && len(detail.Messages) > 0 {
+	for pages := 1; !found && pages < maxReplyPages && detail.HasOlderMessages != nil && *detail.HasOlderMessages && len(detail.Messages) > 0; pages++ {
 		before := detail.Messages[0].Message.ID
 		if before == "" || before == query.BeforeMessageID {
 			break
@@ -319,6 +322,9 @@ func (s *session) readReply(ctx context.Context, identity daemon.PromptResult) (
 		detail.Messages = append(older.Messages, detail.Messages...)
 		detail.HasOlderMessages = older.HasOlderMessages
 		reply, found = replyText(detail, identity)
+	}
+	if !found {
+		return "", errReadReply
 	}
 	if reply == "" {
 		return "", errors.New("The agent did not return a spoken reply.")

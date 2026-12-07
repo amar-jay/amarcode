@@ -32,11 +32,11 @@ export function createVoiceActivityDetector(
   let active = false;
   let pendingMs = 0;
   let calibrationFrames = 0;
-  let quietestFrame = Infinity;
+  let calibrationSamples: number[] = [];
   return {
     calibrate() {
       calibrationFrames = leadInMs / frameMs;
-      quietestFrame = Infinity;
+      calibrationSamples = [];
     },
     reset() {
       active = false;
@@ -48,16 +48,22 @@ export function createVoiceActivityDetector(
       playbackActive: boolean,
       inputAvailable = true,
     ) {
-      if (calibrationFrames && !active && !playbackActive) {
-        if (!inputAvailable) return;
-        quietestFrame = Math.min(quietestFrame, rms);
-        if (--calibrationFrames === 0) noise = quietestFrame;
+      if (calibrationFrames && !active) {
+        if (!inputAvailable || playbackActive) return;
+        calibrationSamples.push(rms);
+        if (--calibrationFrames === 0) {
+          const nonZero = calibrationSamples
+            .filter((sample) => sample > 0)
+            .sort((a, b) => a - b);
+          noise = nonZero[Math.floor(nonZero.length / 3)] ?? 0;
+          calibrationSamples = [];
+        }
         return;
       }
       // Frames separated by more than the audio buffer cannot confirm one boundary.
       if (elapsedMs > leadInMs) pendingMs = 0;
       const duration = Math.min(frameMs, elapsedMs);
-      const opening = Math.max(minimumRms, noise * 2);
+      const opening = Math.max(minimumRms, noise * 2.5);
       const threshold = active
         ? opening * 0.65
         : opening * (playbackActive ? 1.6 : 1);

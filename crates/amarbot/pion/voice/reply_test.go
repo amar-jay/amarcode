@@ -1,8 +1,15 @@
 package voice
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/amar-jay/amarcode/crates/amarbot/pion/daemon"
 	"github.com/amar-jay/amarcode/crates/amarbot/pion/daemon/protocol"
@@ -50,5 +57,63 @@ func TestSentenceBoundary(t *testing.T) {
 		if got := tt.text[:sentenceBoundary(tt.text)]; got != tt.before {
 			t.Errorf("sentenceBoundary(%q) = %q, want %q", tt.text, got, tt.before)
 		}
+	}
+}
+
+func TestReadReplyStopsAtPageLimit(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	var requests atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			page := requests.Add(1)
+			var req map[string]any
+			if json.NewDecoder(conn).Decode(&req) == nil {
+				_ = json.NewEncoder(conn).Encode(map[string]any{
+					"result": map[string]any{
+						"messages": []map[string]any{{
+							"message": map[string]string{
+								"id":   fmt.Sprintf("msg-%d", page),
+								"role": "assistant",
+							},
+						}},
+						"has_older_messages": true,
+					},
+				})
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	client, err := daemon.NewLocal(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{chat: Chat{Daemon: client, ChatID: "chat-1", AgentID: "agent-1"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = s.readReply(ctx, daemon.PromptResult{
+		ChatID:        "chat-1",
+		RunID:         "run-1",
+		UserMessageID: "missing-user",
+	})
+	_ = listener.Close()
+	<-done
+
+	if !errors.Is(err, errReadReply) {
+		t.Fatalf("readReply error = %v, want %v", err, errReadReply)
+	}
+	if got := int(requests.Load()); got != maxReplyPages {
+		t.Fatalf("readReply fetched %d pages, want %d", got, maxReplyPages)
 	}
 }
