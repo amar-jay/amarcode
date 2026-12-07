@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   connectVoiceConversation,
   createBrowserSpeechPlayback,
+  VoiceOfferError,
   type VoiceConversation,
 } from "@amarcode/amarbot";
 import { Mic, MicOff, VolumeX } from "lucide-react";
@@ -18,6 +19,34 @@ function dispose(attempt: VoiceAttempt | null) {
   attempt?.abort.abort();
   attempt?.conversation?.close();
   attempt?.stream?.getTracks().forEach((track) => track.stop());
+}
+
+function voiceConnectionError(cause: unknown): string {
+  if (cause instanceof VoiceOfferError) {
+    switch (cause.status) {
+      case 404:
+        return "Amarbot could not find this chat on the local daemon.";
+      case 409:
+        return "The Amarbot peer is configured for a different chat or agent.";
+      case 500:
+      case 502:
+      case 503:
+        return "Could not reach the local Amarbot peer. Check that it is running.";
+    }
+  }
+  if (cause instanceof DOMException) {
+    switch (cause.name) {
+      case "NotAllowedError":
+        return "Allow microphone access in this window to start voice.";
+      case "NotFoundError":
+        return "Connect a microphone to start voice.";
+      case "NotReadableError":
+        return "Amarbot could not open the microphone. Check your audio settings.";
+      case "TimeoutError":
+        return "The Amarbot voice connection timed out. Try starting voice again.";
+    }
+  }
+  return cause instanceof Error ? cause.message : "Could not connect to Amarbot.";
 }
 
 type VoicePhase =
@@ -260,11 +289,7 @@ export function AmarbotVoicePanel({
     } catch (cause) {
       if (attempt.current !== session) return;
       disconnect();
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Could not connect to Amarbot.",
-      );
+      setError(voiceConnectionError(cause));
     }
   }
 

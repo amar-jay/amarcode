@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { connectVoiceConversation } from "../src/conversation";
 import type { VoiceTurnTiming } from "../src/conversation";
+import { VoiceOfferError } from "../src/peer";
 
 class Microphone {
   readonly kind = "audio";
@@ -93,6 +94,23 @@ async function withPeer(test: (getPeer: () => Peer) => Promise<void>) {
     else Reflect.deleteProperty(globalThis, "fetch");
   }
 }
+
+test("a rejected offer preserves the HTTP status and releases the outgoing track", async () => {
+  await withPeer(async (getPeer) => {
+    globalThis.fetch = (async () => new Response(null, { status: 409 })) as typeof fetch;
+    const original = new Microphone();
+    const pending = connectVoiceConversation({
+      offerUrl: "/offer",
+      microphone: original as unknown as MediaStreamTrack,
+    });
+    await expect(pending).rejects.toMatchObject({
+      name: VoiceOfferError.name,
+      status: 409,
+    });
+    expect(getPeer().outgoing?.readyState).toBe("ended");
+    expect(original.readyState).toBe("live");
+  });
+});
 
 test("aborting an active session stops the transport and discards late replies", async () => {
   await withPeer(async (getPeer) => {
