@@ -567,6 +567,38 @@ mod tests {
         }
     }
     #[test]
+    fn turn_snapshot_keeps_queue_identity_only_for_that_turn() {
+        let mut state = SessionState::from(HashMap::new());
+        let (events, _) = tokio::sync::broadcast::channel(32);
+        state.transition(
+            &run_event("run", RunStatus::Starting),
+            Some(&run("run")),
+            &events,
+        );
+        let mut started = turn("run", TurnStatus::Started);
+        if let EditorEvent::TurnUpdated { request_id, .. } = &mut started {
+            *request_id = Some("voice-request".into());
+        }
+        state.transition(&started, None, &events);
+        state.transition(&turn("run", TurnStatus::Completed), None, &events);
+        let completed = state.snapshot("chat").turn.unwrap();
+        assert_eq!(completed.status, TurnStatus::Completed);
+        assert_eq!(completed.request_id.as_deref(), Some("voice-request"));
+
+        let mut next = turn("run", TurnStatus::Started);
+        if let EditorEvent::TurnUpdated {
+            user_message_id, ..
+        } = &mut next
+        {
+            *user_message_id = "another-user-message".into();
+        }
+        state.transition(&next, None, &events);
+        let following = state.snapshot("chat").turn.unwrap();
+        assert_eq!(following.user_message_id, "another-user-message");
+        assert!(following.request_id.is_none());
+    }
+
+    #[test]
     fn terminal_and_replaced_runs_cannot_be_resurrected_by_late_events() {
         let mut state = SessionState::from(HashMap::new());
         let (events, _) = tokio::sync::broadcast::channel(32);
