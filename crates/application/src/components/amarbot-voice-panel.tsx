@@ -66,6 +66,7 @@ export function AmarbotVoicePanel({
   const [agentCanStop, setAgentCanStop] = useState(false);
   const [stoppingAgent, setStoppingAgent] = useState(false);
   const [replyReconnecting, setReplyReconnecting] = useState(false);
+  const [hasSpeechPlayback, setHasSpeechPlayback] = useState(true);
   const [transcript, setTranscript] = useState("");
   const [error, setError] = useState("");
 
@@ -112,15 +113,19 @@ export function AmarbotVoicePanel({
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("This window cannot access a microphone.");
       }
-      const playback = createBrowserSpeechPlayback({
-        onError(message) {
-          if (attempt.current === session) {
-            setError(
-              `Could not play the reply (${message}). You can read it in the chat.`,
-            );
-          }
-        },
-      });
+      const playback =
+        globalThis.speechSynthesis &&
+        typeof SpeechSynthesisUtterance === "function"
+          ? createBrowserSpeechPlayback({
+              onError(message) {
+                if (attempt.current === session) {
+                  setError(
+                    `Could not play the reply (${message}). You can read it in the chat.`,
+                  );
+                }
+              },
+            })
+          : undefined;
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
       });
@@ -245,6 +250,7 @@ export function AmarbotVoicePanel({
         dispose(session);
         return;
       }
+      setHasSpeechPlayback(Boolean(playback));
       setStatus("connected");
     } catch (cause) {
       if (attempt.current !== session) return;
@@ -413,16 +419,18 @@ export function AmarbotVoicePanel({
               >
                 {microphoneMuted ? <MicOff /> : <Mic />}
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="Silence reply"
-                title="Silence reply"
-                onClick={() => attempt.current?.conversation?.stopPlayback()}
-              >
-                <VolumeX />
-              </Button>
+              {hasSpeechPlayback && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Silence reply"
+                  title="Silence reply"
+                  onClick={() => attempt.current?.conversation?.stopPlayback()}
+                >
+                  <VolumeX />
+                </Button>
+              )}
               {phase !== "ready" && (
                 <Button type="button" variant="outline" onClick={stopVoiceTurn}>
                   Stop voice turn
@@ -458,6 +466,11 @@ export function AmarbotVoicePanel({
             </Button>
           )}
         </div>
+        {connected && !hasSpeechPlayback && (
+          <p className="basis-full text-xs text-muted-foreground">
+            Spoken replies are unavailable in this window. Read replies in the chat.
+          </p>
+        )}
         {error ? (
           <p role="alert" className="basis-full text-xs text-destructive">
             {error}
