@@ -45,7 +45,7 @@ func TestCaptureLimitDoesNotCutOffAudioTail(t *testing.T) {
 }
 
 func TestWebRTCVoiceTurn(t *testing.T) {
-	for _, mode := range []string{"speak to completion", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "recover after missing the start event", "cancel a paused prompt", "cancel a prompt starting during removal"} {
+	for _, mode := range []string{"speak to completion", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "recover after missing the start event", "cancel a paused prompt", "cancel a prompt starting during removal", "cancel from the turn snapshot"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
@@ -91,14 +91,16 @@ func TestWebRTCVoiceTurn(t *testing.T) {
 				}
 				return
 			}
-			if mode == "cancel a prompt starting during removal" {
+			if mode == "cancel a prompt starting during removal" || mode == "cancel from the turn snapshot" {
 				waitVoiceMessage(t, ctx, messages, "turn", "agent_queue_paused")
 				sendVoiceControl(t, control, map[string]string{
 					"type": "interrupt", "id": "cancel-starting", "targetId": "voice-1",
 					"scope": "agent", "reason": "user_stop",
 				})
-				waitVoiceMessage(t, ctx, messages, "turn", "agent_started")
-				close(fixture.failRemoval)
+				if fixture.failRemoval != nil {
+					waitVoiceMessage(t, ctx, messages, "turn", "agent_started")
+					close(fixture.failRemoval)
+				}
 				waitAgentStop(t, ctx, messages)
 				return
 			}
@@ -337,17 +339,18 @@ func sendVoiceControl(t *testing.T, control *webrtc.DataChannel, event map[strin
 }
 
 type voiceFixture struct {
-	client        *daemon.Client
-	events        chan map[string]any
-	secondReady   atomic.Bool
-	finished      atomic.Bool
-	submissions   atomic.Int32
-	paused        bool
-	queued        atomic.Value
-	failRemoval   chan struct{}
-	finishCancel  chan struct{}
-	dropStart     bool
-	failFirstRead atomic.Bool
+	client             *daemon.Client
+	events             chan map[string]any
+	secondReady        atomic.Bool
+	finished           atomic.Bool
+	submissions        atomic.Int32
+	paused             bool
+	queued             atomic.Value
+	failRemoval        chan struct{}
+	finishCancel       chan struct{}
+	dropStart          bool
+	failFirstRead      atomic.Bool
+	cancelFromSnapshot bool
 }
 
 func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixture {
@@ -370,6 +373,9 @@ func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixtu
 	case "cancel a prompt starting during removal":
 		fixture.paused = true
 		fixture.failRemoval = make(chan struct{})
+	case "cancel from the turn snapshot":
+		fixture.paused = true
+		fixture.cancelFromSnapshot = true
 	case "stop exact agent turn":
 		fixture.finishCancel = make(chan struct{})
 	case "recover after missing the start event":
@@ -493,6 +499,9 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 		if params.ChatID != fixtureChat || params.Action != "remove" || f.queued.Load() != params.ID {
 			return fmt.Errorf("wrong queued cancellation: %+v", params)
 		}
+		if f.cancelFromSnapshot {
+			return out.Encode(map[string]string{"error": "This message has already started or was removed"})
+		}
 		if f.failRemoval != nil {
 			f.event("turnUpdated", map[string]string{
 				"chat_id": fixtureChat, "run_id": fixtureRun, "user_message_id": fixtureUser,
@@ -534,7 +543,7 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 		if f.failFirstRead.Swap(false) {
 			return out.Encode(map[string]string{"error": "Temporary reply read failure"})
 		}
-		if f.paused {
+		if f.paused && !f.cancelFromSnapshot {
 			return result(map[string]any{
 				"prompt_queue": map[string]any{
 					"paused": true,
