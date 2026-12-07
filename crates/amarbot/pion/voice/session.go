@@ -181,7 +181,7 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 		s.mu.Unlock()
 		return
 	}
-	s.publish(current, "transcript", limitText(text))
+	s.publish(current, "transcript", limitText(text, "…"))
 	s.mu.Unlock()
 
 	reply, err := s.agentReply(current, text)
@@ -312,11 +312,11 @@ func (s *session) publish(current *turn, phase, text string) {
 	s.emit(pion.TurnEvent{Phase: phase, TurnID: current.id, Text: text, ElapsedMS: elapsed})
 }
 
-func limitText(text string) string {
+func limitText(text, continuation string) string {
 	const maxRunes = 2000
 	runes := []rune(text)
 	if len(runes) > maxRunes {
-		return string(runes[:maxRunes]) + "…"
+		return string(runes[:maxRunes]) + continuation
 	}
 	return text
 }

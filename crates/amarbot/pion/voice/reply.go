@@ -284,7 +284,7 @@ func (s *session) readReply(ctx context.Context, identity daemon.PromptResult) (
 	if reply == "" {
 		return "", errors.New("The agent did not return a spoken reply.")
 	}
-	return limitText(reply), nil
+	return limitText(reply, "…\nThe rest of the reply is in the chat."), nil
 }
 
 func (s *session) sendReplyDelta(current *turn, prior, next string) {
