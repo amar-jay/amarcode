@@ -19,6 +19,8 @@ type Session struct {
 	OnSpeech    func(SpeechEvent)
 	OnInterrupt func(InterruptEvent) bool
 	OnControl   func(emit func(TurnEvent))
+	// OnAgentInterrupt can acknowledge an agent stop after the control callback returns.
+	OnAgentInterrupt func(InterruptEvent, func(bool))
 }
 
 type OfferHandler struct {

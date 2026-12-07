@@ -50,7 +50,7 @@ func TestWebRTCVoiceTurn(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
 			racingRemoval := mode == "cancel a prompt starting during removal"
-			fixture := newVoiceFixture(t, ctx, mode == "cancel a paused prompt" || racingRemoval, racingRemoval)
+			fixture := newVoiceFixture(t, ctx, mode == "cancel a paused prompt" || racingRemoval, racingRemoval, mode == "stop exact agent turn")
 			chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
 			offer := pion.OfferHandler{NewSession: chat.NewSession}
 			mic, control, messages := openVoicePeer(t, ctx, offer)
@@ -112,6 +112,9 @@ func TestWebRTCVoiceTurn(t *testing.T) {
 					"type": "interrupt", "id": "stop-agent", "targetId": "voice-1",
 					"scope": "agent", "reason": "user_stop",
 				})
+				sendVoiceControl(t, control, map[string]string{"type": "ping", "id": "while-stopping"})
+				waitVoiceMessage(t, ctx, messages, "pong", "")
+				close(fixture.finishCancel)
 				waitAgentStop(t, ctx, messages)
 				return
 			}
@@ -319,17 +322,18 @@ func sendVoiceControl(t *testing.T, control *webrtc.DataChannel, event map[strin
 }
 
 type voiceFixture struct {
-	client      *daemon.Client
-	events      chan map[string]any
-	secondReady atomic.Bool
-	finished    atomic.Bool
-	submissions atomic.Int32
-	paused      bool
-	queued      atomic.Value
-	failRemoval chan struct{}
+	client       *daemon.Client
+	events       chan map[string]any
+	secondReady  atomic.Bool
+	finished     atomic.Bool
+	submissions  atomic.Int32
+	paused       bool
+	queued       atomic.Value
+	failRemoval  chan struct{}
+	finishCancel chan struct{}
 }
 
-func newVoiceFixture(t *testing.T, ctx context.Context, paused, racingRemoval bool) *voiceFixture {
+func newVoiceFixture(t *testing.T, ctx context.Context, paused, racingRemoval, holdCancel bool) *voiceFixture {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -343,6 +347,9 @@ func newVoiceFixture(t *testing.T, ctx context.Context, paused, racingRemoval bo
 	fixture := &voiceFixture{client: client, events: make(chan map[string]any, 16), paused: paused}
 	if racingRemoval {
 		fixture.failRemoval = make(chan struct{})
+	}
+	if holdCancel {
+		fixture.finishCancel = make(chan struct{})
 	}
 	var handlers sync.WaitGroup
 	handlers.Add(1)
@@ -482,6 +489,13 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 		}
 		if target.ChatID != fixtureChat || target.RunID != fixtureRun || target.UserMessageID != fixtureUser {
 			return fmt.Errorf("wrong cancellation target: %+v", target)
+		}
+		if f.finishCancel != nil {
+			select {
+			case <-f.finishCancel:
+			case <-ctx.Done():
+				return nil
+			}
 		}
 		f.event("turnUpdated", map[string]string{
 			"chat_id": target.ChatID, "run_id": target.RunID, "user_message_id": target.UserMessageID,
