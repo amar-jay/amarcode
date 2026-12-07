@@ -35,9 +35,22 @@ func (client *Client) CancelChat(ctx context.Context, chatID string) (CancelResu
 	return call[CancelResult](ctx, client, protocol.MethodCancel, params)
 }
 
+func (client *Client) CancelTurn(ctx context.Context, turn PromptResult) (CancelResult, error) {
+	params := protocol.CancelTurnParams{
+		ChatID: turn.ChatID, RunID: turn.RunID, UserMessageID: turn.UserMessageID,
+	}
+	return call[CancelResult](ctx, client, protocol.MethodCancelTurn, params)
+}
+
 func (client *Client) ResumeQueue(ctx context.Context, chatID string) (PromptQueue, error) {
 	params := protocol.UpdatePromptQueueParams{ChatID: chatID, Action: "resume"}
 	return call[PromptQueue](ctx, client, protocol.MethodUpdatePromptQueue, params)
+}
+
+func (client *Client) RemoveQueuedPrompt(ctx context.Context, chatID, requestID string) error {
+	params := protocol.UpdatePromptQueueParams{ChatID: chatID, Action: "remove", ID: &requestID}
+	_, err := call[PromptQueue](ctx, client, protocol.MethodUpdatePromptQueue, params)
+	return err
 }
 
 func (client *Client) RespondPermission(ctx context.Context, requestID string, result json.RawMessage) (RequestResponse, error) {

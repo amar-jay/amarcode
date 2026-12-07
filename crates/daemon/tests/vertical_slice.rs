@@ -119,6 +119,7 @@ async fn create_chat_prompt_store_and_events() {
         Some(true),
         "subscribe ack: {sub_ack}"
     );
+    assert_eq!(sub_ack["result"]["prompt_request_ids"], true);
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let sub_task = tokio::spawn(async move {
@@ -527,6 +528,48 @@ async fn create_chat_prompt_store_and_events() {
     assert!(restored_history.contains("<message role=\"assistant\""));
     assert!(!restored_history.contains("/plan next task"));
     assert!(!restored_history.contains("<new-user-message>"));
+
+    // The voice peer correlates a queued request to the stored user message
+    // before the turn completes. The ACP run may be shared with other turns.
+    let voice_request_id = "fixture-voice-request";
+    let queued = rpc(
+        &addr,
+        json!({
+            "method": "enqueue_prompt",
+            "params": {
+                "request_id": voice_request_id,
+                "prompt": { "chat_id": chat_id, "agent_id": AGENT_ID, "text": "voice prompt" }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        queued.get("result").is_some(),
+        "enqueue voice prompt: {queued}"
+    );
+    let voice_turn = timeout(Duration::from_secs(10), async {
+        while let Some(event) = event_rx.recv().await {
+            if event["event"]["type"] == "turnUpdated"
+                && event["event"]["payload"]["status"] == "started"
+                && event["event"]["payload"]["request_id"] == voice_request_id
+            {
+                return event["event"]["payload"].clone();
+            }
+        }
+        panic!("missing queued voice turn");
+    })
+    .await
+    .expect("queued voice turn timed out");
+    let voice_message_id = voice_turn["user_message_id"]
+        .as_str()
+        .expect("voice user message");
+    let voice_message = store
+        .get_message(voice_message_id)
+        .expect("read voice message")
+        .expect("voice message must be persisted before the start event");
+    assert_eq!(voice_message.chat_id, chat_id);
+    assert_eq!(voice_message.content, "voice prompt");
 
     // Cleanup
     sub_task.abort();

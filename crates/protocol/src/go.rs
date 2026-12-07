@@ -31,9 +31,11 @@ pub fn go_bindings() -> String {
         MethodGetChat => GET_CHAT,
         MethodGetMessageParts => GET_MESSAGE_PARTS,
         MethodPrompt => PROMPT,
+        MethodTranscribeAudio => TRANSCRIBE_AUDIO,
         MethodEnqueuePrompt => ENQUEUE_PROMPT,
         MethodUpdatePromptQueue => UPDATE_PROMPT_QUEUE,
         MethodCancel => CANCEL,
+        MethodCancelTurn => CANCEL_TURN,
         MethodRespondPermission => RESPOND_PERMISSION,
         MethodRespondInput => RESPOND_INPUT,
     }
@@ -53,9 +55,11 @@ pub fn go_bindings() -> String {
         rpc::GetChatParams,
         rpc::GetMessagePartsParams,
         rpc::PromptParams,
+        rpc::TranscribeAudioParams,
         rpc::EnqueuePromptParams,
         rpc::UpdatePromptQueueParams,
         rpc::CancelParams,
+        rpc::CancelTurnParams,
         rpc::RespondAgentParams,
     }
     collect! {
@@ -67,6 +71,7 @@ pub fn go_bindings() -> String {
         rpc::ListChatsResult,
         types::ChatDetail,
         rpc::PromptResultDto,
+        rpc::TranscribeAudioResult,
         rpc::PromptQueueState,
         rpc::CancelResult,
         rpc::RespondAgentResult,

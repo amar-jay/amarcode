@@ -50,6 +50,7 @@ import {
   updatePromptQueueAtom,
   subscribeDaemonEvents,
   daemonEventStreamStateAtom,
+  daemonConnectionGenerationAtom,
   verboseReasoningAtom,
   sidePanelMaximizedAtom,
 } from "@/state";
@@ -62,6 +63,7 @@ import {
 import { UserMessage } from "./user-message";
 
 import { LiveChatHeader, type ConversationView } from "./live-chat-header";
+import { AmarbotVoicePanel } from "./amarbot-voice-panel";
 import { chatSearchVisibleAtom } from "@/state/chat-header";
 
 function searchableBlockText(block: ChatBlock): string {
@@ -99,6 +101,7 @@ export function LiveChatScreen() {
   const [conversationView, setConversationView] =
     useState<ConversationView>("chat");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [openVoiceKey, setOpenVoiceKey] = useState<string | null>(null);
   const [searchChatId, setSearchChatId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
@@ -116,6 +119,7 @@ export function LiveChatScreen() {
   const verboseReasoning = useAtomValue(verboseReasoningAtom);
   const agents = useAtomValue(agentsAtom);
   const agent = useAtomValue(liveChatAgentAtom);
+  const connectionGeneration = useAtomValue(daemonConnectionGenerationAtom);
   const workspacePath = session?.chat.workspace_path ?? "";
 
   const openLiveChat = useSetAtom(openLiveChatAtom);
@@ -135,6 +139,14 @@ export function LiveChatScreen() {
   // Open only when chat identity changes. Seed (turn-active, mode) is read
   // from activeSessionAtom inside the write atom: don't re-open on those.
   const chatId = session?.chat.id;
+  const voiceKey =
+    import.meta.env.DEV &&
+    import.meta.env.VITE_AMARBOT_VOICE === "1" &&
+    chatId &&
+    agent?.available
+      ? JSON.stringify([connectionGeneration, chatId, agent.id])
+      : null;
+  const voiceOpen = voiceKey !== null && voiceKey === openVoiceKey;
   const showSearch =
     conversationView === "chat" && searchOpen && searchChatId === chatId;
 
@@ -350,6 +362,12 @@ export function LiveChatScreen() {
   return (
     <main className="flex min-w-0 flex-1 flex-col">
       <LiveChatHeader
+        voiceOpen={voiceOpen}
+        onToggleVoice={
+          voiceKey
+            ? () => setOpenVoiceKey(voiceOpen ? null : voiceKey)
+            : undefined
+        }
         title={live.detail?.chat.title ?? session.chat.title ?? "Loading chat"}
         conversationView={conversationView}
         onConversationViewChange={(view) => {
@@ -370,6 +388,15 @@ export function LiveChatScreen() {
         closeSearch={closeSearch}
         moveSearchResult={moveSearchResult}
       />
+      {voiceOpen && agent && (
+        <AmarbotVoicePanel
+          key={voiceKey}
+          chatId={session.chat.id}
+          agentId={agent.id}
+          agentName={agent.name}
+          needsInput={Boolean(live.pendingRequest)}
+        />
+      )}
       <Conversation
         initial="instant"
         resize="instant"

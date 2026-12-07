@@ -130,6 +130,7 @@ pub(super) fn complete_run(
                 chat_id: chat_id.to_owned(),
                 run_id: run_id.to_owned(),
                 user_message_id,
+                request_id: None,
                 status: turn_status,
                 stop_reason: None,
                 error_message: failure.as_ref().map(|item| item.message.clone()),

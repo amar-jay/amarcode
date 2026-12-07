@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -17,6 +18,7 @@ type Session struct {
 	OnAudio     func(*webrtc.TrackRemote)
 	OnSpeech    func(SpeechEvent)
 	OnInterrupt func(InterruptEvent) bool
+	OnControl   func(emit func(TurnEvent))
 }
 
 type OfferHandler struct {
@@ -54,10 +56,10 @@ func (handler OfferHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	closePeer := func() {
+	closePeer := sync.OnceFunc(func() {
 		cancel()
 		_ = peer.Close()
-	}
+	})
 	keepPeer := false
 	defer func() {
 		if !keepPeer {
@@ -102,8 +104,19 @@ func (handler OfferHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	})
+	var control sync.Once
 	peer.OnDataChannel(func(channel *webrtc.DataChannel) {
-		bindControl(channel, session)
+		bound := false
+		if channel.Label() == controlChannel {
+			control.Do(func() {
+				bindControl(channel, session)
+				channel.OnClose(closePeer)
+				bound = true
+			})
+		}
+		if !bound {
+			_ = channel.Close()
+		}
 	})
 
 	connectTimer := time.AfterFunc(20*time.Second, closePeer)

@@ -16,7 +16,7 @@ use std::{
     },
 };
 use tokio::sync::broadcast;
-type Execute = dyn Fn(PromptParams, &AtomicBool) -> Result<PromptResult> + Send + Sync;
+type Execute = dyn Fn(&str, PromptParams, &AtomicBool) -> Result<PromptResult> + Send + Sync;
 type Waiter = mpsc::SyncSender<Result<PromptResult>>;
 #[derive(Default)]
 struct Workers {
@@ -38,7 +38,10 @@ impl PromptQueue {
     pub fn new(
         store: Arc<Store>,
         events: broadcast::Sender<EditorEvent>,
-        execute: impl Fn(PromptParams, &AtomicBool) -> Result<PromptResult> + Send + Sync + 'static,
+        execute: impl Fn(&str, PromptParams, &AtomicBool) -> Result<PromptResult>
+            + Send
+            + Sync
+            + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
             closing: AtomicBool::new(false),
@@ -236,6 +239,29 @@ impl PromptQueue {
         self.changed(chat_id);
         Ok(state)
     }
+    /// Interrupt a matched turn without pausing or cancelling other queued work.
+    pub fn interrupt_turn(
+        &self,
+        chat_id: &str,
+        cancel: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        // The worker cannot claim another job until this cancellation and
+        // its outcome have been recorded.
+        let mut workers = self
+            .workers
+            .lock()
+            .map_err(|_| Error::msg("Queue lock poisoned"))?;
+        self.check_open()?;
+        if !cancel()? {
+            return Ok(false);
+        }
+        if let Some(signal) = workers.active.get(chat_id) {
+            signal.store(true, Ordering::SeqCst);
+            workers.interrupting.insert(chat_id.to_owned());
+        }
+        Ok(true)
+    }
+
     pub fn pause(&self, chat_id: &str, reason: &str) -> Result<bool> {
         let guard = self
             .workers
@@ -277,7 +303,7 @@ impl PromptQueue {
             };
             self.changed(chat);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (self.execute)(prompt, &stopped)
+                (self.execute)(&id, prompt, &stopped)
             }))
             .unwrap_or_else(|_| Err(Error::msg("Prompt worker panicked")));
             let completed = (|| -> Result<()> {
@@ -362,7 +388,7 @@ mod shutdown_tests {
         let (started, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let wait = Mutex::new(wait);
-        let queue = PromptQueue::new(store, events, move |_, _| {
+        let queue = PromptQueue::new(store, events, move |_, _, _| {
             started.send(()).unwrap();
             wait.lock().unwrap().recv().unwrap();
             Err(Error::msg("test turn stopped"))

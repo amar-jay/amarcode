@@ -14,9 +14,11 @@ const MethodListChats = "list_chats"
 const MethodGetChat = "get_chat"
 const MethodGetMessageParts = "get_message_parts"
 const MethodPrompt = "prompt"
+const MethodTranscribeAudio = "transcribe_audio"
 const MethodEnqueuePrompt = "enqueue_prompt"
 const MethodUpdatePromptQueue = "update_prompt_queue"
 const MethodCancel = "cancel"
+const MethodCancelTurn = "cancel_turn"
 const MethodRespondPermission = "respond_permission"
 const MethodRespondInput = "respond_input"
 
@@ -54,6 +56,12 @@ type CancelParams struct {
 type CancelResult struct {
 	Cancelled bool   `json:"cancelled"`
 	ChatID    string `json:"chat_id"`
+}
+
+type CancelTurnParams struct {
+	ChatID        string `json:"chat_id"`
+	RunID         string `json:"run_id"`
+	UserMessageID string `json:"user_message_id"`
 }
 
 type Chat struct {
@@ -319,7 +327,18 @@ type SubscribeEventsParams struct {
 }
 
 type SubscribeEventsResult struct {
-	Subscribed bool `json:"subscribed"`
+	PromptRequestIDs bool `json:"prompt_request_ids"`
+	Subscribed       bool `json:"subscribed"`
+}
+
+type TranscribeAudioParams struct {
+	AudioBase64 string  `json:"audio_base64"`
+	Language    *string `json:"language,omitempty"`
+	MimeType    string  `json:"mime_type"`
+}
+
+type TranscribeAudioResult struct {
+	Text string `json:"text"`
 }
 
 type TurnStatus = string

@@ -33,6 +33,9 @@ pub enum EditorEvent {
         chat_id: String,
         run_id: String,
         user_message_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        request_id: Option<String>,
         status: TurnStatus,
         #[serde(default)]
         stop_reason: Option<String>,

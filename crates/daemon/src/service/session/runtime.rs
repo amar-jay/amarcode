@@ -438,6 +438,7 @@ mod tests {
             chat_id: "chat".into(),
             run_id: id.into(),
             user_message_id: "user".into(),
+            request_id: None,
             status,
             stop_reason: None,
             error_message: None,

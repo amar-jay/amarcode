@@ -21,6 +21,13 @@ type InterruptEvent struct {
 	Reason   string `json:"reason"`
 }
 
+type TurnEvent struct {
+	Phase     string `json:"phase"`
+	TurnID    string `json:"turnId"`
+	Text      string `json:"text,omitempty"`
+	ElapsedMS int64  `json:"elapsedMs"`
+}
+
 func (event SpeechEvent) valid() bool {
 	return validID(event.TurnID) &&
 		(event.Phase == "started" || event.Phase == "ended") &&
@@ -38,9 +45,13 @@ func validID(id string) bool {
 }
 
 func bindControl(channel *webrtc.DataChannel, session Session) {
-	if channel.Label() != controlChannel {
-		_ = channel.Close()
-		return
+	if session.OnControl != nil {
+		session.OnControl(func(event TurnEvent) {
+			sendControl(channel, struct {
+				Type string `json:"type"`
+				TurnEvent
+			}{"turn", event})
+		})
 	}
 
 	channel.OnMessage(func(message webrtc.DataChannelMessage) {

@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	DefaultAddress = "127.0.0.1:43821"
-	requestTimeout = 30 * time.Second
+	DefaultAddress   = "127.0.0.1:43821"
+	requestTimeout   = 30 * time.Second
+	subscribeTimeout = 5 * time.Second
 )
 
 type Client struct {
@@ -53,8 +54,8 @@ type connection struct {
 	stop func() bool
 }
 
-func (client *Client) dial(ctx context.Context) (*connection, error) {
-	dialer := net.Dialer{Timeout: requestTimeout}
+func (client *Client) dial(ctx context.Context, timeout time.Duration) (*connection, error) {
+	dialer := net.Dialer{Timeout: timeout}
 	conn, err := dialer.DialContext(ctx, "tcp", client.address)
 	if err != nil {
 		return nil, err
@@ -120,7 +121,7 @@ func call[T any](ctx context.Context, client *Client, method string, params any)
 		defer cancel()
 	}
 	var result T
-	conn, err := client.dial(ctx)
+	conn, err := client.dial(ctx, requestTimeout)
 	if err != nil {
 		return result, requestError(ctx, method, err)
 	}
@@ -154,18 +155,19 @@ type Event = protocol.EditorEvent
 // EventStream receives daemon events until closed or its context is canceled.
 // Call Next from one goroutine. Close can interrupt a pending read.
 type EventStream struct {
-	conn *connection
-	ctx  context.Context
+	conn             *connection
+	ctx              context.Context
+	promptRequestIDs bool
 }
 
 func (client *Client) Subscribe(ctx context.Context, filter EventFilter) (*EventStream, error) {
 	const method = protocol.MethodSubscribeEvents
-	conn, err := client.dial(ctx)
+	conn, err := client.dial(ctx, subscribeTimeout)
 	if err != nil {
 		return nil, requestError(ctx, method, err)
 	}
 	var ack protocol.SubscribeEventsResult
-	if err = conn.SetDeadline(time.Now().Add(requestTimeout)); err == nil {
+	if err = conn.SetDeadline(time.Now().Add(subscribeTimeout)); err == nil {
 		err = conn.exchange(method, protocol.SubscribeEventsParams{
 			ChatID: optionalString(filter.ChatID), RunID: optionalString(filter.RunID),
 			SessionID: optionalString(filter.SessionID),
@@ -181,8 +183,11 @@ func (client *Client) Subscribe(ctx context.Context, filter EventFilter) (*Event
 		_ = conn.Close()
 		return nil, requestError(ctx, method, err)
 	}
-	return &EventStream{conn: conn, ctx: ctx}, nil
+	return &EventStream{conn: conn, ctx: ctx, promptRequestIDs: ack.PromptRequestIDs}, nil
 }
+
+// SupportsPromptRequestIDs reports whether turn-start events identify their queue request.
+func (stream *EventStream) SupportsPromptRequestIDs() bool { return stream.promptRequestIDs }
 
 func (stream *EventStream) Next() (Event, error) {
 	const method = protocol.MethodSubscribeEvents

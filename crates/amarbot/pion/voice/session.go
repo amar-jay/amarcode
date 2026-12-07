@@ -1,0 +1,322 @@
+// Package voice connects a WebRTC peer to a specific Amarcode chat.
+package voice
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/amar-jay/amarcode/crates/amarbot/pion"
+	"github.com/amar-jay/amarcode/crates/amarbot/pion/daemon"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media/oggwriter"
+)
+
+const (
+	maxTurnDuration = 30 * time.Second
+	audioTail       = 150 * time.Millisecond
+	maxAudioBytes   = 2 << 20
+)
+
+type Chat struct {
+	Daemon  *daemon.Client
+	ChatID  string
+	AgentID string
+}
+
+func (chat Chat) NewSession(ctx context.Context, _ *webrtc.TrackLocalStaticRTP) pion.Session {
+	session := &session{ctx: ctx, chat: chat}
+	context.AfterFunc(ctx, session.close)
+	return pion.Session{
+		OnAudio:     session.readAudio,
+		OnSpeech:    session.speech,
+		OnInterrupt: session.interrupt,
+		OnControl: func(emit func(pion.TurnEvent)) {
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			session.emit = emit
+		},
+	}
+}
+
+type session struct {
+	ctx  context.Context
+	chat Chat
+
+	mu            sync.Mutex
+	turn          *turn
+	emit          func(pion.TurnEvent)
+	receivingOpus bool
+}
+
+type turn struct {
+	id              string
+	ctx             context.Context
+	cancel          context.CancelFunc
+	timer           *time.Timer
+	endedAt         time.Time
+	audio           bytes.Buffer
+	writer          *oggwriter.Writer
+	ogg             *oggwriter.Track
+	captured        bool
+	agentTurn       daemon.PromptResult
+	queuedRequestID string
+}
+
+func (s *session) speech(event pion.SpeechEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
+	if event.Phase == "started" {
+		if s.turn != nil && s.turn.id == event.TurnID {
+			return
+		}
+		s.discardTurn("interrupted")
+		ctx, cancel := context.WithCancel(s.ctx)
+		current := &turn{id: event.TurnID, ctx: ctx, cancel: cancel}
+		s.turn = current
+		current.timer = time.AfterFunc(maxTurnDuration, func() { s.finishCapture(current, true) })
+		s.publish(current, "listening", "")
+		return
+	}
+	if current := s.turn; current != nil && current.id == event.TurnID && current.endedAt.IsZero() {
+		current.endedAt = time.Now()
+		current.timer.Stop()
+		// Media and data use different transports. Accept a bounded audio tail.
+		current.timer = time.AfterFunc(audioTail, func() { s.finishCapture(current, false) })
+	}
+}
+
+func (s *session) readAudio(track *webrtc.TrackRemote) {
+	s.mu.Lock()
+	codec := track.Codec().RTPCodecCapability
+	accept := !s.receivingOpus && strings.EqualFold(codec.MimeType, webrtc.MimeTypeOpus)
+	if accept {
+		s.receivingOpus = true
+	}
+	s.mu.Unlock()
+	defer func() {
+		if accept {
+			s.mu.Lock()
+			s.receivingOpus = false
+			s.mu.Unlock()
+		}
+	}()
+	for {
+		packet, _, err := track.ReadRTP()
+		if err != nil {
+			return
+		}
+		if !accept {
+			continue
+		}
+		s.mu.Lock()
+		current := s.turn
+		if current != nil && !current.captured {
+			if current.writer == nil {
+				current.writer, err = oggwriter.NewWriter(&current.audio,
+					oggwriter.WithSampleRate(codec.ClockRate),
+					oggwriter.WithChannelCount(codec.Channels),
+				)
+				if err == nil {
+					current.ogg, err = current.writer.NewTrack(packet.SSRC)
+				}
+			}
+			if err == nil {
+				err = current.ogg.WriteRTP(packet)
+			}
+			if err != nil || current.audio.Len() > maxAudioBytes {
+				s.publish(current, "error", "Could not capture this voice turn.")
+				s.discardTurn("")
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *session) finishCapture(current *turn, reachedLimit bool) {
+	s.mu.Lock()
+	if s.turn != current || current.captured || current.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	// The duration callback may already be waiting for the lock when speech ends.
+	if reachedLimit && !current.endedAt.IsZero() {
+		s.mu.Unlock()
+		return
+	}
+	current.captured = true
+	current.timer.Stop()
+	if current.endedAt.IsZero() {
+		current.endedAt = time.Now()
+	}
+	if current.writer == nil || current.writer.Close() != nil {
+		s.publish(current, "error", "No usable speech audio was captured.")
+		s.discardTurn("")
+		s.mu.Unlock()
+		return
+	}
+	current.writer = nil
+	audio := current.audio.Bytes()
+	s.publish(current, "transcribing", "")
+	s.mu.Unlock()
+
+	text, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, "audio/ogg")
+	if err != nil {
+		s.finish(current, "error", "The daemon could not transcribe this turn.")
+		return
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		s.finish(current, "error", "No speech was recognized.")
+		return
+	}
+	s.mu.Lock()
+	if s.turn != current || current.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.publish(current, "transcript", limitText(text))
+	s.mu.Unlock()
+
+	reply, err := s.agentReply(current, text)
+	if errors.Is(err, errAgentStopped) {
+		s.finish(current, "interrupted", "")
+		return
+	}
+	if err != nil {
+		s.finish(current, "error", err.Error())
+		return
+	}
+	s.finish(current, "reply", reply)
+}
+
+func replyText(detail daemon.ChatDetail, result daemon.PromptResult) string {
+	var found bool
+	var replies []string
+	for _, item := range detail.Messages {
+		message := item.Message
+		if message.ID == result.UserMessageID {
+			found = true
+			continue
+		}
+		if !found {
+			continue
+		}
+		if message.Role == "user" {
+			break
+		}
+		if message.Role == "assistant" && message.AgentRunID != nil && *message.AgentRunID == result.RunID {
+			if text := strings.TrimSpace(message.Content); text != "" {
+				replies = append(replies, text)
+			}
+		}
+	}
+	return strings.Join(replies, "\n\n")
+}
+
+func (s *session) interrupt(event pion.InterruptEvent) bool {
+	s.mu.Lock()
+	if s.turn == nil || s.turn.id != event.TargetID {
+		s.mu.Unlock()
+		return false
+	}
+	if event.Scope == "response" {
+		s.discardTurn("interrupted")
+		s.mu.Unlock()
+		return true
+	}
+	current := s.turn
+	target := current.agentTurn
+	requestID := current.queuedRequestID
+	s.mu.Unlock()
+	if event.Scope != "agent" || event.Reason != "user_stop" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
+	defer cancel()
+	if target.UserMessageID != "" {
+		result, err := s.chat.Daemon.CancelTurn(ctx, target)
+		return err == nil && result.Cancelled
+	}
+	if requestID == "" {
+		return false
+	}
+	if s.chat.Daemon.RemoveQueuedPrompt(ctx, s.chat.ChatID, requestID) != nil {
+		// The daemon may have started this request while removal was in flight.
+		// Only retry against the identity learned from its matching start event.
+		s.mu.Lock()
+		if s.turn == current {
+			target = current.agentTurn
+		}
+		s.mu.Unlock()
+		if target.UserMessageID == "" {
+			return false
+		}
+		result, err := s.chat.Daemon.CancelTurn(ctx, target)
+		return err == nil && result.Cancelled
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turn == current {
+		s.discardTurn("interrupted")
+	}
+	return true
+}
+
+func (s *session) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.discardTurn("")
+}
+
+func (s *session) finish(current *turn, phase, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turn == current && current.ctx.Err() == nil {
+		s.publish(current, phase, text)
+		s.discardTurn("")
+	}
+}
+
+// These helpers are called while mu is held.
+func (s *session) discardTurn(phase string) {
+	current := s.turn
+	if current == nil {
+		return
+	}
+	s.turn = nil
+	current.cancel()
+	current.timer.Stop()
+	if current.writer != nil {
+		_ = current.writer.Close()
+	}
+	if phase != "" {
+		s.publish(current, phase, "")
+	}
+}
+
+func (s *session) publish(current *turn, phase, text string) {
+	if s.emit == nil {
+		return
+	}
+	var elapsed int64
+	if !current.endedAt.IsZero() {
+		elapsed = time.Since(current.endedAt).Milliseconds()
+	}
+	s.emit(pion.TurnEvent{Phase: phase, TurnID: current.id, Text: text, ElapsedMS: elapsed})
+}
+
+func limitText(text string) string {
+	const maxRunes = 2000
+	runes := []rune(text)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes]) + "…"
+	}
+	return text
+}

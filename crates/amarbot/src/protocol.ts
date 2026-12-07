@@ -25,8 +25,35 @@ export type InterruptAcknowledgement = {
   accepted: boolean;
 };
 
+const turnPhases = [
+  "listening",
+  "transcribing",
+  "transcript",
+  "agent_queued",
+  "agent_queue_paused",
+  "agent_started",
+  "reply_delta",
+  "approval_required",
+  "input_required",
+  "agent_resumed",
+  "reply_reconnecting",
+  "reply_reconnected",
+  "reply",
+  "interrupted",
+  "error",
+] as const;
+
+export type VoiceTurnEvent = {
+  type: "turn";
+  turnId: string;
+  phase: (typeof turnPhases)[number];
+  elapsedMs: number;
+  text?: string;
+};
+
 export type ServerControl =
   | InterruptAcknowledgement
+  | VoiceTurnEvent
   | { type: "pong"; id: string }
   | { type: "error"; message: string };
 
@@ -40,6 +67,25 @@ export function parseServerControl(raw: unknown): ServerControl | undefined {
   }
   if (!message || typeof message !== "object") return;
   switch (message.type) {
+    case "turn": {
+      const phase = turnPhases.find((phase) => phase === message.phase);
+      if (
+        phase &&
+        typeof message.turnId === "string" &&
+        typeof message.elapsedMs === "number" &&
+        Number.isFinite(message.elapsedMs) &&
+        (message.text === undefined || typeof message.text === "string")
+      ) {
+        return {
+          type: "turn",
+          turnId: message.turnId,
+          phase,
+          elapsedMs: message.elapsedMs,
+          text: message.text,
+        };
+      }
+      break;
+    }
     case "interrupt_ack":
       if (
         typeof message.id === "string" &&
