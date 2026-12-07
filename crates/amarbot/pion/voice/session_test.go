@@ -45,7 +45,7 @@ func TestCaptureLimitDoesNotCutOffAudioTail(t *testing.T) {
 }
 
 func TestWebRTCVoiceTurn(t *testing.T) {
-	for _, mode := range []string{"speak to completion", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "recover after missing the start event", "cancel a paused prompt", "cancel a prompt starting during removal", "cancel from the turn snapshot"} {
+	for _, mode := range []string{"speak to completion", "read a reply spanning message pages", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "recover after missing the start event", "cancel a paused prompt", "cancel a prompt starting during removal", "cancel from the turn snapshot"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
@@ -351,6 +351,7 @@ type voiceFixture struct {
 	dropStart          bool
 	failFirstRead      atomic.Bool
 	cancelFromSnapshot bool
+	paginateReply      bool
 }
 
 func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixture {
@@ -368,6 +369,8 @@ func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixtu
 	switch mode {
 	case "speak to completion":
 		fixture.failFirstRead.Store(true)
+	case "read a reply spanning message pages":
+		fixture.paginateReply = true
 	case "cancel a paused prompt":
 		fixture.paused = true
 	case "cancel a prompt starting during removal":
@@ -573,6 +576,28 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 			{"message": map[string]string{
 				"id": "voice-reply", "role": "assistant", "content": reply, "agent_run_id": fixtureRun,
 			}},
+		}
+		if f.paginateReply {
+			var query struct {
+				BeforeMessageID string `json:"before_message_id"`
+			}
+			if err := json.Unmarshal(request.Params, &query); err != nil {
+				return err
+			}
+			if query.BeforeMessageID == "assistant-0" {
+				return result(map[string]any{"messages": messages[:3], "has_older_messages": false})
+			}
+			if query.BeforeMessageID != "" {
+				return fmt.Errorf("unexpected message cursor %q", query.BeforeMessageID)
+			}
+			page := make([]map[string]any, 0, 64)
+			for index := range 63 {
+				page = append(page, map[string]any{"message": map[string]string{
+					"id": fmt.Sprintf("assistant-%d", index), "role": "assistant", "agent_run_id": fixtureRun,
+				}})
+			}
+			page = append(page, messages[3])
+			return result(map[string]any{"messages": page, "has_older_messages": true})
 		}
 		status := "started"
 		if f.finished.Load() {

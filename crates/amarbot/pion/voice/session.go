@@ -213,7 +213,7 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 	s.finish(current, "reply", reply)
 }
 
-func replyText(detail daemon.ChatDetail, result daemon.PromptResult) string {
+func replyText(detail daemon.ChatDetail, result daemon.PromptResult) (string, bool) {
 	var found bool
 	var replies []string
 	for _, item := range detail.Messages {
@@ -234,7 +234,7 @@ func replyText(detail daemon.ChatDetail, result daemon.PromptResult) string {
 			}
 		}
 	}
-	return strings.Join(replies, "\n\n")
+	return strings.Join(replies, "\n\n"), found
 }
 
 func (s *session) interrupt(event pion.InterruptEvent) bool {

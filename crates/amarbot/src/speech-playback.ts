@@ -21,6 +21,7 @@ export function createBrowserSpeechPlayback(
   const pending: { text: string; onStarted?: () => void }[] = [];
   let reportedStart = false;
   let playing = false;
+  let afterCancel: ReturnType<typeof setTimeout> | undefined;
 
   function setPlaying(next: boolean) {
     if (playing === next) return;
@@ -34,13 +35,20 @@ export function createBrowserSpeechPlayback(
     reportedStart = false;
     const shouldCancel = active !== undefined;
     active = undefined;
-    if (shouldCancel) synthesis.cancel();
+    if (shouldCancel) {
+      // Give the browser a task to process cancellation before speaking again.
+      afterCancel = setTimeout(() => {
+        afterCancel = undefined;
+        speakNext();
+      }, 0);
+      synthesis.cancel();
+    }
     setPlaying(false);
   }
 
   function speakNext() {
     const turnId = currentTurn;
-    if (active || !turnId) return;
+    if (active || afterCancel !== undefined || !turnId) return;
     const item = pending.shift();
     if (!item) return;
     const utterance = new SpeechSynthesisUtterance(item.text);

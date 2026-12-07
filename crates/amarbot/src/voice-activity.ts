@@ -31,22 +31,42 @@ export function createVoiceActivityDetector(
   let noise = 0;
   let active = false;
   let pendingMs = 0;
+  let calibrationFrames = 0;
+  let quietestFrame = Infinity;
   return {
+    calibrate() {
+      calibrationFrames = leadInMs / frameMs;
+      quietestFrame = Infinity;
+    },
     reset() {
       active = false;
       pendingMs = 0;
     },
-    observe(rms: number, elapsedMs: number, playbackActive: boolean) {
+    observe(
+      rms: number,
+      elapsedMs: number,
+      playbackActive: boolean,
+      inputAvailable = true,
+    ) {
+      if (calibrationFrames && !active && !playbackActive) {
+        if (!inputAvailable) return;
+        quietestFrame = Math.min(quietestFrame, rms);
+        if (--calibrationFrames === 0) noise = quietestFrame;
+        return;
+      }
       // Frames separated by more than the audio buffer cannot confirm one boundary.
       if (elapsedMs > leadInMs) pendingMs = 0;
       const duration = Math.min(frameMs, elapsedMs);
-      const opening = Math.max(minimumRms, noise * 3);
+      const opening = Math.max(minimumRms, noise * 2);
       const threshold = active
         ? opening * 0.65
         : opening * (playbackActive ? 1.6 : 1);
       const audible = rms >= threshold;
-      if (!active && !audible && !playbackActive) {
-        noise += (Math.min(rms, minimumRms) - noise) * 0.03;
+      if (
+        !active && !audible && !playbackActive && inputAvailable &&
+        rms <= Math.max(minimumRms, noise * 1.5)
+      ) {
+        noise += (rms - noise) * 0.03;
       }
       pendingMs = audible === active ? 0 : pendingMs + duration;
       if (pendingMs < (active ? silenceMs : attackMs)) return;
@@ -120,6 +140,7 @@ export function createVoiceActivityInput(
         if (context.state !== "running") {
           throw new Error("Start hands-free voice from a user interaction");
         }
+        detector.calibrate();
         let lastFrameAt = performance.now();
         timer = setInterval(() => {
           const now = performance.now();
@@ -133,7 +154,7 @@ export function createVoiceActivityInput(
             !microphone.enabled ||
             microphone.readyState !== "live"
           ) {
-            if (detector.observe(0, now - lastFrameAt, false) === "ended")
+            if (detector.observe(0, now - lastFrameAt, false, false) === "ended")
               onBoundary("ended");
             lastFrameAt = now;
             return;

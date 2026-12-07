@@ -1,6 +1,21 @@
 import { expect, test } from "bun:test";
 import { createVoiceActivityDetector } from "../src/voice-activity";
 
+test("calibrates above the minimum RMS without treating steady room noise as speech", () => {
+  const detector = createVoiceActivityDetector();
+  detector.calibrate();
+  for (let frame = 0; frame < 100; frame++) {
+    expect(detector.observe(0.025, 20, false)).toBeUndefined();
+  }
+  expect(detector.observe(0.065, 20, false)).toBeUndefined();
+  expect(detector.observe(0.065, 20, false)).toBeUndefined();
+  expect(detector.observe(0.065, 20, false)).toBe("started");
+  for (let frame = 0; frame < 19; frame++) {
+    expect(detector.observe(0.025, 20, false)).toBeUndefined();
+  }
+  expect(detector.observe(0.025, 20, false)).toBe("ended");
+});
+
 test("rejects short sounds and keeps a turn open through brief pauses", () => {
   const detector = createVoiceActivityDetector();
   expect(detector.observe(0.05, 20, false)).toBeUndefined();

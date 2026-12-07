@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createBrowserSpeechPlayback } from "../src/speech-playback";
 
-test("streams speech in order and drops queued speech on interruption", () => {
+test("streams speech in order and drops queued speech on interruption", async () => {
   const priorSynthesis = Object.getOwnPropertyDescriptor(
     globalThis,
     "speechSynthesis",
@@ -63,6 +63,8 @@ test("streams speech in order and drops queued speech on interruption", () => {
     expect(spoken).toHaveLength(2);
 
     playback.enqueue("A new turn.", "turn-b");
+    expect(spoken).toHaveLength(2);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     spoken[2]?.onstart?.();
     expect(spoken[2]?.text).toBe("A new turn.");
     expect(started).toEqual(["turn-a", "turn-b"]);

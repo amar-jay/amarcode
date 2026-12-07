@@ -319,13 +319,22 @@ export async function connectVoiceConversation(
     clearTimeout(endTimer);
     outgoing.enabled = false;
     current = undefined;
-    peer.send({
-      type: "interrupt",
-      id: crypto.randomUUID(),
-      targetId: target.id,
-      scope: "response",
-      reason,
-    });
+    try {
+      peer.send({
+        type: "interrupt",
+        id: crypto.randomUUID(),
+        targetId: target.id,
+        scope: "response",
+        reason,
+      });
+    } finally {
+      options.onTurn?.({
+        type: "turn",
+        turnId: target.id,
+        phase: "interrupted",
+        elapsedMs: 0,
+      });
+    }
   }
 
   return {
@@ -339,16 +348,7 @@ export async function connectVoiceConversation(
       if (muted) outgoing.enabled = false;
       activity?.setMuted(muted);
       if (!muted || !target || target.captureEnded) return;
-      try {
-        interruptResponse();
-      } finally {
-        options.onTurn?.({
-          type: "turn",
-          turnId: target.id,
-          phase: "interrupted",
-          elapsedMs: 0,
-        });
-      }
+      interruptResponse();
     },
     stopPlayback,
     stopAgent() {
