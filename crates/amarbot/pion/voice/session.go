@@ -170,7 +170,22 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 
 	text, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, "audio/ogg")
 	if err != nil {
-		s.finish(current, "error", "The daemon could not transcribe this turn.")
+		var rpcError *daemon.RPCError
+		message := "Could not contact the Amarcode daemon to transcribe this turn."
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			message = "Transcription took too long. Try speaking again."
+		case errors.As(err, &rpcError):
+			switch rpcError.Message {
+			case "unknown method: transcribe_audio":
+				message = "This Amarcode daemon does not support transcription. Update the daemon to use voice."
+			case "The transcription came back empty. Try speaking again.":
+				message = "No speech was recognized. Try speaking again."
+			default:
+				message = "The transcription service could not process the recording. Try speaking again."
+			}
+		}
+		s.finish(current, "error", message)
 		return
 	}
 	text = strings.TrimSpace(text)
