@@ -3,6 +3,7 @@ import type { VoiceConversationOptions } from "./conversation";
 export interface SpeechPlaybackOptions {
   voice?: SpeechSynthesisVoice;
   onStart?: (turnId: string) => void;
+  onPlayingChange?: (playing: boolean) => void;
   onError?: (message: string, turnId: string) => void;
 }
 
@@ -19,14 +20,22 @@ export function createBrowserSpeechPlayback(
   let active: SpeechSynthesisUtterance | undefined;
   const pending: { text: string; onStarted?: () => void }[] = [];
   let reportedStart = false;
+  let playing = false;
+
+  function setPlaying(next: boolean) {
+    if (playing === next) return;
+    playing = next;
+    options.onPlayingChange?.(next);
+  }
 
   function stop() {
     currentTurn = undefined;
     pending.length = 0;
     reportedStart = false;
-    if (!active) return;
+    const shouldCancel = active !== undefined;
     active = undefined;
-    synthesis.cancel();
+    if (shouldCancel) synthesis.cancel();
+    setPlaying(false);
   }
 
   function speakNext() {
@@ -42,6 +51,8 @@ export function createBrowserSpeechPlayback(
     active = utterance;
     utterance.onstart = () => {
       if (active !== utterance) return;
+      setPlaying(true);
+      if (active !== utterance) return;
       if (!reportedStart) {
         reportedStart = true;
         options.onStart?.(turnId);
@@ -51,7 +62,8 @@ export function createBrowserSpeechPlayback(
     utterance.onend = () => {
       if (active !== utterance) return;
       active = undefined;
-      speakNext();
+      if (pending.length) speakNext();
+      else setPlaying(false);
     };
     const fail = (message: string) => {
       if (active !== utterance) return;

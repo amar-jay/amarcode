@@ -67,6 +67,7 @@ export function AmarbotVoicePanel({
   const [stoppingAgent, setStoppingAgent] = useState(false);
   const [replyReconnecting, setReplyReconnecting] = useState(false);
   const [hasSpeechPlayback, setHasSpeechPlayback] = useState(true);
+  const [playingReply, setPlayingReply] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [error, setError] = useState("");
 
@@ -92,6 +93,7 @@ export function AmarbotVoicePanel({
     setAgentCanStop(false);
     setStoppingAgent(false);
     setReplyReconnecting(false);
+    setPlayingReply(false);
     stopRequest.current = undefined;
   }
 
@@ -117,6 +119,9 @@ export function AmarbotVoicePanel({
         globalThis.speechSynthesis &&
         typeof SpeechSynthesisUtterance === "function"
           ? createBrowserSpeechPlayback({
+              onPlayingChange(playing) {
+                if (attempt.current === session) setPlayingReply(playing);
+              },
               onError(message) {
                 if (attempt.current === session) {
                   setError(
@@ -352,9 +357,11 @@ export function AmarbotVoicePanel({
         ? "The agent needs your input in the chat"
         : phase === "ready" && microphoneMuted
           ? "Microphone muted"
-          : phase === "ready" && handsFree
-            ? "Speak to start a turn"
-            : phaseLabels[phase]
+          : phase === "ready" && playingReply
+            ? "Playing reply"
+            : phase === "ready" && handsFree
+              ? "Speak to start a turn"
+              : phaseLabels[phase]
     : status === "connecting"
       ? "Connecting…"
       : agentName;
@@ -368,7 +375,7 @@ export function AmarbotVoicePanel({
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <div
             aria-hidden="true"
-            className={`flex h-8 w-9 shrink-0 items-center justify-center gap-[3px] rounded-md ${phase === "listening" || phase === "replying" ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"}`}
+            className={`flex h-8 w-9 shrink-0 items-center justify-center gap-[3px] rounded-md ${phase === "listening" || phase === "replying" || playingReply ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"}`}
           >
             <span className="h-2 w-0.5 rounded-full bg-current" />
             <span className="h-4 w-0.5 rounded-full bg-current" />
