@@ -56,4 +56,19 @@ The host owns microphone permission, playback, and track cleanup. The default Go
 - Timing callbacks report local offer readiness, remote answer application, control-channel readiness, and control round-trip time. Future voice processing can measure speech end to first audible response and interruption to silence independently.
 - The local scaffold exchanges full SDP in one HTTP request. A hosted deployment needs authenticated signaling and a decision about trickle ICE and TURN.
 
-Voice activity detection, playback buffering, speech models, and Amarcode daemon integration are implementation points for the next slice.
+## Connect to an Amarcode daemon
+
+Go session implementations can import `github.com/amar-jay/amarcode/crates/amarbot/pion/daemon`. Call `daemon.NewLocal("")` for the daemon's default TCP listener at `127.0.0.1:43821`, or pass an explicit loopback address. The adapter uses the daemon's local JSON-line RPC.
+
+The adapter's wire types, method names, protocol version, and message limit are generated from `crates/protocol`. Run `bun run protocol:generate` after changing the Rust contract and `bun run protocol:check` to check both generated clients.
+
+For a voice session attached to a chat:
+
+1. Use `ListChats` or `CreateChat` and choose an agent from `ListAgents`.
+2. Open `Subscribe(ctx, daemon.EventFilter{ChatID: chatID})` before submitting. Read events with `Next` and use `GetChat` to recover history, the current session snapshot, and the queue after reconnecting. Set `ChatQuery.MessageLimit` to limit the history loaded.
+3. Send recognized text with `EnqueuePrompt` and a caller-generated request ID. Keep that ID if delivery is uncertain. `Prompt` is also available for callers that want to wait for turn completion.
+4. Use `CancelChat` for an explicit stop of the current daemon chat turn. It also pauses queued follow-ups, which `ResumeQueue` releases. The adapter also exposes `RespondPermission` and `RespondInput` for an application that surfaces pending requests to the user.
+
+Commands and subscriptions use separate connections. Closing a subscription or canceling a Go context releases the connection. An explicit daemon stop is a separate RPC. Bind the chat and agent to the Go session when integrating with Pion. Keep playback and voice-response interruptions local to their respective handlers, since daemon cancellation is chat-wide.
+
+The default Pion command still runs the transport scaffold. Voice activity detection, playback buffering, speech models, and wiring a specific chat into a Pion session are implementation points for the next slice.

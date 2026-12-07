@@ -55,14 +55,14 @@ pub mod methods {
     pub const TRANSCRIBE_AUDIO: &str = "transcribe_audio";
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct RpcRequest {
     pub method: String,
     #[serde(default)]
     pub params: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RpcResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
@@ -86,7 +86,7 @@ impl RpcResponse {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct HealthResult {
     /// Suggested project folder for new chats, if supplied when launching the daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,7 +203,7 @@ pub struct GetDaemonUpdateParams {
     pub job_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SubscribeEventsParams {
     #[serde(default)]
     pub chat_id: Option<String>,
@@ -213,12 +213,12 @@ pub struct SubscribeEventsParams {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SubscribeEventsResult {
     pub subscribed: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ListAgentsResult {
     pub agents: Vec<AgentInfo>,
 }
@@ -298,25 +298,25 @@ pub struct SetAmarcodeAcpConfigParams {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct CreateChatParams {
     pub workspace_path: String,
     #[serde(default)]
     pub title: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct ListChatsParams {
     #[serde(default)]
     pub workspace_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ListChatsResult {
     pub chats: Vec<Chat>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct GetChatParams {
     pub chat_id: String,
     #[serde(default = "default_true")]
@@ -331,7 +331,7 @@ pub struct GetChatParams {
     pub before_message_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct GetMessagePartsParams {
     pub message_ids: Vec<String>,
 }
@@ -417,14 +417,14 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct PromptAttachment {
     pub filename: Option<String>,
     pub mime_type: String,
     pub data: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct PromptParams {
     pub chat_id: String,
     pub agent_id: String,
@@ -435,7 +435,7 @@ pub struct PromptParams {
     pub config_values: Vec<SessionConfigAssignment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct QueuedPrompt {
     pub id: String,
     pub chat_id: String,
@@ -447,20 +447,20 @@ pub struct QueuedPrompt {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct PromptQueueState {
     pub paused: bool,
     pub reason: Option<String>,
     pub items: Vec<QueuedPrompt>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EnqueuePromptParams {
     pub request_id: String,
     pub prompt: PromptParams,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 /// `action` is `pause`, `resume`, `remove` (needs `id`), `edit` (needs `id` and
 /// `text`) or `send_now` (needs `id`): move that waiting message to the front and
 /// stop the running turn, if any, so it is sent next.
@@ -486,7 +486,7 @@ pub struct SetSessionConfigOptionResult {
     pub options: Vec<SessionConfigOption>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct PromptResultDto {
     pub run_id: String,
     pub chat_id: String,
@@ -495,7 +495,7 @@ pub struct PromptResultDto {
     pub acp_session_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CancelParams {
     pub chat_id: String,
 }
@@ -508,7 +508,7 @@ pub struct CancelSubagentParams {
     pub session_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct CancelResult {
     pub cancelled: bool,
     pub chat_id: String,
@@ -530,7 +530,7 @@ pub struct TranscribeAudioResult {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct RespondAgentParams {
     pub request_id: String,
     #[serde(default)]
@@ -539,7 +539,7 @@ pub struct RespondAgentParams {
     pub error: Option<RespondAgentError>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct RespondAgentError {
     #[ts(type = "number")]
     pub code: i64,
@@ -548,7 +548,7 @@ pub struct RespondAgentError {
     pub data: Option<Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct RespondAgentResult {
     pub ok: bool,
     pub request_id: String,

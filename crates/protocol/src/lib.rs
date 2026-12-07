@@ -1,10 +1,12 @@
 //! Versioned wire contract shared by the daemon and every Rust client.
 
 pub mod events;
+mod go;
 pub mod rpc;
 pub mod types;
 
 pub use events::{EditorEvent, EventLine};
+pub use go::go_bindings;
 pub use types::{
     AcpEvent, AcpEventDirection, AgentDefinition, AgentFailureKind, AgentInfo, AgentRun,
     AgentRuntimeStatus, AvailableCommand, AvailableCommandInput, Chat, ChatDetail,
@@ -154,6 +156,12 @@ mod tests {
             checked_in.replace("\r\n", "\n"),
             generated.replace("\r\n", "\n")
         );
+    }
+
+    #[test]
+    fn checked_in_go_bindings_are_current() {
+        let checked_in = include_str!("../../amarbot/pion/daemon/protocol/types.gen.go");
+        assert_eq!(checked_in.replace("\r\n", "\n"), super::go_bindings());
     }
 
     #[test]
