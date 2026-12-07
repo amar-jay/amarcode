@@ -35,6 +35,13 @@ export interface VoicePeer {
   close(): void;
 }
 
+export class VoiceOfferError extends Error {
+  constructor(readonly status: number) {
+    super(`Amarbot signaling failed (HTTP ${status})`);
+    this.name = "VoiceOfferError";
+  }
+}
+
 function waitForState(
   target: EventTarget,
   events: string[],
@@ -162,8 +169,7 @@ export async function connectVoicePeer(
       body: JSON.stringify(peer.localDescription),
       signal,
     });
-    if (!response.ok)
-      throw new Error(`Amarbot signaling failed (HTTP ${response.status})`);
+    if (!response.ok) throw new VoiceOfferError(response.status);
     await peer.setRemoteDescription(await response.json());
     mark("remote_description");
     await waitForState(
