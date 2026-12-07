@@ -375,6 +375,27 @@ test("agent stop is an explicit request scoped to the started voice turn", async
   });
 });
 
+test("explicit response interruptions notify observers once", async () => {
+  await withPeer(async (getPeer) => {
+    const interrupted: string[] = [];
+    const conversation = await connectVoiceConversation({
+      offerUrl: "/offer",
+      microphone: new Microphone() as unknown as MediaStreamTrack,
+      onTurn(event) {
+        if (event.phase === "interrupted") interrupted.push(event.turnId);
+      },
+    });
+    const turnId = conversation.startSpeaking();
+    conversation.interruptResponse();
+    expect(interrupted).toEqual([turnId]);
+    getPeer().channel.onmessage?.(new MessageEvent("message", {
+      data: JSON.stringify({ type: "turn", turnId, phase: "interrupted", elapsedMs: 1 }),
+    }));
+    expect(interrupted).toEqual([turnId]);
+    conversation.close();
+  });
+});
+
 test("microphone mute discards live capture but lets a submitted reply play", async () => {
   await withPeer(async (getPeer) => {
     const spoken: string[] = [];

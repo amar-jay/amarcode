@@ -297,11 +297,29 @@ func readVoiceEvents(ctx context.Context, stream *daemon.EventStream) <-chan dae
 }
 
 func (s *session) readReply(ctx context.Context, identity daemon.PromptResult) (string, error) {
-	detail, err := s.chat.Daemon.GetChat(ctx, daemon.ChatQuery{ChatID: identity.ChatID, MessageLimit: 64})
+	query := daemon.ChatQuery{ChatID: identity.ChatID, MessageLimit: 64}
+	detail, err := s.chat.Daemon.GetChat(ctx, query)
 	if err != nil {
 		return "", errReadReply
 	}
-	reply := replyText(detail, identity)
+	reply, found := replyText(detail, identity)
+	for !found && detail.HasOlderMessages != nil && *detail.HasOlderMessages && len(detail.Messages) > 0 {
+		before := detail.Messages[0].Message.ID
+		if before == "" || before == query.BeforeMessageID {
+			break
+		}
+		query.BeforeMessageID = before
+		older, err := s.chat.Daemon.GetChat(ctx, query)
+		if err != nil {
+			return "", errReadReply
+		}
+		if len(older.Messages) == 0 {
+			break
+		}
+		detail.Messages = append(older.Messages, detail.Messages...)
+		detail.HasOlderMessages = older.HasOlderMessages
+		reply, found = replyText(detail, identity)
+	}
 	if reply == "" {
 		return "", errors.New("The agent did not return a spoken reply.")
 	}
