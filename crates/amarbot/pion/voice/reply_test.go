@@ -3,7 +3,26 @@ package voice
 import (
 	"strings"
 	"testing"
+
+	"github.com/amar-jay/amarcode/crates/amarbot/pion/daemon"
+	"github.com/amar-jay/amarcode/crates/amarbot/pion/daemon/protocol"
 )
+
+func TestVoiceTurnRecoveryRequiresExactRequest(t *testing.T) {
+	run, request := "run-1", "voice-request"
+	snapshot := daemon.SessionSnapshot{
+		ChatID: "chat-1",
+		RunID:  &run,
+		Turn:   &protocol.SessionTurnSnapshot{UserMessageID: "user-1", RequestID: &request, Status: "completed"},
+	}
+	result, ok := voiceTurnForRequest(snapshot, "chat-1", request)
+	if !ok || result.ChatID != "chat-1" || result.RunID != run || result.UserMessageID != "user-1" {
+		t.Fatalf("unexpected recovered turn: %+v, found=%t", result, ok)
+	}
+	if _, ok := voiceTurnForRequest(snapshot, "chat-1", "another-request"); ok {
+		t.Fatal("recovered an unrelated turn")
+	}
+}
 
 func TestLimitTextPreservesSpokenPrefix(t *testing.T) {
 	prefix := strings.Repeat("語", 2000)

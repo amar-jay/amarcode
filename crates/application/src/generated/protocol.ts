@@ -94,7 +94,7 @@ export type ChatSessionSnapshot = { daemon_instance_id: string, chat_id: string,
  */
 subagents: Array<SubagentSession>, };
 
-export type SessionTurnSnapshot = { user_message_id: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, };
+export type SessionTurnSnapshot = { user_message_id: string, request_id?: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, };
 
 export type SessionPendingRequest = { request_id: string, kind: SessionRequestKind, details: JsonValue, };
 

@@ -269,6 +269,9 @@ pub struct SubagentSession {
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SessionTurnSnapshot {
     pub user_message_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub request_id: Option<String>,
     pub status: TurnStatus,
     pub stop_reason: Option<String>,
     pub error_message: Option<String>,

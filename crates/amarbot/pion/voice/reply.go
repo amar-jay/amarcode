@@ -60,6 +60,16 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 	}
 
 	var identity daemon.PromptResult
+	adoptIdentity := func(result daemon.PromptResult) {
+		identity = result
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.turn == current && current.ctx.Err() == nil {
+			current.agentTurn = result
+			current.queuedRequestID = ""
+			s.publish(current, "agent_started", "")
+		}
+	}
 	var daemonInstance string
 	var prior string
 	var nextRefresh time.Time
@@ -115,6 +125,12 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 					return "", err
 				}
 				stream = reconnected
+				snapshot := detail.SessionState
+				if identity.UserMessageID == "" {
+					if recovered, ok := voiceTurnForRequest(snapshot, prompt.ChatID, requestID); ok {
+						adoptIdentity(recovered)
+					}
+				}
 				if identity.UserMessageID == "" {
 					events = readVoiceEvents(ctx, stream)
 					s.publishCurrent(current, "reply_reconnected", "")
@@ -123,7 +139,6 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 					}
 					continue
 				}
-				snapshot := detail.SessionState
 				switch snapshot.Turn.Status {
 				case "completed":
 					return finishReply()
@@ -182,17 +197,10 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 			if json.Unmarshal(event.Payload, &update) != nil || update.ChatID != prompt.ChatID {
 				continue
 			}
-			if update.Status == "started" && update.RequestID == requestID {
-				identity = daemon.PromptResult{
+			if identity.UserMessageID == "" && update.Status == "started" && update.RequestID == requestID {
+				adoptIdentity(daemon.PromptResult{
 					ChatID: update.ChatID, RunID: update.RunID, UserMessageID: update.UserMessageID,
-				}
-				s.mu.Lock()
-				if s.turn == current && current.ctx.Err() == nil {
-					current.agentTurn = identity
-					current.queuedRequestID = ""
-					s.publish(current, "agent_started", "")
-				}
-				s.mu.Unlock()
+				})
 				continue
 			}
 			if identity.UserMessageID == "" || update.UserMessageID != identity.UserMessageID ||
@@ -247,7 +255,8 @@ func (s *session) reconnectReply(ctx context.Context, chatID string, identity da
 	matches := matchesVoiceTurn(snapshot, identity)
 	if identity.UserMessageID == "" {
 		phase, _ := voiceQueuePhase(detail.PromptQueue, requestID)
-		matches = phase != ""
+		_, started := voiceTurnForRequest(snapshot, chatID, requestID)
+		matches = started || phase != ""
 	}
 	if err != nil || (instance != "" && snapshot.DaemonInstanceID != instance) || !matches {
 		_ = stream.Close()
@@ -326,6 +335,15 @@ func matchesVoiceTurn(snapshot daemon.SessionSnapshot, identity daemon.PromptRes
 	return snapshot.ChatID == identity.ChatID && snapshot.RunID != nil &&
 		*snapshot.RunID == identity.RunID && snapshot.Turn != nil &&
 		snapshot.Turn.UserMessageID == identity.UserMessageID
+}
+
+func voiceTurnForRequest(snapshot daemon.SessionSnapshot, chatID, requestID string) (daemon.PromptResult, bool) {
+	if snapshot.ChatID != chatID || snapshot.RunID == nil || *snapshot.RunID == "" ||
+		snapshot.Turn == nil || snapshot.Turn.UserMessageID == "" || snapshot.Turn.RequestID == nil ||
+		requestID == "" || *snapshot.Turn.RequestID != requestID {
+		return daemon.PromptResult{}, false
+	}
+	return daemon.PromptResult{ChatID: chatID, RunID: *snapshot.RunID, UserMessageID: snapshot.Turn.UserMessageID}, true
 }
 
 // Hold incomplete sentences until more text arrives. Newline boundaries also
