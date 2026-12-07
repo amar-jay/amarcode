@@ -11,9 +11,52 @@ test("calibrates above the minimum RMS without treating steady room noise as spe
   expect(detector.observe(0.065, 20, false)).toBeUndefined();
   expect(detector.observe(0.065, 20, false)).toBe("started");
   for (let frame = 0; frame < 19; frame++) {
+    expect(detector.observe(0.035, 20, false)).toBeUndefined();
+  }
+  expect(detector.observe(0.035, 20, false)).toBe("ended");
+});
+
+test("ignores initial zero warmup frames during calibration while allowing silent mics", () => {
+  const noisy = createVoiceActivityDetector();
+  noisy.calibrate();
+  expect(noisy.observe(0, 20, false)).toBeUndefined();
+  expect(noisy.observe(0, 20, false)).toBeUndefined();
+  expect(noisy.observe(0.004, 20, false)).toBeUndefined();
+  for (let frame = 0; frame < 5; frame++) {
+    expect(noisy.observe(0.025, 20, false)).toBeUndefined();
+  }
+  for (let frame = 0; frame < 20; frame++) {
+    expect(noisy.observe(0.025, 20, false)).toBeUndefined();
+  }
+  expect(noisy.observe(0.065, 20, false)).toBeUndefined();
+  expect(noisy.observe(0.065, 20, false)).toBeUndefined();
+  expect(noisy.observe(0.065, 20, false)).toBe("started");
+
+  const silent = createVoiceActivityDetector();
+  silent.calibrate();
+  for (let frame = 0; frame < 8; frame++) {
+    expect(silent.observe(0, 20, false)).toBeUndefined();
+  }
+  expect(silent.observe(0.02, 20, false)).toBeUndefined();
+  expect(silent.observe(0.02, 20, false)).toBeUndefined();
+  expect(silent.observe(0.02, 20, false)).toBe("started");
+});
+
+test("waits for playback to end before calibrating instead of running uncalibrated", () => {
+  const detector = createVoiceActivityDetector();
+  detector.calibrate();
+  for (let frame = 0; frame < 10; frame++) {
+    expect(detector.observe(0.04, 20, true)).toBeUndefined();
+  }
+  for (let frame = 0; frame < 8; frame++) {
     expect(detector.observe(0.025, 20, false)).toBeUndefined();
   }
-  expect(detector.observe(0.025, 20, false)).toBe("ended");
+  for (let frame = 0; frame < 10; frame++) {
+    expect(detector.observe(0.025, 20, false)).toBeUndefined();
+  }
+  expect(detector.observe(0.065, 20, false)).toBeUndefined();
+  expect(detector.observe(0.065, 20, false)).toBeUndefined();
+  expect(detector.observe(0.065, 20, false)).toBe("started");
 });
 
 test("rejects short sounds and keeps a turn open through brief pauses", () => {
