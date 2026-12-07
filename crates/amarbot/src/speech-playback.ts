@@ -53,12 +53,12 @@ export function createBrowserSpeechPlayback(
       active = undefined;
       speakNext();
     };
-    function fail(message: string) {
+    const fail = (message: string) => {
       if (active !== utterance) return;
       active = undefined;
       stop();
       options.onError?.(message, turnId);
-    }
+    };
 
     utterance.onerror = (event) => fail(event.error);
     try {
