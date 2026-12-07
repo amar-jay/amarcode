@@ -337,16 +337,17 @@ func sendVoiceControl(t *testing.T, control *webrtc.DataChannel, event map[strin
 }
 
 type voiceFixture struct {
-	client       *daemon.Client
-	events       chan map[string]any
-	secondReady  atomic.Bool
-	finished     atomic.Bool
-	submissions  atomic.Int32
-	paused       bool
-	queued       atomic.Value
-	failRemoval  chan struct{}
-	finishCancel chan struct{}
-	dropStart    bool
+	client        *daemon.Client
+	events        chan map[string]any
+	secondReady   atomic.Bool
+	finished      atomic.Bool
+	submissions   atomic.Int32
+	paused        bool
+	queued        atomic.Value
+	failRemoval   chan struct{}
+	finishCancel  chan struct{}
+	dropStart     bool
+	failFirstRead atomic.Bool
 }
 
 func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixture {
@@ -362,6 +363,8 @@ func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixtu
 	}
 	fixture := &voiceFixture{client: client, events: make(chan map[string]any, 16)}
 	switch mode {
+	case "speak to completion":
+		fixture.failFirstRead.Store(true)
 	case "cancel a paused prompt":
 		fixture.paused = true
 	case "cancel a prompt starting during removal":
@@ -528,6 +531,9 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 		})
 		return result(daemon.CancelResult{ChatID: target.ChatID, Cancelled: true})
 	case "get_chat":
+		if f.failFirstRead.Swap(false) {
+			return out.Encode(map[string]string{"error": "Temporary reply read failure"})
+		}
 		if f.paused {
 			return result(map[string]any{
 				"prompt_queue": map[string]any{

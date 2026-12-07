@@ -81,6 +81,7 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 	events := readVoiceEvents(ctx, stream)
 	var waiting string
 	var recoveries int
+	var refreshRetried bool
 	resumeReply := func() {
 		if refresh == nil {
 			timer.Reset(time.Until(nextRefresh))
@@ -163,6 +164,11 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 			readCtx, stopRead := context.WithTimeout(ctx, 2*time.Second)
 			reply, err := s.readReply(readCtx, identity)
 			stopRead()
+			if errors.Is(err, errReadReply) && !refreshRetried {
+				refreshRetried = true
+				resumeReply()
+				continue
+			}
 			if err != nil || !strings.HasPrefix(reply, prior) {
 				continue
 			}
@@ -232,6 +238,7 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 			}
 		case "messageUpdated", "messagePartAdded":
 			if identity.UserMessageID != "" {
+				refreshRetried = false
 				resumeReply()
 			}
 		}
@@ -241,6 +248,7 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 var (
 	errLostReply   = errors.New("Lost the voice reply stream. Check the chat for the agent's reply.")
 	errAgentFailed = errors.New("The agent stopped before completing this voice turn.")
+	errReadReply   = errors.New("Could not read the agent reply.")
 )
 
 func (s *session) reconnectReply(ctx context.Context, chatID string, identity daemon.PromptResult, requestID, instance string) (*daemon.EventStream, daemon.ChatDetail, error) {
@@ -291,7 +299,7 @@ func readVoiceEvents(ctx context.Context, stream *daemon.EventStream) <-chan dae
 func (s *session) readReply(ctx context.Context, identity daemon.PromptResult) (string, error) {
 	detail, err := s.chat.Daemon.GetChat(ctx, daemon.ChatQuery{ChatID: identity.ChatID, MessageLimit: 64})
 	if err != nil {
-		return "", errors.New("Could not read the agent reply.")
+		return "", errReadReply
 	}
 	reply := replyText(detail, identity)
 	if reply == "" {
