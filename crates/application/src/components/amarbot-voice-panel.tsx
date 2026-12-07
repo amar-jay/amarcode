@@ -473,6 +473,11 @@ export function AmarbotVoicePanel({
             </Button>
           )}
         </div>
+        {status === "idle" && !error && (
+          <p className="basis-full text-xs text-muted-foreground">
+            Amarcode sends recorded turns to its online transcription service.
+          </p>
+        )}
         {connected && !hasSpeechPlayback && (
           <p className="basis-full text-xs text-muted-foreground">
             Spoken replies are unavailable in this window. Read replies in the chat.
