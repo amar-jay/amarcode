@@ -4,7 +4,7 @@ use ts_rs::TS;
 
 macro_rules! string_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
         #[serde(rename_all = "snake_case")]
         #[ts(rename_all = "snake_case")]
         pub enum $name { $($variant),+ }
@@ -128,13 +128,13 @@ pub struct AgentRun {
     pub context_usage: Option<ContextUsage>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct ContextCost {
     pub amount: f64,
     pub currency: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct ContextUsage {
     #[ts(type = "number")]
     pub used: u64,
@@ -162,7 +162,7 @@ pub struct AgentDefinition {
 /// `available` mirrors the persisted agents.available column after the daemon
 /// refreshes host resolution. `resolved_command` / `unavailable_reason` are
 /// computed at list time for diagnostics.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct AgentInfo {
     // Catalog ownership loaded from the daemon database.
     #[serde(default)]
@@ -180,7 +180,7 @@ pub struct AgentInfo {
     pub unavailable_reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct Chat {
     pub id: String,
     pub workspace_path: String,
@@ -190,7 +190,7 @@ pub struct Chat {
     pub archived_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct Message {
     pub id: String,
     pub chat_id: String,
@@ -202,7 +202,7 @@ pub struct Message {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct MessagePart {
     pub message_id: String,
     #[ts(type = "number")]
@@ -211,7 +211,7 @@ pub struct MessagePart {
     pub content_json: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct MessageDetail {
     pub message: Message,
     pub parts: Vec<MessagePart>,
@@ -223,7 +223,7 @@ pub struct MessageDetail {
 }
 
 /// Authoritative runtime state. Revisions are comparable only within one daemon instance.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct ChatSessionSnapshot {
     pub daemon_instance_id: String,
     pub chat_id: String,
@@ -244,7 +244,7 @@ pub struct ChatSessionSnapshot {
 
 /// An ACP subagent: a child session the agent created and owns. Clients only
 /// observe it, answer its requests, and cancel it when `can_cancel` is set.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SubagentSession {
     pub session_id: String,
     /// The session that announced it: the chat's session, or another
@@ -266,7 +266,7 @@ pub struct SubagentSession {
     pub additional_directories: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SessionTurnSnapshot {
     pub user_message_id: String,
     pub status: TurnStatus,
@@ -275,21 +275,21 @@ pub struct SessionTurnSnapshot {
     pub error_kind: Option<AgentFailureKind>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SessionPendingRequest {
     pub request_id: String,
     pub kind: SessionRequestKind,
     pub details: Value,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionRequestKind {
     Approval,
     Input,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct ChatDetail {
     #[serde(default)]
     #[ts(optional)]
@@ -309,7 +309,7 @@ pub struct ChatDetail {
 }
 
 /// Agent-advertised slash command. Names and hints are session-owned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct AvailableCommand {
     pub name: String,
     pub description: String,
@@ -317,13 +317,13 @@ pub struct AvailableCommand {
     pub input: Option<AvailableCommandInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct AvailableCommandInput {
     pub hint: String,
 }
 
 /// Ephemeral catalog for one live ACP run; never restored from a previous process.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SessionCommands {
     pub run_id: String,
     pub agent_id: String,
@@ -331,7 +331,7 @@ pub struct SessionCommands {
     pub commands: Vec<AvailableCommand>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SessionConfigSelectChoice {
     pub value: String,
     pub name: String,
@@ -339,7 +339,7 @@ pub struct SessionConfigSelectChoice {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SessionConfigOption {
     pub id: String,
     pub name: String,
@@ -355,7 +355,7 @@ pub struct SessionConfigOption {
     pub options: Vec<SessionConfigSelectChoice>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(tag = "type")]
 pub enum SessionConfigValue {
     #[serde(rename = "id")]
@@ -364,7 +364,7 @@ pub enum SessionConfigValue {
     Boolean { value: bool },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SessionConfigAssignment {
     pub config_id: String,
     pub value: SessionConfigValue,

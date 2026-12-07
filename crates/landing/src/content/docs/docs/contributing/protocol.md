@@ -5,7 +5,7 @@ description: Keep Amarcode's shared contract current and validate changes in the
 
 ## Keep the contract in one place
 
-Client wire types live in `crates/protocol`. Both the daemon and desktop shell consume this Rust crate. The React interface uses the generated `crates/application/src/generated/protocol.ts` file.
+Client wire types live in `crates/protocol`. Both the daemon and desktop shell consume this Rust crate. The React interface uses the generated `crates/application/src/generated/protocol.ts` file. Amarbot's Go daemon adapter uses `crates/amarbot/pion/daemon/protocol/types.gen.go`, generated from the same Rust types and Serde wire schemas.
 
 After changing shared types:
 
