@@ -8,6 +8,13 @@
         "prettier": "^3.9.6",
       },
     },
+    "crates/amarbot": {
+      "name": "@amarcode/amarbot",
+      "version": "0.1.0",
+      "devDependencies": {
+        "typescript": "~5.7.2",
+      },
+    },
     "crates/amarcode-registry": {
       "name": "@amarcode/amarcode-registry",
       "version": "0.1.0",
@@ -164,6 +171,8 @@
     "@ai-sdk/provider": ["@ai-sdk/provider@4.0.7", "", { "dependencies": { "json-schema": "^0.4.0" } }, "sha512-6or44XprPzKbr8zkmzosowSE0pxkvJcoojBL+mCZvPUt3kvXp3XSNqeVun9golb1acEfSo6yaEBRT18h2VU+1Q=="],
 
     "@ai-sdk/provider-utils": ["@ai-sdk/provider-utils@5.0.27", "", { "dependencies": { "@ai-sdk/provider": "4.0.7", "@standard-schema/spec": "^1.1.0", "@workflow/serde": "4.1.0", "eventsource-parser": "^3.0.8", "undici": "^7.28.0" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-EzAn4pdgG5g0xXtH6lE2zyNmfjDQIDjATkfqzuidEI35g++hh4+07vnjzkT/RmGmIClPZiRj/Q2GMPV2V7mkHw=="],
+
+    "@amarcode/amarbot": ["@amarcode/amarbot@workspace:crates/amarbot"],
 
     "@amarcode/amarcode-registry": ["@amarcode/amarcode-registry@workspace:crates/amarcode-registry"],
 
