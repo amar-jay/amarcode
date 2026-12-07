@@ -1,0 +1,370 @@
+import { connectVoicePeer } from "./peer";
+import { createSpokenReplyFormatter } from "./spoken-reply";
+import type { VoicePeer, VoicePeerOptions } from "./peer";
+import type { InterruptReason, SpeechSource, VoiceTurnEvent } from "./protocol";
+import { createVoiceActivityInput } from "./voice-activity";
+import type { VoiceActivityOptions } from "./voice-activity";
+
+export type VoiceTurnTiming = {
+  turnId: string;
+  source: SpeechSource;
+  phase: "transcript_ready" | "reply_text_ready" | "playback_started";
+  /** Time since the client decided to end the turn, before any audio tail. */
+  elapsedMs: number;
+};
+
+export interface VoiceConversationOptions extends VoicePeerOptions {
+  /** Set to true to use the default hands-free voice activity settings. */
+  handsFree?: true | VoiceActivityOptions;
+  onHandsFreeError?: (error: unknown) => void;
+  onTurnTiming?: (timing: VoiceTurnTiming) => void;
+  /** Optional playback controlled by the host, such as streaming TTS. */
+  playback?: {
+    play(text: string, turnId: string, onStarted?: () => void): void;
+    enqueue?(text: string, turnId: string, onStarted?: () => void): void;
+    stop(): void;
+    isPlaying?(): boolean;
+  };
+}
+
+export interface VoiceConversation {
+  startSpeaking(source?: SpeechSource): string;
+  finishSpeaking(): void;
+  setHandsFreeEnabled(enabled: boolean): Promise<void>;
+  setMicrophoneMuted(muted: boolean): void;
+  stopPlayback(): void;
+  stopAgent(): string | undefined;
+  interruptResponse(reason?: InterruptReason): void;
+  close(): void;
+}
+
+type Turn = {
+  id: string;
+  source: SpeechSource;
+  speaking: boolean;
+  captureEnded: boolean;
+  streamed: boolean;
+  muted: boolean;
+  canStopAgent: boolean;
+  endedAt?: number;
+  reportedTiming: Set<VoiceTurnTiming["phase"]>;
+  speakable: ReturnType<typeof createSpokenReplyFormatter>;
+};
+
+export async function connectVoiceConversation(
+  options: VoiceConversationOptions,
+): Promise<VoiceConversation> {
+  options.signal?.throwIfAborted();
+  if (
+    options.microphone.kind !== "audio" ||
+    options.microphone.readyState !== "live"
+  ) {
+    throw new Error("Amarbot requires a live microphone track");
+  }
+  const activity =
+    options.handsFree &&
+    createVoiceActivityInput(
+      options.microphone,
+      options.handsFree === true ? {} : options.handsFree,
+    );
+  const outgoing = activity ? activity.outgoing : options.microphone.clone();
+  outgoing.enabled = false;
+  let current: Turn | undefined;
+  // Playback can begin after the reply's terminal event clears current.
+  let playbackTurn: Turn | undefined;
+  let closed = false;
+  let microphoneMuted = false;
+  let handsFreeEnabled = false;
+  let activityGeneration = 0;
+  let endTimer: ReturnType<typeof setTimeout> | undefined;
+  let transport: VoicePeer | undefined;
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    options.signal?.removeEventListener("abort", close);
+    clearTimeout(endTimer);
+    current = undefined;
+    playbackTurn = undefined;
+    handsFreeEnabled = false;
+    outgoing.enabled = false;
+    if (activity) activity.close();
+    else outgoing.stop();
+    transport?.close();
+    options.playback?.stop();
+  }
+
+  function markTiming(turn: Turn, phase: VoiceTurnTiming["phase"]) {
+    if (turn.endedAt === undefined || turn.reportedTiming.has(phase)) return;
+    turn.reportedTiming.add(phase);
+    options.onTurnTiming?.({
+      turnId: turn.id,
+      source: turn.source,
+      phase,
+      elapsedMs: performance.now() - turn.endedAt,
+    });
+  }
+
+  function stopPlayback() {
+    if (playbackTurn) playbackTurn.muted = true;
+    options.playback?.stop();
+  }
+
+  const onTurn = (event: VoiceTurnEvent) => {
+    const turn = current;
+    if (closed || event.turnId !== turn?.id) return;
+    if (
+      event.phase === "agent_started" ||
+      event.phase === "agent_queued" ||
+      event.phase === "agent_queue_paused"
+    ) {
+      turn.canStopAgent = true;
+    }
+    if (event.phase === "transcribing" && !turn.captureEnded) {
+      // The peer can end an overlong capture before the client does.
+      clearTimeout(endTimer);
+      outgoing.enabled = false;
+      turn.speaking = false;
+      turn.captureEnded = true;
+    }
+    if (event.phase === "transcript" && event.text)
+      markTiming(turn, "transcript_ready");
+    if (
+      (event.phase === "reply" || event.phase === "reply_delta") &&
+      event.text?.trim()
+    ) {
+      markTiming(turn, "reply_text_ready");
+    }
+    if (closed || current !== turn) return;
+
+    const onReplyStarted = () => {
+      if (!closed && playbackTurn === turn && !turn.muted) {
+        markTiming(turn, "playback_started");
+      }
+    };
+    if (
+      !turn.muted &&
+      (event.phase === "approval_required" || event.phase === "input_required")
+    ) {
+      const notice =
+        event.phase === "approval_required"
+          ? "The agent is waiting for your approval in the chat."
+          : "The agent has a question for you in the chat.";
+      if (options.playback?.enqueue) options.playback.enqueue(notice, turn.id);
+      else options.playback?.play(notice, turn.id);
+    }
+    if (
+      event.phase === "reply_delta" &&
+      event.text &&
+      !turn.muted &&
+      options.playback?.enqueue
+    ) {
+      turn.streamed = true;
+      const spoken = turn.speakable(event.text);
+      if (spoken) options.playback.enqueue(spoken, turn.id, onReplyStarted);
+    }
+    if (
+      event.phase === "reply" ||
+      event.phase === "error" ||
+      event.phase === "interrupted"
+    ) {
+      clearTimeout(endTimer);
+      outgoing.enabled = false;
+      current = undefined;
+    }
+    if (
+      event.phase === "reply" &&
+      event.text &&
+      !turn.streamed &&
+      !turn.muted
+    ) {
+      const spoken = turn.speakable(event.text);
+      if (spoken) {
+        if (options.playback?.enqueue) {
+          options.playback.enqueue(spoken, turn.id, onReplyStarted);
+        } else {
+          options.playback?.play(spoken, turn.id, onReplyStarted);
+        }
+      }
+    } else if (event.phase === "interrupted" || event.phase === "error") {
+      stopPlayback();
+    }
+    options.onTurn?.(event);
+  };
+  options.signal?.addEventListener("abort", close, { once: true });
+  const peer = await connectVoicePeer({
+    ...options,
+    microphone: outgoing,
+    onTurn,
+    onDisconnect(error) {
+      close();
+      options.onDisconnect?.(error);
+    },
+  }).catch((error: unknown) => {
+    close();
+    throw error;
+  });
+  transport = peer;
+  if (closed) {
+    peer.close();
+    options.signal?.throwIfAborted();
+    throw new Error("The Amarbot voice connection closed during setup.");
+  }
+
+  function finishSpeaking() {
+    const turn = current;
+    if (!turn?.speaking) return;
+    turn.speaking = false;
+    turn.endedAt = performance.now();
+    const end = () => {
+      if (current !== turn) return;
+      outgoing.enabled = false;
+      try {
+        peer.send({
+          type: "speech",
+          turnId: turn.id,
+          phase: "ended",
+          source: turn.source,
+        });
+      } catch (cause) {
+        // Without the end marker, the peer could treat a partial recording as a prompt.
+        close();
+        const error = new Error("Could not end the Amarbot recording.", { cause });
+        options.onDisconnect?.(error);
+        throw error;
+      }
+      turn.captureEnded = true;
+    };
+    if (activity && turn.source === "manual") {
+      // Flush the end of a manual utterance through the delay line.
+      endTimer = setTimeout(() => {
+        try {
+          end();
+        } catch {
+          // end() already closed the session and reported the disconnect.
+        }
+      }, activity.delayMs);
+    } else {
+      end();
+    }
+  }
+
+  function startSpeaking(source: SpeechSource = "manual") {
+    if (closed) throw new Error("Amarbot voice conversation is closed");
+    if (microphoneMuted) throw new Error("Amarbot microphone is muted");
+    if (current?.speaking) return current.id;
+    if (activity && source === "manual" && !handsFreeEnabled) {
+      void activity.resume().catch((error: unknown) => {
+        if (!closed) options.onControlError?.(String(error));
+      });
+    }
+    clearTimeout(endTimer);
+    outgoing.enabled = false;
+    stopPlayback();
+    const id = crypto.randomUUID();
+    peer.send({ type: "speech", turnId: id, phase: "started", source });
+    current = {
+      id,
+      source,
+      speaking: true,
+      captureEnded: false,
+      streamed: false,
+      muted: false,
+      canStopAgent: false,
+      reportedTiming: new Set(),
+      speakable: createSpokenReplyFormatter(),
+    };
+    playbackTurn = current;
+    outgoing.enabled = true;
+    return id;
+  }
+
+  async function setHandsFreeEnabled(enabled: boolean) {
+    if (closed || enabled === handsFreeEnabled) return;
+    if (!activity) throw new Error("Hands-free voice was not configured");
+    const generation = ++activityGeneration;
+    handsFreeEnabled = enabled;
+    if (!enabled) {
+      activity.stop();
+      if (current?.source === "voice_activity") finishSpeaking();
+      return;
+    }
+    try {
+      await activity.start(
+        (phase) => {
+          if (!handsFreeEnabled || closed || microphoneMuted) return;
+          try {
+            if (phase === "started") startSpeaking("voice_activity");
+            else if (current?.source === "voice_activity") finishSpeaking();
+          } catch (error) {
+            outgoing.enabled = false;
+            handsFreeEnabled = false;
+            activity.stop();
+            options.onHandsFreeError?.(error);
+          }
+        },
+        () => options.playback?.isPlaying?.() ?? false,
+      );
+    } catch (error) {
+      if (generation !== activityGeneration || closed) return;
+      handsFreeEnabled = false;
+      throw error;
+    }
+  }
+
+  function interruptResponse(reason: InterruptReason = "user_stop") {
+    stopPlayback();
+    const target = current;
+    if (!target) return;
+    clearTimeout(endTimer);
+    outgoing.enabled = false;
+    current = undefined;
+    peer.send({
+      type: "interrupt",
+      id: crypto.randomUUID(),
+      targetId: target.id,
+      scope: "response",
+      reason,
+    });
+  }
+
+  return {
+    startSpeaking,
+    finishSpeaking,
+    setHandsFreeEnabled,
+    setMicrophoneMuted(muted) {
+      if (closed || muted === microphoneMuted) return;
+      microphoneMuted = muted;
+      const target = current;
+      if (muted) outgoing.enabled = false;
+      activity?.setMuted(muted);
+      if (!muted || !target || target.captureEnded) return;
+      try {
+        interruptResponse();
+      } finally {
+        options.onTurn?.({
+          type: "turn",
+          turnId: target.id,
+          phase: "interrupted",
+          elapsedMs: 0,
+        });
+      }
+    },
+    stopPlayback,
+    stopAgent() {
+      if (!current?.canStopAgent) return;
+      const id = crypto.randomUUID();
+      peer.send({
+        type: "interrupt",
+        id,
+        targetId: current.id,
+        scope: "agent",
+        reason: "user_stop",
+      });
+      stopPlayback();
+      return id;
+    },
+    interruptResponse,
+    close,
+  };
+}

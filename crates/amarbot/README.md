@@ -2,40 +2,56 @@
 
 Amarbot is a real-time voice client and a Pion WebRTC peer. The TypeScript package is UI-independent so Amarcode Desktop, the web app, or another browser client can host it. The Go module provides signaling and the hooks where voice processing and agent integration can attach.
 
-## Run the scaffold
+## Preview voice in Amarcode Desktop
 
-From the repository root, run `bun install` and `bun run --cwd crates/amarbot check`. Then start the signaling server:
+With a local Amarcode daemon running, start the peer and the desktop development app in separate terminals from the repository root:
+
+```sh
+(cd crates/amarbot/pion && AMARBOT_ALLOW_LOCAL_CHAT_SELECTION=1 go run ./cmd/amarbot)
+VITE_AMARBOT_VOICE=1 bun run app:dev
+```
+
+Both commands use loopback listeners. If the daemon uses a nondefault TCP port, give the peer the same `AMARCODE_DAEMON_ADDR` as the desktop app. Open a chat with an available agent, select **Amarbot voice** in the chat header, and select **Start voice**. Use **Talk** and **Send recording** for manual turns, or enable **Hands-free** after connecting. **Mute microphone** discards an unfinished recording and blocks new speech input while replies can continue. **Silence reply** clears voice playback while the agent continues in the chat. **End voice** releases the microphone.
+
+This preview uses the chat and agent already selected in Amarcode. Amarbot announces when the active voice turn needs an approval or an answer. Respond from the existing chat controls. **Stop voice turn** stops recording or waiting for the spoken reply. Once the prompt reaches the daemon, the agent can keep working. **Cancel prompt** removes a voice request that is still queued, including in a paused queue. **Stop agent** targets the exact running turn. Both leave other queued turns in place. Closing the panel or changing the chat, agent, or daemon connection ends the voice session.
+
+## Run a voice conversation
+
+Start the Pion peer beside a running Amarcode daemon. Set `AMARBOT_CHAT_ID` to an existing chat and `AMARBOT_AGENT_ID` to an available agent. Set `AMARCODE_DAEMON_ADDR` if the daemon uses a nondefault loopback TCP listener.
 
 ```sh
 cd crates/amarbot/pion
-go run ./cmd/amarbot
+AMARBOT_CHAT_ID=your-chat-id AMARBOT_AGENT_ID=your-agent-id go run ./cmd/amarbot
 ```
 
-The development server listens on `127.0.0.1:8788`. It serves `GET /healthz` and accepts an SDP offer at `POST /offer`. Point the host application's development proxy at the offer route so the browser uses a same-origin URL.
+The peer listens on `127.0.0.1:8788`. Point the host application's development proxy at `POST /offer` and preserve the original loopback Host header. Browser offers must use the same origin as the host application. Closing the voice control channel releases the server-side session.
 
 ```ts
-import { connectVoicePeer } from "@amarcode/amarbot";
+import {
+  connectVoiceConversation,
+  createBrowserSpeechPlayback,
+} from "@amarcode/amarbot";
 
-async function startVoice(audioElement: HTMLAudioElement) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+async function startVoice() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true },
+  });
   try {
-    const track = stream.getAudioTracks()[0];
-    if (!track) throw new Error("Microphone returned no audio track");
+    const microphone = stream.getAudioTracks()[0];
+    if (!microphone) throw new Error("Microphone returned no audio track");
 
-    const peer = await connectVoicePeer({
+    const conversation = await connectVoiceConversation({
       offerUrl: "/offer",
-      microphone: track,
-      onRemoteAudio: (track) => {
-        audioElement.srcObject = new MediaStream([track]);
-      },
-      onTiming: (timing) => console.log(timing),
+      microphone,
+      handsFree: true,
+      playback: createBrowserSpeechPlayback(),
+      onTurn: (event) => console.log(event.phase, event.text, event.elapsedMs),
+      onTurnTiming: (timing) => console.log(timing.phase, timing.elapsedMs),
     });
-
     return {
-      peer,
+      conversation,
       disconnect() {
-        peer.close();
-        audioElement.srcObject = null;
+        conversation.close();
         stream.getTracks().forEach((track) => track.stop());
       },
     };
@@ -46,14 +62,18 @@ async function startVoice(audioElement: HTMLAudioElement) {
 }
 ```
 
-The host owns microphone permission, playback, and track cleanup. The default Go command consumes incoming audio and leaves the outbound Opus track silent. An application can provide a per-peer handler through `OfferHandler.NewSession` to receive audio and write outbound Opus RTP.
+Call `startSpeaking()` and `finishSpeaking()` for push-to-talk. For hands-free mode, call `await conversation.setHandsFreeEnabled(true)` from a user interaction after connecting. The browser detects sustained speech and closes the turn after a quiet interval. Starting a new turn stops playback immediately. Call `setHandsFreeEnabled(false)` to return to manual operation.
+
+Passing an `AbortSignal` lets the host end the voice session during setup or after connecting. A failed connection or closed control channel also stops playback and releases Amarbot's outgoing track. The host owns the original microphone track and can use `onDisconnect` to release it after unexpected transport loss.
+
+Hands-free detection runs in the browser. The outgoing microphone track stays muted between turns. A 160 ms local audio delay preserves the beginning of speech while the detector confirms a new turn. Playback raises the activation threshold when the playback adapter reports active speech. The browser's microphone echo cancellation still matters when using speakers. Amarbot captures Opus RTP while the turn is open, accepts a short media tail, and sends in-memory Ogg audio to the daemon's transcription RPC. The transcript becomes an ordinary prompt in the configured chat. The browser begins speaking complete sentences as the agent produces them. Playback reads link labels and points you to fenced code in the chat, where the full Markdown remains available. An older daemon falls back to speaking the completed reply. Without chat and agent configuration, the Go command runs the transport scaffold.
 
 ## Media and turn control
 
 - Audio uses WebRTC media tracks. The ordered, reliable `amarbot.control.v1` data channel carries speech boundaries, interrupt requests, acknowledgements, and timing probes.
 - A speech event carries a turn ID and says whether its boundary came from a manual control or voice activity detection. The host supplies those boundaries.
-- An interrupt carries a request ID, target ID, scope (`playback`, `response`, or `agent`), and reason (`barge_in`, `user_stop`, or `superseded`). The target identifies the playback item, response, or agent run. Playback can stop immediately in the client. The Go hook decides whether it accepts cancellation for the specified target. An acknowledgement reports acceptance only. The default peer declines all interrupts.
-- Timing callbacks report local offer readiness, remote answer application, control-channel readiness, and control round-trip time. Future voice processing can measure speech end to first audible response and interruption to silence independently.
+- An interrupt carries a request ID, target ID, scope (`playback`, `response`, or `agent`), and reason (`barge_in`, `user_stop`, or `superseded`). The target identifies the voice turn. An explicit agent stop resolves it to the daemon chat, run, and user-message IDs. Playback can stop immediately in the client. The Go hook decides whether it accepts cancellation for the specified target. An acknowledgement reports acceptance only. The default peer declines all interrupts.
+- Timing callbacks report local offer readiness, remote answer application, control-channel readiness, and control round-trip time. Server turn events measure time from the server receiving the speech boundary. The client exposes separate `onTurnTiming` samples for transcript receipt, first reply text, and the speech engine reporting playback start. They use the same browser clock, starting at manual release or the hands-free stop decision. The playback sample includes the synthesis queue and excludes approval announcements.
 - The local scaffold exchanges full SDP in one HTTP request. A hosted deployment needs authenticated signaling and a decision about trickle ICE and TURN.
 
 ## Connect to an Amarcode daemon
@@ -71,4 +91,18 @@ For a voice session attached to a chat:
 
 Commands and subscriptions use separate connections. Closing a subscription or canceling a Go context releases the connection. An explicit daemon stop is a separate RPC. Bind the chat and agent to the Go session when integrating with Pion. Keep playback and voice-response interruptions local to their respective handlers, since daemon cancellation is chat-wide.
 
-The default Pion command still runs the transport scaffold. Voice activity detection, playback buffering, speech models, and wiring a specific chat into a Pion session are implementation points for the next slice.
+Streaming playback follows the queued request ID advertised by the daemon. Silencing a reply clears queued speech for the current turn, and a new utterance interrupts playback. The agent can still complete its work in the chat.
+
+If the daemon event connection drops after the agent starts work, Amarbot resubscribes and checks that the daemon still reports the same turn. It resumes without resending chunks already queued for playback. If the daemon restarted or the turn can no longer be identified, the panel directs you to the chat. Reconnecting does not resubmit prompts.
+
+## Voice regression checks
+
+The Go fixture opens a real WebRTC connection, sends synthetic Opus audio, and uses a scripted daemon RPC peer. It checks Ogg framing, prompt correlation, streaming reply chunks during pauses, and interruption without talking to a transcription provider. The daemon's existing ACP integration suite also checks that the request ID reaches the turn event after the user message is stored.
+
+```sh
+(cd crates/amarbot/pion && go test ./voice)
+cargo test -p amarcode-daemon --test vertical_slice create_chat_prompt_store_and_events
+bun test crates/amarbot/tests
+```
+
+With Playwright Chromium installed, `bun run --cwd crates/amarbot test:browser` exercises the actual browser Web Audio and WebRTC input path. It generates a test tone and checks hands-free start, mute, unmute, and end detection between two browser peers. The fixture uses neither a microphone nor the daemon.

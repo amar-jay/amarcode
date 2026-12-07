@@ -70,7 +70,7 @@ fn fifo_dedup_edit_remove_and_pause_resume() {
     let (started, read) = mpsc::channel();
     let (release, receive) = mpsc::channel();
     let receive = Mutex::new(receive);
-    let queue = PromptQueue::new(store, events, move |p, _| {
+    let queue = PromptQueue::new(store, events, move |_, p, _| {
         started.send(p.text.clone()).unwrap();
         receive.lock().unwrap().recv().unwrap();
         Ok(result(p))
@@ -108,7 +108,7 @@ fn failure_pauses_and_resume_does_not_replay_failed_work() {
     let (started, read) = mpsc::channel();
     let (release, receive) = mpsc::channel();
     let receive = Mutex::new(receive);
-    let queue = PromptQueue::new(store, events, move |p, _| {
+    let queue = PromptQueue::new(store, events, move |_, p, _| {
         started.send(p.text.clone()).unwrap();
         receive.lock().unwrap().recv().unwrap();
         if p.text == "fail" {
@@ -138,7 +138,7 @@ fn stop_marks_a_starting_delivery_and_holds_followups() {
     let receive = Mutex::new(receive);
     let saw_stop = Arc::new(AtomicBool::new(false));
     let check = saw_stop.clone();
-    let queue = PromptQueue::new(store, events, move |p, stopped| {
+    let queue = PromptQueue::new(store, events, move |_, p, stopped| {
         started.send(()).unwrap();
         receive.lock().unwrap().recv().unwrap();
         check.store(stopped.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -183,7 +183,7 @@ fn restart_preserves_waiting_jobs_but_never_replays_a_running_job() {
     assert_eq!(state.items[1].status, "queued");
     let (events, _) = broadcast::channel(4);
     let (send, read) = mpsc::channel();
-    let queue = PromptQueue::new(store, events, move |p, _| {
+    let queue = PromptQueue::new(store, events, move |_, p, _| {
         send.send(p.text.clone()).unwrap();
         Ok(result(p))
     });
@@ -201,7 +201,7 @@ fn legacy_prompt_rpc_and_followups_share_one_fifo() {
     let (send, read) = mpsc::channel();
     let (release, receive) = mpsc::channel();
     let receive = Mutex::new(receive);
-    let queue = PromptQueue::new(store, events, move |p, _| {
+    let queue = PromptQueue::new(store, events, move |_, p, _| {
         send.send(p.text.clone()).unwrap();
         receive.lock().unwrap().recv().unwrap();
         Ok(result(p))
@@ -226,7 +226,7 @@ fn legacy_prompt_rpc_and_followups_share_one_fifo() {
 #[test]
 fn attachment_config_and_queue_limits_are_preserved() {
     let (store, chat, events) = setup();
-    let queue = PromptQueue::new(store.clone(), events, |_, _| {
+    let queue = PromptQueue::new(store.clone(), events, |_, _, _| {
         panic!("paused queue must not execute")
     });
     queue.update(action(&chat, "pause", None, None)).unwrap();
@@ -273,7 +273,7 @@ fn concurrent_retries_only_deliver_once() {
     let (send, read) = mpsc::channel();
     let (release, receive) = mpsc::channel();
     let receive = Mutex::new(receive);
-    let queue = PromptQueue::new(store, events, move |p, _| {
+    let queue = PromptQueue::new(store, events, move |_, p, _| {
         send.send(p.text.clone()).unwrap();
         receive.lock().unwrap().recv().unwrap();
         Ok(result(p))
@@ -312,7 +312,7 @@ fn send_now_stops_the_running_turn_and_sends_that_message_next() {
     let (started, read) = mpsc::channel();
     let (release, receive) = mpsc::channel::<()>();
     let receive = Mutex::new(receive);
-    let queue = PromptQueue::new(store, events, move |p, stopped| {
+    let queue = PromptQueue::new(store, events, move |_, p, stopped| {
         started.send(p.text.clone()).unwrap();
         receive.lock().unwrap().recv().unwrap();
         let mut result = result(p);
@@ -349,7 +349,7 @@ fn send_now_stops_the_running_turn_and_sends_that_message_next() {
 fn send_now_resumes_a_paused_queue_without_cancelling() {
     let (store, chat, events) = setup();
     let (started, read) = mpsc::channel();
-    let queue = PromptQueue::new(store, events, move |p, _| {
+    let queue = PromptQueue::new(store, events, move |_, p, _| {
         started.send(p.text.clone()).unwrap();
         Ok(result(p))
     });

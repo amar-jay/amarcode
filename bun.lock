@@ -12,6 +12,7 @@
       "name": "@amarcode/amarbot",
       "version": "0.1.0",
       "devDependencies": {
+        "playwright": "^1.64.1",
         "typescript": "~5.7.2",
       },
     },
@@ -30,6 +31,7 @@
       "name": "@amarcode/application",
       "version": "0.1.0",
       "dependencies": {
+        "@amarcode/amarbot": "workspace:*",
         "@base-ui/react": "^1.7.0",
         "@codemirror/autocomplete": "^6.20.3",
         "@codemirror/commands": "^6.11.1",

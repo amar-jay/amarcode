@@ -154,14 +154,14 @@ impl App {
         let prompt_queue = crate::service::prompt_queue::PromptQueue::new(
             Arc::clone(&store),
             events.clone(),
-            move |p, stopped| {
+            move |request_id, p, stopped| {
                 queue_sessions.prompt_with_cancel_signal(
                     &p.chat_id,
                     &p.agent_id,
                     &p.text,
                     p.attachments,
                     p.config_values,
-                    Some(stopped),
+                    Some((request_id, stopped)),
                 )
             },
         );

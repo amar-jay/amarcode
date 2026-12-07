@@ -117,7 +117,7 @@ impl SessionManager {
         text: impl AsRef<str>,
         attachments: Vec<crate::protocol::rpc::PromptAttachment>,
         config_values: Vec<crate::protocol::SessionConfigAssignment>,
-        stopped: Option<&std::sync::atomic::AtomicBool>,
+        job: Option<(&str, &std::sync::atomic::AtomicBool)>,
     ) -> Result<PromptResult> {
         let text = text.as_ref().trim();
         if text.is_empty() && attachments.is_empty() {
@@ -137,7 +137,7 @@ impl SessionManager {
             .map_err(|_| Error::msg("prompt lock poisoned"))?;
 
         let check_stopped = || -> Result<()> {
-            if stopped.is_some_and(|signal| signal.load(std::sync::atomic::Ordering::SeqCst)) {
+            if job.is_some_and(|(_, signal)| signal.load(std::sync::atomic::Ordering::SeqCst)) {
                 let _ = self.cancel(chat_id);
                 return Err(Error::msg("Prompt stopped before delivery"));
             }
@@ -279,6 +279,7 @@ impl SessionManager {
             chat_id: chat_id.to_owned(),
             run_id: run_id.clone(),
             user_message_id: user_message.id.clone(),
+            request_id: job.map(|(request_id, _)| request_id.to_owned()),
             status: TurnStatus::Started,
             stop_reason: None,
             error_message: None,

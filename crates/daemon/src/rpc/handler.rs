@@ -168,6 +168,7 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
             set_session_config_option(app, params).await?,
         )),
         methods::CANCEL => Ok(DispatchOutcome::Result(cancel(app, params).await?)),
+        methods::CANCEL_TURN => Ok(DispatchOutcome::Result(cancel_turn(app, params).await?)),
         methods::CANCEL_SUBAGENT => {
             Ok(DispatchOutcome::Result(cancel_subagent(app, params).await?))
         }
@@ -581,6 +582,32 @@ async fn cancel(app: &App, params: Value) -> Result<Value> {
     })?;
     to_value(CancelResult {
         cancelled: true,
+        chat_id: p.chat_id,
+    })
+}
+
+async fn cancel_turn(app: &App, params: Value) -> Result<Value> {
+    let p: crate::protocol::rpc::CancelTurnParams = parse_params(params)?;
+    if [
+        p.chat_id.as_str(),
+        p.run_id.as_str(),
+        p.user_message_id.as_str(),
+    ]
+    .iter()
+    .any(|id| id.trim().is_empty())
+    {
+        return Err(Error::msg(
+            "chat, run, and user message IDs must not be empty",
+        ));
+    }
+    let cancelled = tokio::task::block_in_place(|| {
+        app.prompt_queue.interrupt_turn(&p.chat_id, || {
+            app.sessions
+                .cancel_turn(&p.chat_id, &p.run_id, &p.user_message_id)
+        })
+    })?;
+    to_value(CancelResult {
+        cancelled,
         chat_id: p.chat_id,
     })
 }

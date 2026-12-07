@@ -167,6 +167,7 @@ fn handle_inbound(
                             chat_id: chat_id.to_owned(),
                             run_id: run_id.to_owned(),
                             user_message_id,
+                            request_id: None,
                             status: TurnStatus::Failed,
                             stop_reason: None,
                             error_message: Some(failure.message.clone()),

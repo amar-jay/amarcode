@@ -20,6 +20,7 @@
     "web:deploy": "VERCEL_CLI_USE_NATIVE_BINARY=0 bunx vercel deploy --prod --cwd ../.."
   },
   "dependencies": {
+    "@amarcode/amarbot": "workspace:*",
     "@base-ui/react": "^1.7.0",
     "@codemirror/autocomplete": "^6.20.3",
     "@codemirror/commands": "^6.11.1",

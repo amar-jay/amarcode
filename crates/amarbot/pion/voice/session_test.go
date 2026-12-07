@@ -1,0 +1,568 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/amar-jay/amarcode/crates/amarbot/pion"
+	"github.com/amar-jay/amarcode/crates/amarbot/pion/daemon"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+const (
+	fixtureChat = "voice-chat"
+	fixtureRun  = "voice-run"
+	fixtureUser = "voice-user-message"
+)
+
+func TestCaptureLimitDoesNotCutOffAudioTail(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	current := &turn{ctx: ctx, cancel: cancel, endedAt: time.Now(), timer: time.NewTimer(time.Hour)}
+	defer current.timer.Stop()
+	s := &session{turn: current}
+
+	s.finishCapture(current, true)
+	if s.turn != current || current.captured {
+		t.Fatal("duration callback ended a capture while the audio tail was pending")
+	}
+
+	s.finishCapture(current, false)
+	if s.turn != nil || !current.captured {
+		t.Fatal("audio tail callback did not finish the capture")
+	}
+}
+
+func TestWebRTCVoiceTurn(t *testing.T) {
+	for _, mode := range []string{"speak to completion", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "cancel a paused prompt", "cancel a prompt starting during removal"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			racingRemoval := mode == "cancel a prompt starting during removal"
+			fixture := newVoiceFixture(t, ctx, mode == "cancel a paused prompt" || racingRemoval, racingRemoval)
+			chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
+			offer := pion.OfferHandler{NewSession: chat.NewSession}
+			mic, control, messages := openVoicePeer(t, ctx, offer)
+
+			sendVoiceControl(t, control, map[string]string{
+				"type": "speech", "turnId": "voice-1", "phase": "started", "source": "manual",
+			})
+			waitVoiceMessage(t, ctx, messages, "turn", "listening")
+			for range 8 {
+				// An Opus silence frame is enough to exercise RTP and Ogg. The
+				// scripted daemon supplies a transcript independent of audio.
+				if err := mic.WriteSample(media.Sample{
+					Data: []byte{0xf8, 0xff, 0xfe}, Duration: 20 * time.Millisecond,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			sendVoiceControl(t, control, map[string]string{
+				"type": "speech", "turnId": "voice-1", "phase": "ended", "source": "manual",
+			})
+			transcript := waitVoiceMessage(t, ctx, messages, "turn", "transcript")
+			if transcript.Text != "Describe the change." {
+				t.Fatalf("unexpected transcript %q", transcript.Text)
+			}
+			if racingRemoval {
+				waitVoiceMessage(t, ctx, messages, "turn", "agent_queue_paused")
+				sendVoiceControl(t, control, map[string]string{
+					"type": "interrupt", "id": "cancel-starting", "targetId": "voice-1",
+					"scope": "agent", "reason": "user_stop",
+				})
+				waitVoiceMessage(t, ctx, messages, "turn", "agent_started")
+				close(fixture.failRemoval)
+				waitAgentStop(t, ctx, messages)
+				return
+			}
+			if mode == "cancel a paused prompt" {
+				waitVoiceMessage(t, ctx, messages, "turn", "agent_queue_paused")
+				fixture.events <- nil
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_reconnecting")
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_reconnected")
+				sendVoiceControl(t, control, map[string]string{
+					"type": "interrupt", "id": "cancel-queued", "targetId": "voice-1",
+					"scope": "agent", "reason": "user_stop",
+				})
+				waitAgentStop(t, ctx, messages)
+				if got := fixture.submissions.Load(); got != 1 {
+					t.Fatalf("expected one prompt submission after reconnect, got %d", got)
+				}
+				return
+			}
+
+			delta := waitVoiceMessage(t, ctx, messages, "turn", "reply_delta")
+			if delta.TurnID != "voice-1" || delta.Text != "First sentence." {
+				t.Fatalf("unexpected first reply delta %+v", delta)
+			}
+			if mode == "stop exact agent turn" {
+				sendVoiceControl(t, control, map[string]string{
+					"type": "interrupt", "id": "stop-agent", "targetId": "voice-1",
+					"scope": "agent", "reason": "user_stop",
+				})
+				waitAgentStop(t, ctx, messages)
+				return
+			}
+
+			fixture.pendingRequest("other-turn", "input")
+			fixture.pendingRequest(fixtureUser, "approval")
+			waitVoiceMessage(t, ctx, messages, "turn", "approval_required")
+			fixture.pendingRequest(fixtureUser, "approval")
+			fixture.pendingRequest(fixtureUser, "")
+			waitVoiceMessage(t, ctx, messages, "turn", "agent_resumed")
+
+			if mode == "recover a completed reply" {
+				fixture.finished.Store(true)
+				fixture.events <- nil
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_reconnecting")
+				delta := waitVoiceMessage(t, ctx, messages, "turn", "reply_delta")
+				if delta.Text != " Second sentence. Final sentence." {
+					t.Fatalf("expected only the unread reply after reconnect, got %q", delta.Text)
+				}
+				reply := waitVoiceMessage(t, ctx, messages, "turn", "reply")
+				if reply.Text != "First sentence. Second sentence. Final sentence." {
+					t.Fatalf("unexpected recovered reply %q", reply.Text)
+				}
+				if got := fixture.submissions.Load(); got != 1 {
+					t.Fatalf("expected one prompt submission, got %d", got)
+				}
+				return
+			}
+
+			if mode == "recover the same reply stream" {
+				fixture.events <- nil
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_reconnecting")
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_reconnected")
+			}
+
+			if mode == "interrupt streamed speech" {
+				sendVoiceControl(t, control, map[string]string{
+					"type": "interrupt", "id": "interrupt-1", "targetId": "voice-1",
+					"scope": "response", "reason": "barge_in",
+				})
+				waitVoiceMessage(t, ctx, messages, "turn", "interrupted")
+				ack := waitVoiceMessage(t, ctx, messages, "interrupt_ack", "")
+				if !ack.Accepted {
+					t.Fatal("voice interrupt was declined")
+				}
+				fixture.complete()
+				sendVoiceControl(t, control, map[string]string{"type": "ping", "id": "sync"})
+				waitVoiceMessage(t, ctx, messages, "pong", "")
+				return
+			}
+
+			fixture.nextSentence()
+			// The next sentence must arrive without a daemon completion event
+			// or a second message notification to trigger the refresh.
+			delta = waitVoiceMessage(t, ctx, messages, "turn", "reply_delta")
+			if delta.Text != " Second sentence." {
+				t.Fatalf("unexpected second reply delta %+v", delta)
+			}
+			fixture.complete()
+			delta = waitVoiceMessage(t, ctx, messages, "turn", "reply_delta")
+			if delta.Text != " Final sentence." {
+				t.Fatalf("unexpected final reply delta %+v", delta)
+			}
+			reply := waitVoiceMessage(t, ctx, messages, "turn", "reply")
+			if reply.Text != "First sentence. Second sentence. Final sentence." {
+				t.Fatalf("unexpected terminal reply %+v", reply)
+			}
+			if fixture.submissions.Load() != 1 {
+				t.Fatalf("the voice prompt was submitted %d times", fixture.submissions.Load())
+			}
+		})
+	}
+}
+
+func waitAgentStop(t *testing.T, ctx context.Context, messages <-chan voiceMessage) {
+	t.Helper()
+	acknowledged, interrupted := false, false
+	for !acknowledged || !interrupted {
+		select {
+		case message := <-messages:
+			if message.Type == "interrupt_ack" {
+				if !message.Accepted {
+					t.Fatal("targeted agent stop was declined")
+				}
+				acknowledged = true
+			}
+			if message.Phase == "interrupted" {
+				interrupted = true
+			}
+			if message.Phase == "error" || message.Phase == "reply" {
+				t.Fatalf("unexpected terminal event after stopping: %+v", message)
+			}
+		case <-ctx.Done():
+			t.Fatalf("missing agent-stop acknowledgment or interrupted event: %v", ctx.Err())
+		}
+	}
+}
+
+type voiceMessage struct {
+	pion.TurnEvent
+	Type     string `json:"type"`
+	Accepted bool   `json:"accepted"`
+}
+
+func waitVoiceMessage(t *testing.T, ctx context.Context, messages <-chan voiceMessage, kind, phase string) voiceMessage {
+	t.Helper()
+	for {
+		select {
+		case message := <-messages:
+			if message.Type == kind && message.Phase == phase {
+				return message
+			}
+			if message.Phase == "error" || message.Phase == "reply" || message.Phase == "reply_delta" ||
+				message.Phase == "approval_required" || message.Phase == "input_required" {
+				t.Fatalf("while waiting for %s/%s got %+v", kind, phase, message)
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s/%s: %v", kind, phase, ctx.Err())
+		}
+	}
+}
+
+func openVoicePeer(t *testing.T, ctx context.Context, handler pion.OfferHandler) (*webrtc.TrackLocalStaticSample, *webrtc.DataChannel, <-chan voiceMessage) {
+	t.Helper()
+	peer, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	mic, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
+		MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
+	}, "fixture-mic", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.AddTrack(mic); err != nil {
+		t.Fatal(err)
+	}
+	control, err := peer.CreateDataChannel("amarbot.control.v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := make(chan struct{})
+	control.OnOpen(func() { close(open) })
+	messages := make(chan voiceMessage, 32)
+	control.OnMessage(func(raw webrtc.DataChannelMessage) {
+		var event voiceMessage
+		if err := json.Unmarshal(raw.Data, &event); err != nil {
+			t.Errorf("bad voice message: %v", err)
+			return
+		}
+		select {
+		case messages <- event:
+		case <-ctx.Done():
+		}
+	})
+	offer, err := peer.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gathered := webrtc.GatheringCompletePromise(peer)
+	if err := peer.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gathered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	payload, err := json.Marshal(peer.LocalDescription())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/offer", bytes.NewReader(payload)).WithContext(ctx)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("offer failed (%d): %s", response.Code, response.Body.String())
+	}
+	var answer webrtc.SessionDescription
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetRemoteDescription(answer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-open:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	return mic, control, messages
+}
+
+func sendVoiceControl(t *testing.T, control *webrtc.DataChannel, event map[string]string) {
+	t.Helper()
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := control.SendText(string(body)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type voiceFixture struct {
+	client      *daemon.Client
+	events      chan map[string]any
+	secondReady atomic.Bool
+	finished    atomic.Bool
+	submissions atomic.Int32
+	paused      bool
+	queued      atomic.Value
+	failRemoval chan struct{}
+}
+
+func newVoiceFixture(t *testing.T, ctx context.Context, paused, racingRemoval bool) *voiceFixture {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := daemon.NewLocal(listener.Addr().String())
+	if err != nil {
+		_ = listener.Close()
+		t.Fatal(err)
+	}
+	fixture := &voiceFixture{client: client, events: make(chan map[string]any, 16), paused: paused}
+	if racingRemoval {
+		fixture.failRemoval = make(chan struct{})
+	}
+	var handlers sync.WaitGroup
+	handlers.Add(1)
+	go func() {
+		defer handlers.Done()
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			handlers.Add(1)
+			go func() {
+				defer handlers.Done()
+				defer conn.Close()
+				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+				defer stop()
+				if err := fixture.serve(ctx, conn); err != nil && ctx.Err() == nil {
+					t.Errorf("daemon fixture: %v", err)
+				}
+			}()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		handlers.Wait()
+	})
+	return fixture
+}
+
+func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
+	var request struct {
+		Method string
+		Params json.RawMessage
+	}
+	if err := json.NewDecoder(conn).Decode(&request); err != nil {
+		return err
+	}
+	out := json.NewEncoder(conn)
+	result := func(value any) error {
+		return out.Encode(map[string]any{"result": value})
+	}
+	switch request.Method {
+	case "transcribe_audio":
+		var audio struct {
+			AudioBase64 string `json:"audio_base64"`
+			MimeType    string `json:"mime_type"`
+		}
+		if err := json.Unmarshal(request.Params, &audio); err != nil {
+			return err
+		}
+		data, err := base64.StdEncoding.DecodeString(audio.AudioBase64)
+		if err != nil || audio.MimeType != "audio/ogg" ||
+			!bytes.HasPrefix(data, []byte("OggS")) || !bytes.Contains(data, []byte("OpusHead")) ||
+			!bytes.Contains(data, []byte{0xf8, 0xff, 0xfe}) {
+			return fmt.Errorf("not the expected Ogg/Opus audio")
+		}
+		return result(map[string]string{"text": "Describe the change."})
+	case "subscribe_events":
+		if err := result(map[string]bool{"subscribed": true, "prompt_request_ids": true}); err != nil {
+			return err
+		}
+		for {
+			select {
+			case event := <-f.events:
+				if event == nil {
+					return nil
+				}
+				if err := out.Encode(map[string]any{"event": event}); err != nil {
+					return nil
+				}
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	case "enqueue_prompt":
+		f.submissions.Add(1)
+		var params struct {
+			RequestID string        `json:"request_id"`
+			Prompt    daemon.Prompt `json:"prompt"`
+		}
+		if err := json.Unmarshal(request.Params, &params); err != nil {
+			return err
+		}
+		if params.RequestID == "" || params.Prompt.Text != "Describe the change." || params.Prompt.ChatID != fixtureChat {
+			return fmt.Errorf("wrong queued prompt: %+v", params)
+		}
+		if f.paused {
+			f.queued.Store(params.RequestID)
+			return result(map[string]any{
+				"paused": true,
+				"items":  []map[string]string{{"id": params.RequestID, "status": "queued"}},
+			})
+		}
+		f.event("turnUpdated", map[string]string{
+			"chat_id": fixtureChat, "run_id": fixtureRun, "user_message_id": "other-turn",
+			"request_id": "unrelated-request", "status": "started",
+		})
+		f.event("turnUpdated", map[string]string{
+			"chat_id": fixtureChat, "run_id": fixtureRun, "user_message_id": fixtureUser,
+			"request_id": params.RequestID, "status": "started",
+		})
+		f.event("messageUpdated", map[string]string{"message_id": "voice-reply"})
+		return result(daemon.PromptQueue{})
+	case "update_prompt_queue":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			Action string `json:"action"`
+			ID     string `json:"id"`
+		}
+		if err := json.Unmarshal(request.Params, &params); err != nil {
+			return err
+		}
+		if params.ChatID != fixtureChat || params.Action != "remove" || f.queued.Load() != params.ID {
+			return fmt.Errorf("wrong queued cancellation: %+v", params)
+		}
+		if f.failRemoval != nil {
+			f.event("turnUpdated", map[string]string{
+				"chat_id": fixtureChat, "run_id": fixtureRun, "user_message_id": fixtureUser,
+				"request_id": params.ID, "status": "started",
+			})
+			select {
+			case <-f.failRemoval:
+				return out.Encode(map[string]string{"error": "This message has already started or was removed"})
+			case <-ctx.Done():
+				return nil
+			}
+		}
+		return result(daemon.PromptQueue{Paused: true})
+	case "cancel_turn":
+		var target struct {
+			ChatID        string `json:"chat_id"`
+			RunID         string `json:"run_id"`
+			UserMessageID string `json:"user_message_id"`
+		}
+		if err := json.Unmarshal(request.Params, &target); err != nil {
+			return err
+		}
+		if target.ChatID != fixtureChat || target.RunID != fixtureRun || target.UserMessageID != fixtureUser {
+			return fmt.Errorf("wrong cancellation target: %+v", target)
+		}
+		f.event("turnUpdated", map[string]string{
+			"chat_id": target.ChatID, "run_id": target.RunID, "user_message_id": target.UserMessageID,
+			"status": "cancelled",
+		})
+		return result(daemon.CancelResult{ChatID: target.ChatID, Cancelled: true})
+	case "get_chat":
+		if f.paused {
+			return result(map[string]any{
+				"prompt_queue": map[string]any{
+					"paused": true,
+					"items": []map[string]any{
+						{"id": f.queued.Load(), "status": "queued"},
+					},
+				},
+			})
+		}
+		reply := "First sentence. Second"
+		if f.secondReady.Load() {
+			reply = "First sentence. Second sentence."
+		}
+		if f.finished.Load() {
+			reply = "First sentence. Second sentence. Final sentence."
+		}
+		messages := []map[string]any{
+			{"message": map[string]string{
+				"id": "other-turn", "role": "user", "content": "Previous prompt", "agent_run_id": fixtureRun,
+			}},
+			{"message": map[string]string{
+				"id": "other-reply", "role": "assistant", "content": "Previous unrelated reply.", "agent_run_id": fixtureRun,
+			}},
+			{"message": map[string]string{
+				"id": fixtureUser, "role": "user", "content": "Describe the change.", "agent_run_id": fixtureRun,
+			}},
+			{"message": map[string]string{
+				"id": "voice-reply", "role": "assistant", "content": reply, "agent_run_id": fixtureRun,
+			}},
+		}
+		status := "started"
+		if f.finished.Load() {
+			status = "completed"
+		}
+		return result(map[string]any{
+			"chat":     map[string]string{"id": fixtureChat},
+			"messages": messages,
+			"session_state": map[string]any{
+				"chat_id": fixtureChat, "run_id": fixtureRun,
+				"turn": map[string]string{"user_message_id": fixtureUser, "status": status},
+			},
+		})
+	default:
+		return fmt.Errorf("unexpected RPC %q", request.Method)
+	}
+}
+
+func (f *voiceFixture) nextSentence() {
+	f.secondReady.Store(true)
+	f.event("messageUpdated", map[string]string{"message_id": "voice-reply"})
+}
+
+func (f *voiceFixture) complete() {
+	f.finished.Store(true)
+	f.event("turnUpdated", map[string]string{
+		"chat_id": fixtureChat, "run_id": fixtureRun, "user_message_id": fixtureUser, "status": "completed",
+	})
+}
+
+func (f *voiceFixture) pendingRequest(userMessageID, kind string) {
+	var pending []map[string]string
+	if kind != "" {
+		pending = append(pending, map[string]string{"kind": kind, "request_id": "fixture-request"})
+	}
+	f.events <- map[string]any{
+		"type": "sessionStateUpdated",
+		"payload": map[string]any{"snapshot": map[string]any{
+			"chat_id": fixtureChat, "run_id": fixtureRun, "pending_requests": pending,
+			"turn": map[string]string{"user_message_id": userMessageID, "status": "started"},
+		}},
+	}
+}
+
+func (f *voiceFixture) event(name string, payload map[string]string) {
+	f.events <- map[string]any{"type": name, "payload": payload}
+}

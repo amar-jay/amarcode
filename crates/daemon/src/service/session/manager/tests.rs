@@ -634,7 +634,20 @@ fn cancel_interrupts_partial_messages() {
         },
     );
 
-    manager.cancel("chat-1").expect("cancel");
+    assert!(!manager
+        .cancel_turn("chat-1", "run-1", "older-user-message")
+        .expect("check stale turn"));
+    assert_eq!(
+        store
+            .get_run("run-1")
+            .expect("run")
+            .expect("run row")
+            .status,
+        RunStatus::Running
+    );
+    assert!(manager
+        .cancel_turn("chat-1", "run-1", "user-message")
+        .expect("cancel current turn"));
 
     assert_eq!(
         store

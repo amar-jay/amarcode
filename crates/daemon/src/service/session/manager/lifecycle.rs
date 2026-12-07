@@ -5,27 +5,46 @@ use super::*;
 impl SessionManager {
     /// Cancel the live run for a chat.
     pub fn cancel(&self, chat_id: &str) -> Result<()> {
-        self.cancel_inner(chat_id, false)
+        self.cancel_inner(chat_id, false, None).map(|_| ())
     }
 
     /// A queue cancellation also covers startup before a live run exists.
     pub fn cancel_if_running(&self, chat_id: &str) -> Result<()> {
-        self.cancel_inner(chat_id, true)
+        self.cancel_inner(chat_id, true, None).map(|_| ())
     }
 
-    fn cancel_inner(&self, chat_id: &str, allow_missing: bool) -> Result<()> {
+    /// Cancel only if the run is still handling the expected user message.
+    pub fn cancel_turn(&self, chat_id: &str, run_id: &str, user_message_id: &str) -> Result<bool> {
+        self.cancel_inner(chat_id, true, Some((run_id, user_message_id)))
+    }
+
+    fn cancel_inner(
+        &self,
+        chat_id: &str,
+        allow_missing: bool,
+        expected: Option<(&str, &str)>,
+    ) -> Result<bool> {
         let live = {
             let mut guard = self
                 .inner
                 .state
                 .lock()
                 .map_err(|_| Error::msg("session lock poisoned"))?;
+            if let Some((run_id, user_message_id)) = expected {
+                let matches = guard.get(chat_id).is_some_and(|live| {
+                    live.run_id == run_id
+                        && live.active_user_message_id.as_deref() == Some(user_message_id)
+                });
+                if !matches {
+                    return Ok(false);
+                }
+            }
             guard.remove(chat_id)
         };
 
         let Some(mut live) = live else {
             if allow_missing {
-                return Ok(());
+                return Ok(false);
             }
             return Err(Error::msg(format!("no live run for chat: {chat_id}")));
         };
@@ -60,6 +79,7 @@ impl SessionManager {
                 chat_id: chat_id.to_owned(),
                 run_id: run_id.clone(),
                 user_message_id,
+                request_id: None,
                 status: TurnStatus::Cancelled,
                 stop_reason: Some(
                     if shutting_down {
@@ -89,7 +109,7 @@ impl SessionManager {
             error_message: None,
             error_kind: None,
         });
-        Ok(())
+        Ok(true)
     }
 
     /// Stop one ACP subagent's foreground work with `session/cancel`. The
@@ -258,6 +278,7 @@ impl SessionManager {
                     chat_id,
                     run_id: run_id.to_owned(),
                     user_message_id,
+                    request_id: None,
                     status: TurnStatus::Failed,
                     stop_reason: None,
                     error_message: Some(failure.message.clone()),
@@ -301,6 +322,7 @@ impl SessionManager {
             chat_id: chat_id.to_owned(),
             run_id: run_id.to_owned(),
             user_message_id: user_message_id.to_owned(),
+            request_id: None,
             status: TurnStatus::Completed,
             stop_reason,
             error_message: None,
@@ -399,6 +421,7 @@ impl SessionManager {
             chat_id: chat_id.to_owned(),
             run_id: run_id.to_owned(),
             user_message_id: user_message_id.to_owned(),
+            request_id: None,
             status: TurnStatus::Failed,
             stop_reason: None,
             error_message: Some(failure.message.clone()),
@@ -433,6 +456,7 @@ impl SessionManager {
                     chat_id: chat_id.to_owned(),
                     run_id: live.run_id.clone(),
                     user_message_id,
+                    request_id: None,
                     status: TurnStatus::Cancelled,
                     stop_reason: Some("replaced".into()),
                     error_message: Some("replaced by new run".into()),

@@ -133,7 +133,10 @@ where
     W: AsyncWriteExt + Unpin,
 {
     let receiver = events.subscribe();
-    let ack = SubscribeEventsResult { subscribed: true };
+    let ack = SubscribeEventsResult {
+        subscribed: true,
+        prompt_request_ids: true,
+    };
     let value = serde_json::to_value(ack)?;
     write_response(writer, &RpcResponse::ok(value)).await?;
     Ok(receiver)
@@ -546,6 +549,7 @@ mod tests {
             chat_id: "chat-1".into(),
             run_id: "run-1".into(),
             user_message_id: "message-1".into(),
+            request_id: None,
             status: TurnStatus::Started,
             stop_reason: None,
             error_message: None,
