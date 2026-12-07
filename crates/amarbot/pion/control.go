@@ -79,12 +79,18 @@ func bindControl(channel *webrtc.DataChannel, session Session) {
 				session.OnSpeech(event.SpeechEvent)
 			}
 		case event.Type == "interrupt" && event.InterruptEvent.valid():
-			accepted := session.OnInterrupt != nil && session.OnInterrupt(event.InterruptEvent)
-			sendControl(channel, struct {
-				Type     string `json:"type"`
-				ID       string `json:"id"`
-				Accepted bool   `json:"accepted"`
-			}{"interrupt_ack", event.ID, accepted})
+			acknowledge := func(accepted bool) {
+				sendControl(channel, struct {
+					Type     string `json:"type"`
+					ID       string `json:"id"`
+					Accepted bool   `json:"accepted"`
+				}{"interrupt_ack", event.ID, accepted})
+			}
+			if event.Scope == "agent" && session.OnAgentInterrupt != nil {
+				session.OnAgentInterrupt(event.InterruptEvent, acknowledge)
+			} else {
+				acknowledge(session.OnInterrupt != nil && session.OnInterrupt(event.InterruptEvent))
+			}
 		default:
 			sendControlError(channel)
 		}

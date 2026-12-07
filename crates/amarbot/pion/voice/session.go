@@ -31,9 +31,10 @@ func (chat Chat) NewSession(ctx context.Context, _ *webrtc.TrackLocalStaticRTP) 
 	session := &session{ctx: ctx, chat: chat}
 	context.AfterFunc(ctx, session.close)
 	return pion.Session{
-		OnAudio:     session.readAudio,
-		OnSpeech:    session.speech,
-		OnInterrupt: session.interrupt,
+		OnAudio:          session.readAudio,
+		OnSpeech:         session.speech,
+		OnInterrupt:      session.interrupt,
+		OnAgentInterrupt: session.stopAgent,
 		OnControl: func(emit func(pion.TurnEvent)) {
 			session.mu.Lock()
 			defer session.mu.Unlock()
@@ -50,6 +51,7 @@ type session struct {
 	turn          *turn
 	emit          func(pion.TurnEvent)
 	receivingOpus bool
+	stoppingAgent bool
 }
 
 type turn struct {
@@ -222,22 +224,36 @@ func replyText(detail daemon.ChatDetail, result daemon.PromptResult) string {
 
 func (s *session) interrupt(event pion.InterruptEvent) bool {
 	s.mu.Lock()
-	if s.turn == nil || s.turn.id != event.TargetID {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if event.Scope != "response" || s.turn == nil || s.turn.id != event.TargetID {
 		return false
 	}
-	if event.Scope == "response" {
-		s.discardTurn("interrupted")
-		s.mu.Unlock()
-		return true
-	}
+	s.discardTurn("interrupted")
+	return true
+}
+
+func (s *session) stopAgent(event pion.InterruptEvent, acknowledge func(bool)) {
+	s.mu.Lock()
 	current := s.turn
+	if event.Reason != "user_stop" || current == nil || current.id != event.TargetID || s.stoppingAgent {
+		s.mu.Unlock()
+		acknowledge(false)
+		return
+	}
 	target := current.agentTurn
 	requestID := current.queuedRequestID
+	s.stoppingAgent = true
 	s.mu.Unlock()
-	if event.Scope != "agent" || event.Reason != "user_stop" {
-		return false
-	}
+	go func() {
+		accepted := s.cancelAgent(current, target, requestID)
+		s.mu.Lock()
+		s.stoppingAgent = false
+		s.mu.Unlock()
+		acknowledge(accepted)
+	}()
+}
+
+func (s *session) cancelAgent(current *turn, target daemon.PromptResult, requestID string) bool {
 	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
 	defer cancel()
 	if target.UserMessageID != "" {
