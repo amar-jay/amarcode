@@ -126,6 +126,9 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 				}
 				stream = reconnected
 				snapshot := detail.SessionState
+				if daemonInstance == "" {
+					daemonInstance = snapshot.DaemonInstanceID
+				}
 				if identity.UserMessageID == "" {
 					if recovered, ok := voiceTurnForRequest(snapshot, prompt.ChatID, requestID); ok {
 						adoptIdentity(recovered)
@@ -254,9 +257,10 @@ func (s *session) reconnectReply(ctx context.Context, chatID string, identity da
 	snapshot := detail.SessionState
 	matches := matchesVoiceTurn(snapshot, identity)
 	if identity.UserMessageID == "" {
-		phase, _ := voiceQueuePhase(detail.PromptQueue, requestID)
 		_, started := voiceTurnForRequest(snapshot, chatID, requestID)
-		matches = started || phase != ""
+		status := voiceQueueJobStatus(detail.PromptQueue, requestID)
+		// A worker can claim the job before it publishes the turn identity.
+		matches = started || status == "queued" || status == "running"
 	}
 	if err != nil || (instance != "" && snapshot.DaemonInstanceID != instance) || !matches {
 		_ = stream.Close()
@@ -371,22 +375,26 @@ func sentenceBoundary(text string) int {
 }
 
 func voiceQueuePhase(queue *daemon.PromptQueue, requestID string) (string, error) {
-	if queue == nil {
-		return "", nil
-	}
-	for _, job := range queue.Items {
-		if job.ID != requestID {
-			continue
+	switch voiceQueueJobStatus(queue, requestID) {
+	case "failed", "interrupted":
+		return "", errors.New("The daemon could not start the queued voice prompt. Check the chat.")
+	case "queued":
+		if queue.Paused {
+			return "agent_queue_paused", nil
 		}
-		if job.Status == "failed" || job.Status == "interrupted" {
-			return "", errors.New("The daemon could not start the queued voice prompt. Check the chat.")
-		}
-		if job.Status == "queued" {
-			if queue.Paused {
-				return "agent_queue_paused", nil
-			}
-			return "agent_queued", nil
-		}
+		return "agent_queued", nil
 	}
 	return "", nil
+}
+
+func voiceQueueJobStatus(queue *daemon.PromptQueue, requestID string) string {
+	if queue == nil || requestID == "" {
+		return ""
+	}
+	for _, job := range queue.Items {
+		if job.ID == requestID {
+			return job.Status
+		}
+	}
+	return ""
 }
