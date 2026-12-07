@@ -256,26 +256,33 @@ func (s *session) stopAgent(event pion.InterruptEvent, acknowledge func(bool)) {
 func (s *session) cancelAgent(current *turn, target daemon.PromptResult, requestID string) bool {
 	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
 	defer cancel()
-	if target.UserMessageID != "" {
-		result, err := s.chat.Daemon.CancelTurn(ctx, target)
-		return err == nil && result.Cancelled
-	}
-	if requestID == "" {
-		return false
-	}
-	if s.chat.Daemon.RemoveQueuedPrompt(ctx, s.chat.ChatID, requestID) != nil {
-		// The daemon may have started this request while removal was in flight.
-		// Only retry against the identity learned from its matching start event.
-		s.mu.Lock()
-		if s.turn == current {
-			target = current.agentTurn
-		}
-		s.mu.Unlock()
-		if target.UserMessageID == "" {
+	if target.UserMessageID == "" {
+		if requestID == "" {
 			return false
 		}
+		if err := s.chat.Daemon.RemoveQueuedPrompt(ctx, s.chat.ChatID, requestID); err != nil {
+			// The daemon may have started this request while removal was in flight.
+			s.mu.Lock()
+			target = current.agentTurn
+			s.mu.Unlock()
+			if target.UserMessageID == "" {
+				detail, err := s.chat.Daemon.GetChat(ctx, daemon.ChatQuery{ChatID: s.chat.ChatID, MessageLimit: 1})
+				if err != nil {
+					return false
+				}
+				var found bool
+				target, found = voiceTurnForRequest(detail.SessionState, s.chat.ChatID, requestID)
+				if !found {
+					return false
+				}
+			}
+		}
+	}
+	if target.UserMessageID != "" {
 		result, err := s.chat.Daemon.CancelTurn(ctx, target)
-		return err == nil && result.Cancelled
+		if err != nil || !result.Cancelled {
+			return false
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
