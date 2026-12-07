@@ -302,6 +302,7 @@ type SessionRequestKind = string
 type SessionTurnSnapshot struct {
 	ErrorKind     *AgentFailureKind `json:"error_kind"`
 	ErrorMessage  *string           `json:"error_message"`
+	RequestID     *string           `json:"request_id,omitempty"`
 	Status        TurnStatus        `json:"status"`
 	StopReason    *string           `json:"stop_reason"`
 	UserMessageID string            `json:"user_message_id"`

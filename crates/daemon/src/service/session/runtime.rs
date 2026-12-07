@@ -68,6 +68,7 @@ impl SessionState {
         snapshot.run_status = Some(RunStatus::Running);
         snapshot.turn = Some(SessionTurnSnapshot {
             user_message_id: "user-1".into(),
+            request_id: None,
             status: TurnStatus::Started,
             stop_reason: None,
             error_message: None,
@@ -202,6 +203,7 @@ impl SessionState {
             EditorEvent::TurnUpdated {
                 run_id,
                 user_message_id,
+                request_id,
                 status,
                 stop_reason,
                 error_message,
@@ -236,8 +238,16 @@ impl SessionState {
                     return;
                 }
                 snapshot.run_id = Some(run_id.clone());
+                let request_id = request_id.clone().or_else(|| {
+                    snapshot
+                        .turn
+                        .as_ref()
+                        .filter(|turn| turn.user_message_id == *user_message_id)
+                        .and_then(|turn| turn.request_id.clone())
+                });
                 snapshot.turn = Some(SessionTurnSnapshot {
                     user_message_id: user_message_id.clone(),
+                    request_id,
                     status: *status,
                     stop_reason: stop_reason.clone(),
                     error_message: error_message.clone(),
