@@ -216,6 +216,31 @@ try {
       sendReply("This superseded reply must stay silent.");
       await nap(300);
       const bargeIn = events.slice(beforeBargeIn);
+
+      setLevel(0);
+      await conversation.setHandsFreeEnabled(false);
+      await until(() => signalLevel() < 0.002, "silence before push-to-talk");
+      const starts = () => events.filter((event) => event.phase === "started").length;
+      const beforeManual = starts();
+      setLevel(0.16);
+      await nap(250);
+      if (starts() !== beforeManual || signalLevel() > 0.002) {
+        throw new Error("Microphone audio escaped before push-to-talk started");
+      }
+      const manual = conversation.startSpeaking();
+      await until(
+        () =>
+          events.some((event) => event.phase === "started" && event.turnId === manual) &&
+          signalLevel() > 0.025,
+        "push-to-talk start and audio at the receiving peer",
+      );
+      conversation.finishSpeaking();
+      await until(
+        () =>
+          events.some((event) => event.phase === "ended" && event.turnId === manual) &&
+          signalLevel() < 0.002,
+        "push-to-talk end and silence at the receiving peer",
+      );
       return {
         idleEvents,
         startsWhileMuted,
@@ -245,7 +270,7 @@ try {
   assert.notEqual(result.bargeIn[0]?.turnId, result.second);
   assert(!result.bargeIn.some((event) => event.type === "interrupt"));
   assert.deepEqual(result.spoken, ["I am still working on your request."]);
-  console.log("Amarbot browser audio and barge-in test passed");
+  console.log("Amarbot browser audio, barge-in, and push-to-talk test passed");
 } finally {
   await browser.close();
 }
