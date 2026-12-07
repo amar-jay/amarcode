@@ -45,12 +45,11 @@ func TestCaptureLimitDoesNotCutOffAudioTail(t *testing.T) {
 }
 
 func TestWebRTCVoiceTurn(t *testing.T) {
-	for _, mode := range []string{"speak to completion", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "cancel a paused prompt", "cancel a prompt starting during removal"} {
+	for _, mode := range []string{"speak to completion", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "recover after missing the start event", "cancel a paused prompt", "cancel a prompt starting during removal"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			racingRemoval := mode == "cancel a prompt starting during removal"
-			fixture := newVoiceFixture(t, ctx, mode == "cancel a paused prompt" || racingRemoval, racingRemoval, mode == "stop exact agent turn")
+			fixture := newVoiceFixture(t, ctx, mode)
 			chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
 			offer := pion.OfferHandler{NewSession: chat.NewSession}
 			mic, control, messages := openVoicePeer(t, ctx, offer)
@@ -76,7 +75,23 @@ func TestWebRTCVoiceTurn(t *testing.T) {
 			if transcript.Text != "Describe the change." {
 				t.Fatalf("unexpected transcript %q", transcript.Text)
 			}
-			if racingRemoval {
+			if mode == "recover after missing the start event" {
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_reconnecting")
+				waitVoiceMessage(t, ctx, messages, "turn", "agent_started")
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_reconnected")
+				delta := waitVoiceMessage(t, ctx, messages, "turn", "reply_delta")
+				if delta.Text != "First sentence." {
+					t.Fatalf("unexpected recovered reply delta %q", delta.Text)
+				}
+				fixture.complete()
+				waitVoiceMessage(t, ctx, messages, "turn", "reply_delta")
+				reply := waitVoiceMessage(t, ctx, messages, "turn", "reply")
+				if reply.Text != "First sentence. Second sentence. Final sentence." || fixture.submissions.Load() != 1 {
+					t.Fatalf("unexpected recovered reply %q after %d submissions", reply.Text, fixture.submissions.Load())
+				}
+				return
+			}
+			if mode == "cancel a prompt starting during removal" {
 				waitVoiceMessage(t, ctx, messages, "turn", "agent_queue_paused")
 				sendVoiceControl(t, control, map[string]string{
 					"type": "interrupt", "id": "cancel-starting", "targetId": "voice-1",
@@ -331,9 +346,10 @@ type voiceFixture struct {
 	queued       atomic.Value
 	failRemoval  chan struct{}
 	finishCancel chan struct{}
+	dropStart    bool
 }
 
-func newVoiceFixture(t *testing.T, ctx context.Context, paused, racingRemoval, holdCancel bool) *voiceFixture {
+func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixture {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -344,12 +360,17 @@ func newVoiceFixture(t *testing.T, ctx context.Context, paused, racingRemoval, h
 		_ = listener.Close()
 		t.Fatal(err)
 	}
-	fixture := &voiceFixture{client: client, events: make(chan map[string]any, 16), paused: paused}
-	if racingRemoval {
+	fixture := &voiceFixture{client: client, events: make(chan map[string]any, 16)}
+	switch mode {
+	case "cancel a paused prompt":
+		fixture.paused = true
+	case "cancel a prompt starting during removal":
+		fixture.paused = true
 		fixture.failRemoval = make(chan struct{})
-	}
-	if holdCancel {
+	case "stop exact agent turn":
 		fixture.finishCancel = make(chan struct{})
+	case "recover after missing the start event":
+		fixture.dropStart = true
 	}
 	var handlers sync.WaitGroup
 	handlers.Add(1)
@@ -436,8 +457,12 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 		if params.RequestID == "" || params.Prompt.Text != "Describe the change." || params.Prompt.ChatID != fixtureChat {
 			return fmt.Errorf("wrong queued prompt: %+v", params)
 		}
+		f.queued.Store(params.RequestID)
+		if f.dropStart {
+			f.events <- nil
+			return result(daemon.PromptQueue{})
+		}
 		if f.paused {
-			f.queued.Store(params.RequestID)
 			return result(map[string]any{
 				"paused": true,
 				"items":  []map[string]string{{"id": params.RequestID, "status": "queued"}},
@@ -543,7 +568,7 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 			"messages": messages,
 			"session_state": map[string]any{
 				"chat_id": fixtureChat, "run_id": fixtureRun,
-				"turn": map[string]string{"user_message_id": fixtureUser, "status": status},
+				"turn": map[string]any{"user_message_id": fixtureUser, "status": status, "request_id": f.queued.Load()},
 			},
 		})
 	default:
