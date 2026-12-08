@@ -23,6 +23,8 @@ export type {
 } from "./peer";
 export { createBrowserSpeechPlayback, speechChunks } from "./speech-playback";
 export type { SpeechPlaybackOptions } from "./speech-playback";
+export { createStreamingSpeechPlayback } from "./streaming-speech";
+export type { StreamingSpeechOptions } from "./streaming-speech";
 export type { VoiceActivityOptions } from "./voice-activity";
 export {
   connectRecordingConversation,

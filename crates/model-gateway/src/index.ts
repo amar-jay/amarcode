@@ -1,10 +1,15 @@
 export interface ProxyEnv {
 	OPENROUTER_MODEL: string;
 	OPENROUTER_TRANSCRIPTION_MODEL: string;
+	/** Tried once when the transcription model is unavailable. */
+	OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL?: string;
+	OPENROUTER_SPEECH_MODEL: string;
+	/** Voice used when a speech request does not name one. */
+	OPENROUTER_SPEECH_VOICE?: string;
 	OPENROUTER_API_KEY: string;
 }
 
-const inferencePaths = new Set(['/chat/completions', '/completions', '/responses', '/embeddings', '/audio/transcriptions']);
+const inferencePaths = new Set(['/chat/completions', '/completions', '/responses', '/embeddings', '/audio/transcriptions', '/audio/speech']);
 const catalogPaths = new Set(['/models', '/embeddings/models', '/providers']);
 const responseHeaders = ['content-type', 'retry-after', 'x-request-id', 'x-generation-id', 'openrouter-processing-ms'];
 const corsHeaders = {
@@ -13,6 +18,20 @@ const corsHeaders = {
 	'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, HTTP-Referer, X-Title',
 	'Access-Control-Expose-Headers': responseHeaders.join(', '),
 };
+
+/** Upstream failures another model may not share: overload, outages, timeouts. */
+function shouldFallBack(status: number): boolean {
+	return status === 408 || status === 429 || status >= 500;
+}
+
+/** Copy a request body with a different model; the original stays reusable. */
+function withModel(body: string | FormData, model: string): string | FormData {
+	if (typeof body === 'string') return JSON.stringify({ ...JSON.parse(body), model });
+	const copy = new FormData();
+	for (const [name, value] of body) copy.append(name, value);
+	copy.set('model', model);
+	return copy;
+}
 
 function error(status: number, message: string, type: string): Response {
 	return Response.json({ error: { message, type, code: status } }, {
@@ -42,7 +61,9 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 
 	let body: string | FormData | undefined;
 	if (inference) {
-		const model = path === '/audio/transcriptions' ? env.OPENROUTER_TRANSCRIPTION_MODEL : env.OPENROUTER_MODEL;
+		const model = path === '/audio/transcriptions'
+			? env.OPENROUTER_TRANSCRIPTION_MODEL
+			: path === '/audio/speech' ? env.OPENROUTER_SPEECH_MODEL : env.OPENROUTER_MODEL;
 		if (typeof model !== 'string' || !model.trim()) {
 			return error(503, 'Model configuration is incomplete for this route.', 'configuration_error');
 		}
@@ -67,6 +88,18 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 			const data = payload as Record<string, unknown>;
 			data.model = model;
 			delete data.models;
+			if (path === '/audio/speech') {
+				if (typeof data.input !== 'string' || !data.input.trim()) {
+					return error(400, 'Speech input must be non-empty text.', 'invalid_request_error');
+				}
+				// Stream raw audio bytes; signed-URL delivery is not proxied.
+				delete data.output_delivery;
+				if (typeof data.voice !== 'string' || !data.voice.trim()) {
+					const voice = env.OPENROUTER_SPEECH_VOICE?.trim();
+					if (voice) data.voice = voice;
+					else delete data.voice;
+				}
+			}
 			body = JSON.stringify(data);
 		}
 	}
@@ -77,10 +110,22 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 	}
 	// Fetch generates the multipart boundary when sending FormData.
 	if (typeof body === 'string') headers.set('Content-Type', 'application/json');
+	const fallbackModel = path === '/audio/transcriptions' ? env.OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL?.trim() : undefined;
+	const send = (payload: typeof body) => upstreamFetch(`https://openrouter.ai/api/v1${path}${url.search}`, {
+		method: request.method, headers, body: payload, signal: request.signal, redirect: 'manual',
+	});
 	try {
-		const upstream = await upstreamFetch(`https://openrouter.ai/api/v1${path}${url.search}`, {
-			method: request.method, headers, body, signal: request.signal, redirect: 'manual',
-		});
+		let upstream: Response;
+		try {
+			upstream = await send(body);
+		} catch (cause) {
+			if (!fallbackModel || !body || request.signal.aborted) throw cause;
+			upstream = await send(withModel(body, fallbackModel));
+		}
+		if (fallbackModel && body && shouldFallBack(upstream.status) && !request.signal.aborted) {
+			await upstream.body?.cancel();
+			upstream = await send(withModel(body, fallbackModel));
+		}
 		if (upstream.status >= 300 && upstream.status < 400) {
 			await upstream.body?.cancel();
 			return error(502, 'Unexpected upstream redirect.', 'upstream_error');
@@ -89,7 +134,8 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 		for (const [name, value] of upstream.headers) {
 			if (responseHeaders.includes(name.toLowerCase()) || name.toLowerCase().startsWith('x-ratelimit-')) outgoing.set(name, value);
 		}
-		// Keep the original stream: no buffering, SSE parsing, or automatic retries.
+		// Keep the original stream: no buffering or SSE parsing. Only transcription
+		// retries, once, on a configured fallback model.
 		return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: outgoing });
 	} catch {
 		return error(502, 'Unable to connect to OpenRouter.', 'upstream_error');

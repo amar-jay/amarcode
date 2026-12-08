@@ -10,6 +10,9 @@
   "vars": {
     "OPENROUTER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
     "OPENROUTER_TRANSCRIPTION_MODEL": "openai/whisper-large-v3-turbo",
+    "OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL": "assemblyai/universal-3-6-pro",
+    "OPENROUTER_SPEECH_MODEL": "qwen/qwen-audio-3.1-tts-flash",
+    "OPENROUTER_SPEECH_VOICE": "Emily_v3.1",
   },
   "routes": [
     {

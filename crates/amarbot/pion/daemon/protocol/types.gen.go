@@ -204,6 +204,7 @@ type PromptParams struct {
 	Attachments  []PromptAttachment        `json:"attachments,omitempty"`
 	ChatID       string                    `json:"chat_id"`
 	ConfigValues []SessionConfigAssignment `json:"config_values,omitempty"`
+	Context      *string                   `json:"context,omitempty"`
 	Text         string                    `json:"text"`
 }
 

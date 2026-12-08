@@ -436,6 +436,11 @@ pub struct PromptParams {
     pub attachments: Vec<PromptAttachment>,
     #[serde(default)]
     pub config_values: Vec<SessionConfigAssignment>,
+    /// Instructions for the agent about this prompt, such as how it was
+    /// captured. Sent ahead of the text but not stored in the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]

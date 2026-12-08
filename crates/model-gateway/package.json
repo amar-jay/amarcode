@@ -8,7 +8,8 @@
     "start": "wrangler dev",
     "cf-typegen": "wrangler types",
     "check": "tsc --noEmit",
-    "build": "wrangler deploy --dry-run"
+    "build": "wrangler deploy --dry-run",
+    "test": "bun test test/"
   },
   "dependencies": {},
   "devDependencies": {

@@ -104,6 +104,19 @@ impl Store {
         Ok(())
     }
 
+    /// Replace the default title with a prompt-derived fallback. Chats that
+    /// already have a title, or whose agent claimed one, are left untouched.
+    pub fn adopt_prompt_title(&self, id: &str, title: &str) -> Result<bool> {
+        let changed = self
+            .connection()?
+            .execute(
+                "UPDATE chats SET title=?2 WHERE id=?1 AND title=?3 AND agent_title_set=0",
+                params![id, title, crate::service::chat_manager::DEFAULT_CHAT_TITLE],
+            )
+            .map_err(to_error)?;
+        Ok(changed > 0)
+    }
+
     pub fn update_title(&self, id: &str, title: &str) -> Result<()> {
         self.connection()?
             .execute(
@@ -270,6 +283,39 @@ mod tests {
             .expect("manual title is protected");
         assert!(title_claimed);
         assert!(store.update_chat("missing", "Title").is_err());
+        drop(store);
+        std::fs::remove_dir_all(directory).expect("cleanup");
+    }
+
+    #[test]
+    fn prompt_title_replaces_only_the_default_title() {
+        let directory =
+            std::env::temp_dir().join(format!("amarcode-prompt-title-{}", uuid::Uuid::new_v4()));
+        let store = Store::open(&directory.join("store.sqlite3")).expect("open store");
+        let chat = |id: &str, title: &str| Chat {
+            id: id.into(),
+            workspace_path: "/tmp/workspace".into(),
+            title: title.into(),
+            created_at: "2026-01-01".into(),
+            updated_at: "2026-01-01".into(),
+            archived_at: None,
+        };
+        let default_title = crate::service::chat_manager::DEFAULT_CHAT_TITLE;
+        store.create_chat(&chat("voice", default_title)).unwrap();
+        store.create_chat(&chat("named", "Composer title")).unwrap();
+        store.create_chat(&chat("claimed", default_title)).unwrap();
+        store.update_chat("claimed", default_title).unwrap();
+
+        assert!(store
+            .adopt_prompt_title("voice", "Describe the change")
+            .unwrap());
+        assert!(!store.adopt_prompt_title("voice", "Second prompt").unwrap());
+        assert!(!store.adopt_prompt_title("named", "Prompt").unwrap());
+        assert!(!store.adopt_prompt_title("claimed", "Prompt").unwrap());
+        let title = |id: &str| store.get_chat(id).unwrap().unwrap().title;
+        assert_eq!(title("voice"), "Describe the change");
+        assert_eq!(title("named"), "Composer title");
+        assert_eq!(title("claimed"), default_title);
         drop(store);
         std::fs::remove_dir_all(directory).expect("cleanup");
     }

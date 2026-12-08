@@ -4,9 +4,22 @@ use super::*;
 use base64::Engine as _;
 use std::collections::HashSet;
 
+/// Prompt context is a short instruction, not a channel for documents.
+const MAX_PROMPT_CONTEXT_BYTES: usize = 8 * 1024;
 const MAX_THINKING_CHARS_PER_MESSAGE: usize = 600;
 const MAX_TOOL_HINTS_PER_MESSAGE: usize = 8;
 const MAX_TOOL_HINT_CHARS: usize = 240;
+
+/// Mirror the composer's fallback title: the first 48 characters of the prompt.
+fn prompt_title(text: &str) -> String {
+    const LIMIT: usize = 48;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= LIMIT {
+        return text;
+    }
+    let prefix: String = text.chars().take(LIMIT).collect();
+    format!("{}…", prefix.trim_end())
+}
 
 fn compact_text(value: &str, limit: usize) -> String {
     let compact = value.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -107,7 +120,15 @@ impl SessionManager {
         attachments: Vec<crate::protocol::rpc::PromptAttachment>,
         config_values: Vec<crate::protocol::SessionConfigAssignment>,
     ) -> Result<PromptResult> {
-        self.prompt_with_cancel_signal(chat_id, agent_id, text, attachments, config_values, None)
+        self.prompt_with_cancel_signal(
+            chat_id,
+            agent_id,
+            text,
+            attachments,
+            config_values,
+            None,
+            None,
+        )
     }
 
     pub fn prompt_with_cancel_signal(
@@ -117,9 +138,14 @@ impl SessionManager {
         text: impl AsRef<str>,
         attachments: Vec<crate::protocol::rpc::PromptAttachment>,
         config_values: Vec<crate::protocol::SessionConfigAssignment>,
+        context: Option<&str>,
         job: Option<(&str, &std::sync::atomic::AtomicBool)>,
     ) -> Result<PromptResult> {
         let text = text.as_ref().trim();
+        let context = context.map(str::trim).filter(|value| !value.is_empty());
+        if context.is_some_and(|value| value.len() > MAX_PROMPT_CONTEXT_BYTES) {
+            return Err(Error::msg("prompt context is too long"));
+        }
         if text.is_empty() && attachments.is_empty() {
             return Err(Error::msg("prompt must contain text or an attachment"));
         }
@@ -259,6 +285,14 @@ impl SessionManager {
             message_id: user_message.id.clone(),
             status: MessageStatus::Complete,
         });
+        // Chats created without a title (e.g. Amarbot voice) take their
+        // fallback from the first prompt, as composer chats do. An agent-
+        // supplied ACP title still replaces it later.
+        if !text.is_empty() {
+            self.inner
+                .store
+                .adopt_prompt_title(chat_id, &prompt_title(text))?;
+        }
         self.emit(EditorEvent::ChatUpdated {
             chat_id: chat_id.to_owned(),
         });
@@ -309,6 +343,11 @@ impl SessionManager {
         } else {
             if !matches!(history_hydration, HistoryHydration::None) && !prompt_text.is_empty() {
                 prompt_blocks.push(json!({ "type": "text", "text": prompt_text }));
+            }
+            // Agent-only guidance for this prompt. It precedes the request and
+            // is never stored, so the chat shows only what the user said.
+            if let Some(context) = context {
+                prompt_blocks.push(json!({ "type": "text", "text": context }));
             }
             if !text.is_empty() {
                 prompt_blocks.push(json!({ "type": "text", "text": text }));
@@ -635,5 +674,20 @@ impl SessionManager {
                 escape_context(prompt)
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod prompt_title_tests {
+    use super::prompt_title;
+
+    #[test]
+    fn prompt_title_matches_the_composer_fallback() {
+        assert_eq!(
+            prompt_title("  Describe\n the   change "),
+            "Describe the change"
+        );
+        let long = "a".repeat(47) + " tail that goes past the limit";
+        assert_eq!(prompt_title(&long), format!("{}…", "a".repeat(47)));
     }
 }

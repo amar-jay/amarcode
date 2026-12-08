@@ -129,38 +129,40 @@ export function AppSidebar({
         className="inset-y-auto! top-9! bottom-0! h-auto!  select-none"
       >
         <SidebarHeader className="gap-0 border-b border-sidebar-border">
-          <div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col-reverse">
-            <SidebarMenu className="min-w-0 flex-1">
+          <SidebarMenu>
+            {/* The toggle shares the first row so it stays aligned as items are added. */}
+            <SidebarMenuItem className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col-reverse">
+              <SidebarMenuButton
+                className="min-w-0 flex-1"
+                isActive={false}
+                tooltip={`New chat (${shortcutHint("new-chat")})`}
+                onClick={onNewChat}
+              >
+                <Plus />
+                <span className="group-data-[collapsible=icon]:hidden">
+                  New chat
+                </span>
+              </SidebarMenuButton>
+              <SidebarTrigger
+                className="shrink-0 text-card-foreground/80"
+                title={`Toggle sidebar (${shortcutHint("sidebar")})`}
+              />
+            </SidebarMenuItem>
+            {onOpenVoice && (
               <SidebarMenuItem>
                 <SidebarMenuButton
-                  isActive={false}
-                  tooltip={`New chat (${shortcutHint("new-chat")})`}
-                  onClick={onNewChat}
+                  isActive={voiceOpen}
+                  tooltip="Amarbot"
+                  onClick={onOpenVoice}
                 >
-                  <Plus />
+                  <AudioLines />
                   <span className="group-data-[collapsible=icon]:hidden">
-                    New chat
+                    Amarbot
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              {onOpenVoice && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={voiceOpen}
-                    tooltip="Amarbot"
-                    onClick={onOpenVoice}
-                  >
-                    <AudioLines />
-                    <span>Amarbot</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              )}
-            </SidebarMenu>
-            <SidebarTrigger
-              className="shrink-0 text-card-foreground/80"
-              title={`Toggle sidebar (${shortcutHint("sidebar")})`}
-            />
-          </div>
+            )}
+          </SidebarMenu>
         </SidebarHeader>
         <SidebarContent className="px-2 py-2 group-data-[collapsible=icon]:overflow-y-auto">
           <RecentChats

@@ -18,6 +18,9 @@ use crate::{
     Error, Result,
 };
 
+/// Title given to chats created without one.
+pub const DEFAULT_CHAT_TITLE: &str = "New chat";
+
 /// Chat plus ordered messages (each with parts) for restore.
 #[derive(Debug, Clone)]
 pub struct ChatDetail {
@@ -53,7 +56,7 @@ impl ChatManager {
         let chat = Chat {
             id: uuid::Uuid::new_v4().to_string(),
             workspace_path: workspace_path.into(),
-            title: title.unwrap_or_else(|| "New chat".into()),
+            title: title.unwrap_or_else(|| DEFAULT_CHAT_TITLE.into()),
             created_at: now.clone(),
             updated_at: now,
             archived_at: None,

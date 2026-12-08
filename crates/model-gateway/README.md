@@ -13,7 +13,7 @@ cp .dev.vars.example .dev.vars
 
 Set your model IDs and OpenRouter token in `.dev.vars` (ignored by Git). Start locally with `bun run dev`.
 
-For production, set `OPENROUTER_MODEL` and `OPENROUTER_TRANSCRIPTION_MODEL` in `wrangler.jsonc`, then configure secrets and deploy:
+For production, set `OPENROUTER_MODEL`, `OPENROUTER_TRANSCRIPTION_MODEL`, and `OPENROUTER_SPEECH_MODEL` in `wrangler.jsonc`, then configure secrets and deploy:
 
 ```sh
 bunx wrangler secret put OPENROUTER_API_KEY
@@ -56,7 +56,19 @@ curl http://localhost:8787/v1/audio/transcriptions \
   -F 'language=en'
 ```
 
-The response contains `text` and upstream usage data. Omit `language` for automatic detection. JSON requests can instead provide `input_audio: { "data": "<base64>", "format": "wav" }` alongside `model`. The proxy forwards transcription parameters and upstream errors unchanged. The proxy assigns `OPENROUTER_TRANSCRIPTION_MODEL` regardless of the client’s model field.
+The response contains `text` and upstream usage data. Omit `language` for automatic detection. JSON requests can instead provide `input_audio: { "data": "<base64>", "format": "wav" }` alongside `model`. The proxy forwards transcription parameters and upstream errors unchanged. The proxy assigns `OPENROUTER_TRANSCRIPTION_MODEL` regardless of the client’s model field. If that model fails with a network error, 408, 429, or 5xx, the proxy retries the same audio once with `OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL` (`assemblyai/universal-3-6-pro`). Other errors, such as invalid audio, are returned without a retry.
+
+## Speech
+
+Send text to `/v1/audio/speech` (or `/api/v1/audio/speech`) to stream speech from `OPENROUTER_SPEECH_MODEL` (`qwen/qwen-audio-3.1-tts-flash`):
+
+```sh
+curl http://localhost:8787/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"input":"Hello from Amarbot.","response_format":"pcm"}' --output speech.pcm
+```
+
+The response is a raw audio byte stream as it is generated. Qwen supports `pcm` and `mp3`. `voice` defaults to `OPENROUTER_SPEECH_VOICE` (`Emily_v3.1`). Other voices are listed at `GET https://openrouter.ai/api/v1/audio/speech/models/qwen/qwen-audio-3.1-tts-flash`. `output_delivery` is removed, so the proxy always streams bytes.
 
 ## Routes and behavior
 
@@ -69,6 +81,7 @@ Both `/v1` and `/api/v1` support:
 | POST | `/responses` |
 | POST | `/embeddings` |
 | POST | `/audio/transcriptions` |
+| POST | `/audio/speech` |
 | GET | `/models` |
 | GET | `/embeddings/models` |
 | GET | `/providers` |
@@ -78,7 +91,7 @@ The proxy does not require client authentication. Upstream requests use the serv
 
 Inference requests accept JSON objects with `Content-Type: application/json`. Transcriptions also accept `multipart/form-data`. The Worker assigns `OPENROUTER_TRANSCRIPTION_MODEL` for transcription and `OPENROUTER_MODEL` for the other inference routes, overriding `model` and removing `models`. Other fields, including tools, multimodal content, provider options, and streaming options, pass through. The chosen model must support the requested capability. Catalog responses describe OpenRouter’s catalog.
 
-Account, credits, key administration, and unlisted routes are blocked. Only Accept, HTTP-Referer, and X-Title client headers pass upstream, alongside the Worker’s authorization and the appropriate request content type. Upstream JSON errors and SSE bodies pass through unchanged. Network failures and redirects return generic 502 errors; requests are never automatically retried. Requests are not cached. No per-user quotas or rate limiting are implemented; any caller who can reach this handler can consume upstream credits.
+Account, credits, key administration, and unlisted routes are blocked. Only Accept, HTTP-Referer, and X-Title client headers pass upstream, alongside the Worker’s authorization and the appropriate request content type. Upstream JSON errors and SSE bodies pass through unchanged. Network failures and redirects return generic 502 errors. Only transcription is retried, once, on its fallback model. Requests are not cached. No per-user quotas or rate limiting are implemented; any caller who can reach this handler can consume upstream credits.
 
 ## Checks
 

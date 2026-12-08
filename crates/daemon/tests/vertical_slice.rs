@@ -538,7 +538,10 @@ async fn create_chat_prompt_store_and_events() {
             "method": "enqueue_prompt",
             "params": {
                 "request_id": voice_request_id,
-                "prompt": { "chat_id": chat_id, "agent_id": AGENT_ID, "text": "voice prompt" }
+                "prompt": {
+                    "chat_id": chat_id, "agent_id": AGENT_ID, "text": "voice prompt",
+                    "context": "This message was transcribed from speech."
+                }
             }
         }),
     )
@@ -570,6 +573,42 @@ async fn create_chat_prompt_store_and_events() {
         .expect("voice message must be persisted before the start event");
     assert_eq!(voice_message.chat_id, chat_id);
     assert_eq!(voice_message.content, "voice prompt");
+    // Context reaches the agent ahead of the request but is never stored.
+    let voice_run = voice_turn["run_id"].as_str().expect("voice run id");
+    let voice_blocks = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let blocks = store
+                .acp_events(voice_run)
+                .expect("voice acp events")
+                .into_iter()
+                .filter(|event| event.method == "session/prompt")
+                .filter_map(|event| serde_json::from_str::<Value>(&event.payload_json).ok())
+                .filter_map(|payload| payload["prompt"].as_array().cloned())
+                .find(|blocks| blocks.iter().any(|block| block["text"] == "voice prompt"));
+            if let Some(blocks) = blocks {
+                break blocks;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "missing voice session/prompt"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let texts: Vec<_> = voice_blocks
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    assert_eq!(
+        &texts[texts.len() - 2..],
+        ["This message was transcribed from speech.", "voice prompt"]
+    );
+    assert!(store
+        .messages(&chat_id)
+        .expect("messages")
+        .iter()
+        .all(|message| !message.content.contains("transcribed from speech")));
 
     // Cleanup
     sub_task.abort();

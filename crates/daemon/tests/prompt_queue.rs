@@ -32,6 +32,7 @@ fn prompt(chat: &str, text: &str) -> PromptParams {
         text: text.into(),
         attachments: vec![],
         config_values: vec![],
+        context: None,
     }
 }
 fn result(p: PromptParams) -> PromptResult {

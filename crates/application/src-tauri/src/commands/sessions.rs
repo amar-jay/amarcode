@@ -59,6 +59,7 @@ pub async fn prompt(
             text,
             attachments,
             config_values,
+            context: None,
         })
         .await
 }

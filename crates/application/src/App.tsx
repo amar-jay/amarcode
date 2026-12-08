@@ -85,6 +85,9 @@ export default function App() {
   const stopResponse = useSetAtom(stopLiveChatAtom);
   const { toggleSidebar } = useSidebar();
   const [voiceOpen, setVoiceOpen] = useState(false);
+  // Keep Amarbot mounted after first use so a voice session survives
+  // browsing chats; it shrinks to a floating dock while in the background.
+  const [voiceMounted, setVoiceMounted] = useState(false);
   const voiceEnabled =
     isTauri() ||
     (import.meta.env.DEV && import.meta.env.VITE_AMARBOT_VOICE === "1");
@@ -201,7 +204,14 @@ export default function App() {
           runningChatIds={runningChatIds}
           chats={chats}
           voiceOpen={voiceOpen}
-          onOpenVoice={voiceEnabled ? () => setVoiceOpen(true) : undefined}
+          onOpenVoice={
+            voiceEnabled
+              ? () => {
+                  setVoiceMounted(true);
+                  setVoiceOpen(true);
+                }
+              : undefined
+          }
           onNewChat={() => {
             setVoiceOpen(false);
             startNewChat();
@@ -225,16 +235,20 @@ export default function App() {
           onCheckForUpdates={() => void checkUpdates(true)}
         />
         <div className="flex min-h-0 min-w-0 flex-1">
+          {voiceMounted && (
+            <AmarbotScreen
+              background={!voiceOpen}
+              onOpen={() => setVoiceOpen(true)}
+            />
+          )}
           <div
             className={
-              workspaceMaximized && !voiceOpen
+              voiceOpen || workspaceMaximized
                 ? "hidden"
                 : "flex min-h-0 min-w-0 flex-1"
             }
           >
-            {voiceOpen ? (
-              <AmarbotScreen />
-            ) : activeSession ? (
+            {voiceOpen ? null : activeSession ? (
               <LiveChatScreen />
             ) : (
               <main

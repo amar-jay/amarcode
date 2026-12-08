@@ -14,7 +14,7 @@ bun run app:dev
 
 Desktop webviews can use WebRTC or submit completed `MediaRecorder` recordings through the native app. The recording path requires Web Audio and a supported recording format. The panel disables **Start voice** and explains the limitation when neither path is available.
 
-On Linux webviews without speech synthesis, the desktop app synthesizes spoken replies locally using FFmpeg with the `flite` filter and its English `slt` voice. FFmpeg must be installed on the desktop host for this fallback.
+Spoken replies stream from Amarcode's gateway (`/v1/audio/speech`, `qwen/qwen-audio-3.1-tts-flash`) as 24 kHz PCM through `createStreamingSpeechPlayback`, which plays audio as it arrives and requests the next sentence while the current one plays. If the gateway fails, the rest of the turn falls back to browser speech synthesis, and the gateway is skipped for a minute. On Linux webviews without speech synthesis, the fallback synthesizes replies locally using FFmpeg with the `flite` filter and its English `slt` voice. FFmpeg must be installed on the desktop host for this fallback.
 
 To preview voice in a browser instead, start the peer and the web development server in separate terminals. Vite proxies `/amarbot/offer` to the peer:
 

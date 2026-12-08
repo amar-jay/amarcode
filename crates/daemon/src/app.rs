@@ -161,6 +161,7 @@ impl App {
                     &p.text,
                     p.attachments,
                     p.config_values,
+                    p.context.as_deref(),
                     Some((request_id, stopped)),
                 )
             },

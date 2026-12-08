@@ -203,7 +203,7 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 		return
 	}
 	text = strings.TrimSpace(text)
-	if text == "" {
+	if isSilenceTranscript(text) {
 		s.finish(current, "error", "No speech was recognized.")
 		return
 	}

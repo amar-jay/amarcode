@@ -24,7 +24,8 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 	ctx, cancel := context.WithTimeout(current.ctx, 20*time.Minute)
 	defer cancel()
 	client := s.chat.Daemon
-	prompt := daemon.Prompt{ChatID: s.chat.ChatID, AgentID: s.chat.AgentID, Text: text}
+	instructions := voiceContext
+	prompt := daemon.Prompt{ChatID: s.chat.ChatID, AgentID: s.chat.AgentID, Text: text, Context: &instructions}
 	stream, err := client.Subscribe(ctx, daemon.EventFilter{ChatID: prompt.ChatID})
 	if err != nil {
 		return "", errors.New("Could not watch the daemon chat. The voice prompt was not submitted.")

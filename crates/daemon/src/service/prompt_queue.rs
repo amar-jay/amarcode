@@ -399,6 +399,7 @@ mod shutdown_tests {
             text: "first".into(),
             attachments: vec![],
             config_values: vec![],
+            context: None,
         };
         let mut followup = prompt.clone();
         followup.text = "waiting".into();

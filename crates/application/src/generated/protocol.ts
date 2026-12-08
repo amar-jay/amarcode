@@ -231,7 +231,12 @@ export type GetAttachmentResult = { media_type: string, data: string, };
 
 export type PromptAttachment = { filename: string | null, mime_type: string, data: string, };
 
-export type PromptParams = { chat_id: string, agent_id: string, text: string, attachments: Array<PromptAttachment>, config_values: Array<SessionConfigAssignment>, };
+export type PromptParams = { chat_id: string, agent_id: string, text: string, attachments: Array<PromptAttachment>, config_values: Array<SessionConfigAssignment>,
+/**
+ * Instructions for the agent about this prompt, such as how it was
+ * captured. Sent ahead of the text but not stored in the chat.
+ */
+context?: string, };
 
 export type SetSessionConfigOptionParams = { chat_id: string, config_id: string, value: SessionConfigValue, };
 

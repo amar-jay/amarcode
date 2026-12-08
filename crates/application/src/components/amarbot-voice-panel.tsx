@@ -2,11 +2,12 @@ import { useAtomValue } from "jotai";
 import { PendingAgentRequestCard } from "@/components/pending-agent-request";
 import { sessionSnapshotsAtom } from "@/state/daemon-events";
 import { subagentRequester } from "@/state/subagents";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   connectVoiceConversation,
   connectRecordingConversation,
   createBrowserSpeechPlayback,
+  createStreamingSpeechPlayback,
   recordingMimeType,
   VoiceOfferError,
   type VoiceConversation,
@@ -16,22 +17,46 @@ import {
   type SpeechPlaybackOptions,
 } from "@amarcode/amarbot";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { Mic, MicOff, VolumeX } from "lucide-react";
+import {
+  AudioLines,
+  Mic,
+  MicOff,
+  OctagonX,
+  Phone,
+  PhoneOff,
+  SendHorizontal,
+  Square,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
 import { daemonApi } from "@/api";
 import { Persona, type PersonaState } from "@/components/ai-elements/persona";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { TooltipButton } from "@/components/ui/tooltip-button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+
+/** Amarcode's keyless gateway streams Qwen TTS as 24 kHz PCM. */
+const SPEECH_ENDPOINT = "https://free.amarcode.amarjay.com/v1/audio/speech";
 
 type VoiceAttempt = {
   abort: AbortController;
   stream?: MediaStream;
   conversation?: VoiceConversation;
   desktopPlayback?: ReturnType<typeof createDesktopSpeechPlayback>;
+  speech?: ReturnType<typeof createStreamingSpeechPlayback>;
 };
 
 function dispose(attempt: VoiceAttempt | null) {
   attempt?.abort.abort();
   attempt?.conversation?.close();
+  attempt?.speech?.close();
   attempt?.desktopPlayback?.close();
   attempt?.stream?.getTracks().forEach((track) => track.stop());
 }
@@ -120,10 +145,18 @@ export function AmarbotVoicePanel({
   createVoiceChat,
   agentId,
   agentName,
+  background = false,
+  onOpen,
+  onActiveChange,
 }: {
   createVoiceChat: () => Promise<string>;
   agentId: string;
   agentName: string;
+  /** Render as a compact floating dock while another screen is open. */
+  background?: boolean;
+  onOpen?: () => void;
+  /** Reports whether a voice session is connecting or connected. */
+  onActiveChange?: (active: boolean) => void;
 }) {
   const attempt = useRef<VoiceAttempt | null>(null);
   const [voiceChatId, setVoiceChatId] = useState<string>();
@@ -154,6 +187,14 @@ export function AmarbotVoicePanel({
   const [transcript, setTranscript] = useState("");
   const [error, setError] = useState("");
   const [unsupported] = useState(voiceUnsupportedReason);
+  const active = status !== "idle";
+  const reportActive = useEffectEvent((value: boolean) =>
+    onActiveChange?.(value),
+  );
+  useEffect(() => {
+    reportActive(active);
+    return () => reportActive(false);
+  }, [active]);
 
   useEffect(
     () => () => {
@@ -191,10 +232,15 @@ export function AmarbotVoicePanel({
     setTranscript("");
     setStatus("connecting");
     try {
+      // Streaming and fallback engines share one playing state.
+      const syncPlaying = () => {
+        if (attempt.current !== session) return;
+        setPlayingReply(
+          session.speech?.isPlaying() ?? fallbackPlayback?.isPlaying() ?? false,
+        );
+      };
       const playbackOptions: SpeechPlaybackOptions = {
-        onPlayingChange(playing) {
-          if (attempt.current === session) setPlayingReply(playing);
-        },
+        onPlayingChange: syncPlaying,
         onError(message) {
           if (attempt.current === session) {
             setError(
@@ -217,9 +263,29 @@ export function AmarbotVoicePanel({
         // Unlock audio while Start voice still has the user's activation.
         void desktopPlayback.resume().catch(() => {});
       }
-      const playback = hasBrowserSpeech
+      const fallbackPlayback = hasBrowserSpeech
         ? createBrowserSpeechPlayback(playbackOptions)
         : session.desktopPlayback;
+      // Prefer streamed Qwen speech from the gateway. Local engines take over
+      // whenever the service is unreachable or fails.
+      const playback =
+        typeof AudioContext === "function"
+          ? createStreamingSpeechPlayback({
+              endpoint: SPEECH_ENDPOINT,
+              fallback: fallbackPlayback,
+              onPlayingChange: syncPlaying,
+              onError(message) {
+                console.warn(`Streaming speech unavailable: ${message}`);
+              },
+            })
+          : fallbackPlayback;
+      if (playback && playback !== fallbackPlayback) {
+        session.speech = playback as ReturnType<
+          typeof createStreamingSpeechPlayback
+        >;
+        // Unlock audio while Start voice still has the user's activation.
+        void session.speech.resume().catch(() => {});
+      }
       const connection = await daemonApi.getConnection();
       if (attempt.current !== session) return;
       if (connection.remote) {
@@ -514,167 +580,254 @@ export function AmarbotVoicePanel({
             : phaseLabels[phase]
     : status === "connecting"
       ? "Connecting…"
-      : agentName;
+      : `Talk to ${agentName}`;
+
+  const pendingCard = pendingRequest && (
+    <PendingAgentRequestCard
+      key={pendingRequest.request_id}
+      request={{
+        requestId: pendingRequest.request_id,
+        kind: pendingRequest.kind === "approval" ? "approval" : "input",
+        details: pendingRequest.details,
+      }}
+      requester={subagentRequester(pendingRequest.details, snapshot?.subagents)}
+      onRespond={async (result) => {
+        const session = attempt.current;
+        if (!session) return;
+        const id = pendingRequest.request_id;
+        if (pendingRequest.kind === "approval") {
+          await daemonApi.respondPermission(id, { result });
+        } else {
+          await daemonApi.respondInput(id, { result });
+        }
+        if (attempt.current === session) {
+          setAnsweredRequests((previous) => new Set(previous).add(id));
+        }
+      }}
+    />
+  );
+
+  const muteButton = (
+    <TooltipButton
+      type="button"
+      variant={microphoneMuted ? "secondary" : "outline"}
+      size={background ? "icon" : "icon-lg"}
+      aria-label={microphoneMuted ? "Unmute microphone" : "Mute microphone"}
+      aria-pressed={microphoneMuted}
+      title={microphoneMuted ? "Unmute microphone" : "Mute microphone"}
+      onClick={toggleMicrophoneMuted}
+    >
+      {microphoneMuted ? <MicOff /> : <Mic />}
+    </TooltipButton>
+  );
+  const endButton = (
+    <TooltipButton
+      type="button"
+      variant="outline"
+      size={background ? "icon" : "icon-lg"}
+      aria-label="End voice"
+      title="End voice"
+      onClick={disconnect}
+      className="text-destructive hover:text-destructive"
+    >
+      <PhoneOff />
+    </TooltipButton>
+  );
+
+  // While the user browses chats, keep the session alive in a compact dock.
+  if (background) {
+    if (status === "idle") return null;
+    return (
+      <section
+        aria-label="Amarbot voice"
+        className="fixed right-4 bottom-4 z-50 flex items-center gap-2 rounded-full border bg-background/95 py-1 pr-2 pl-1 shadow-lg backdrop-blur"
+      >
+        <button
+          type="button"
+          aria-label="Open Amarbot"
+          title="Open Amarbot"
+          onClick={onOpen}
+          className="flex min-w-0 items-center gap-2 rounded-full text-left"
+        >
+          <span aria-hidden="true" className="size-10 shrink-0">
+            <Persona
+              variant="opal"
+              state={personaState}
+              className="size-full"
+            />
+          </span>
+          <span className="min-w-0 max-w-48">
+            <span className="block truncate text-xs font-semibold">
+              Amarbot
+            </span>
+            <span
+              role="status"
+              className={cn(
+                "block truncate text-xs",
+                error || pendingRequest
+                  ? "text-destructive"
+                  : "text-muted-foreground",
+              )}
+            >
+              {error ||
+                (pendingRequest
+                  ? "Needs your response. Open Amarbot."
+                  : description)}
+            </span>
+          </span>
+        </button>
+        {connected && (
+          <ButtonGroup>
+            {muteButton}
+            {endButton}
+          </ButtonGroup>
+        )}
+      </section>
+    );
+  }
+
+  const unavailableReason =
+    unsupported ??
+    "Start voice. Amarcode sends recorded turns to its online transcription service.";
 
   return (
-    <section aria-label="Amarbot voice" className="w-full">
-      <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div aria-hidden="true" className="size-24 shrink-0">
-            <Persona state={personaState} className="size-full" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="truncate text-xs font-semibold">Amarbot</h2>
-            <p role="status" className="text-xs text-muted-foreground">
-              {description}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {connected ? (
-            <>
-              <Button
-                type="button"
-                aria-pressed={handsFree}
-                variant={handsFree ? "default" : "outline"}
-                disabled={changingMode || recording}
-                onClick={() => void toggleHandsFree()}
-              >
-                Hands-free
-              </Button>
-              {!handsFree && (
-                <Button
-                  type="button"
-                  variant={recording ? "default" : "outline"}
-                  disabled={microphoneMuted}
-                  onClick={toggleRecording}
-                >
-                  <Mic />
-                  {recording ? "Send recording" : "Talk"}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant={microphoneMuted ? "secondary" : "ghost"}
-                size="icon"
-                aria-label="Mute microphone"
-                aria-pressed={microphoneMuted}
-                title={
-                  microphoneMuted ? "Unmute microphone" : "Mute microphone"
-                }
-                onClick={toggleMicrophoneMuted}
-              >
-                {microphoneMuted ? <MicOff /> : <Mic />}
-              </Button>
-              {hasSpeechPlayback && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Silence reply"
-                  title="Silence reply"
-                  onClick={() => attempt.current?.conversation?.stopPlayback()}
-                >
-                  <VolumeX />
-                </Button>
-              )}
-              {phase !== "ready" && (
-                <Button type="button" variant="outline" onClick={stopVoiceTurn}>
-                  Stop voice turn
-                </Button>
-              )}
-              {agentCanStop && (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  disabled={stoppingAgent}
-                  onClick={stopAgent}
-                >
-                  {stoppingAgent
-                    ? "Sending stop…"
-                    : queued
-                      ? "Cancel prompt"
-                      : "Stop agent"}
-                </Button>
-              )}
-              <Button type="button" variant="ghost" onClick={disconnect}>
-                <MicOff />
-                End voice
-              </Button>
-            </>
-          ) : status === "connecting" ? (
-            <Button type="button" variant="ghost" onClick={disconnect}>
-              Cancel
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              disabled={Boolean(unsupported)}
-              title={unsupported}
-              onClick={() => void connect()}
-            >
-              <Mic />
-              Start voice
-            </Button>
-          )}
-        </div>
-        {status === "idle" && !error && unsupported && (
-          <p className="basis-full text-xs text-muted-foreground">
-            {unsupported}
-          </p>
-        )}
-        {status === "idle" && !error && !unsupported && (
-          <p className="basis-full text-xs text-muted-foreground">
-            Amarcode sends recorded turns to its online transcription service.
-          </p>
-        )}
-        {connected && !hasSpeechPlayback && (
-          <p className="basis-full text-xs text-muted-foreground">
-            Spoken replies are unavailable in this window. Read replies in the
-            chat.
-          </p>
-        )}
+    <section
+      aria-label="Amarbot voice"
+      className="flex w-full max-w-2xl flex-col items-center gap-5 px-4"
+    >
+      <div aria-hidden="true" className="size-56 shrink-0 sm:size-72">
+        <Persona variant="opal" state={personaState} className="size-full" />
+      </div>
+      <div className="flex min-h-12 w-full flex-col items-center gap-1 text-center">
+        <p role="status" className="text-sm font-medium">
+          {description}
+        </p>
         {error ? (
-          <p role="alert" className="basis-full text-xs text-destructive">
+          <p role="alert" className="text-xs text-destructive">
             {error}
+          </p>
+        ) : connected && !hasSpeechPlayback ? (
+          <p className="text-xs text-muted-foreground">
+            Spoken replies are unavailable here. Read replies in the chat.
           </p>
         ) : (
           transcript && (
-            <p className="line-clamp-2 basis-full text-xs text-muted-foreground">
-              {transcript}
+            <p className="line-clamp-2 max-w-xl text-xs text-muted-foreground">
+              “{transcript}”
             </p>
           )
         )}
       </div>
-      {pendingRequest && (
-        <div className="mx-auto w-full max-w-3xl px-4 pb-3">
-          <PendingAgentRequestCard
-            key={pendingRequest.request_id}
-            request={{
-              requestId: pendingRequest.request_id,
-              kind: pendingRequest.kind === "approval" ? "approval" : "input",
-              details: pendingRequest.details,
-            }}
-            requester={subagentRequester(
-              pendingRequest.details,
-              snapshot?.subagents,
+      <ButtonGroup aria-label="Voice controls">
+        {connected ? (
+          <>
+            <TooltipButton
+              type="button"
+              size="icon-lg"
+              aria-label="Hands-free"
+              aria-pressed={handsFree}
+              title={handsFree ? "Turn off hands-free" : "Turn on hands-free"}
+              variant={handsFree ? "default" : "outline"}
+              disabled={changingMode || recording}
+              onClick={() => void toggleHandsFree()}
+            >
+              <AudioLines />
+            </TooltipButton>
+            {!handsFree && (
+              <TooltipButton
+                type="button"
+                size="icon-lg"
+                aria-label={recording ? "Send recording" : "Talk"}
+                title={recording ? "Send recording" : "Talk"}
+                variant={recording ? "default" : "outline"}
+                disabled={microphoneMuted}
+                onClick={toggleRecording}
+              >
+                {recording ? <SendHorizontal /> : <Mic />}
+              </TooltipButton>
             )}
-            onRespond={async (result) => {
-              const session = attempt.current;
-              if (!session) return;
-              const id = pendingRequest.request_id;
-              if (pendingRequest.kind === "approval") {
-                await daemonApi.respondPermission(id, { result });
-              } else {
-                await daemonApi.respondInput(id, { result });
-              }
-              if (attempt.current === session) {
-                setAnsweredRequests((previous) => new Set(previous).add(id));
-              }
-            }}
-          />
-        </div>
-      )}
+            {muteButton}
+            {hasSpeechPlayback && (
+              <TooltipButton
+                type="button"
+                variant="outline"
+                size="icon-lg"
+                aria-label="Silence reply"
+                title="Silence reply"
+                disabled={!playingReply}
+                onClick={() => attempt.current?.conversation?.stopPlayback()}
+              >
+                <VolumeX />
+              </TooltipButton>
+            )}
+            {phase !== "ready" && (
+              <TooltipButton
+                type="button"
+                variant="outline"
+                size="icon-lg"
+                aria-label="Stop voice turn"
+                title="Stop voice turn"
+                onClick={stopVoiceTurn}
+              >
+                <Square />
+              </TooltipButton>
+            )}
+            {agentCanStop && (
+              <TooltipButton
+                type="button"
+                variant="outline"
+                size="icon-lg"
+                className="text-destructive hover:text-destructive"
+                aria-label={queued ? "Cancel prompt" : "Stop agent"}
+                title={
+                  stoppingAgent
+                    ? "Sending stop…"
+                    : queued
+                      ? "Cancel prompt"
+                      : "Stop agent"
+                }
+                disabled={stoppingAgent}
+                onClick={stopAgent}
+              >
+                <OctagonX />
+              </TooltipButton>
+            )}
+            {endButton}
+          </>
+        ) : status === "connecting" ? (
+          <TooltipButton
+            type="button"
+            variant="outline"
+            size="icon-lg"
+            aria-label="Cancel"
+            title="Cancel"
+            onClick={disconnect}
+          >
+            <X />
+          </TooltipButton>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {/* Disabled buttons swallow hover, so the span carries the tooltip. */}
+              <span tabIndex={unsupported ? 0 : undefined}>
+                <Button
+                  type="button"
+                  size="icon-lg"
+                  aria-label="Start voice"
+                  disabled={Boolean(unsupported)}
+                  onClick={() => void connect()}
+                >
+                  <Phone />
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" className="max-w-64">
+              {unavailableReason}
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </ButtonGroup>
+      {pendingCard && <div className="w-full">{pendingCard}</div>}
     </section>
   );
 }
