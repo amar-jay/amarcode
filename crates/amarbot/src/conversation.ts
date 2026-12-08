@@ -148,8 +148,8 @@ export async function connectVoiceConversation(
     ) {
       const notice =
         event.phase === "approval_required"
-          ? "The agent is waiting for your approval in the chat."
-          : "The agent has a question for you in the chat.";
+          ? "The agent is waiting for your approval."
+          : "The agent has a question for you.";
       if (options.playback?.enqueue) options.playback.enqueue(notice, turn.id);
       else options.playback?.play(notice, turn.id);
     }
@@ -229,7 +229,9 @@ export async function connectVoiceConversation(
       } catch (cause) {
         // Without the end marker, the peer could treat a partial recording as a prompt.
         close();
-        const error = new Error("Could not end the Amarbot recording.", { cause });
+        const error = new Error("Could not end the Amarbot recording.", {
+          cause,
+        });
         options.onDisconnect?.(error);
         throw error;
       }

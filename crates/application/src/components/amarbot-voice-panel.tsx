@@ -1,25 +1,38 @@
+import { useAtomValue } from "jotai";
+import { PendingAgentRequestCard } from "@/components/pending-agent-request";
+import { sessionSnapshotsAtom } from "@/state/daemon-events";
+import { subagentRequester } from "@/state/subagents";
 import { useEffect, useRef, useState } from "react";
 import {
   connectVoiceConversation,
+  connectRecordingConversation,
   createBrowserSpeechPlayback,
+  recordingMimeType,
   VoiceOfferError,
   type VoiceConversation,
   type VoiceOfferExchange,
+  type VoiceConversationOptions,
+  type VoiceTurnEvent,
+  type SpeechPlaybackOptions,
 } from "@amarcode/amarbot";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Mic, MicOff, VolumeX } from "lucide-react";
+import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
 import { daemonApi } from "@/api";
+import { Persona, type PersonaState } from "@/components/ai-elements/persona";
 import { Button } from "@/components/ui/button";
 
 type VoiceAttempt = {
   abort: AbortController;
   stream?: MediaStream;
   conversation?: VoiceConversation;
+  desktopPlayback?: ReturnType<typeof createDesktopSpeechPlayback>;
 };
 
 function dispose(attempt: VoiceAttempt | null) {
   attempt?.abort.abort();
   attempt?.conversation?.close();
+  attempt?.desktopPlayback?.close();
   attempt?.stream?.getTracks().forEach((track) => track.stop());
 }
 
@@ -99,22 +112,31 @@ const phaseLabels: Record<VoicePhase, string> = {
   agent_queued: "Voice prompt queued",
   agent_queue_paused: "Queue paused. Resume it in the chat.",
   replying: "Agent replying",
-  approval_required: "The agent needs your approval in the chat",
-  input_required: "The agent has a question in the chat",
+  approval_required: "The agent needs your approval",
+  input_required: "The agent has a question",
 };
 
 export function AmarbotVoicePanel({
-  chatId,
+  createVoiceChat,
   agentId,
   agentName,
-  needsInput,
 }: {
-  chatId: string;
+  createVoiceChat: () => Promise<string>;
   agentId: string;
   agentName: string;
-  needsInput: boolean;
 }) {
   const attempt = useRef<VoiceAttempt | null>(null);
+  const [voiceChatId, setVoiceChatId] = useState<string>();
+  const [answeredRequests, setAnsweredRequests] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const snapshots = useAtomValue(sessionSnapshotsAtom);
+  const snapshot = voiceChatId ? snapshots[voiceChatId] : undefined;
+  const pendingRequest = snapshot?.pending_requests.find(
+    (request) =>
+      !answeredRequests.has(request.request_id) &&
+      (request.kind === "approval" || request.kind === "input"),
+  );
   const stopRequest = useRef<string | undefined>(undefined);
   const [status, setStatus] = useState<"idle" | "connecting" | "connected">(
     "idle",
@@ -146,6 +168,8 @@ export function AmarbotVoicePanel({
     const session = attempt.current;
     attempt.current = null;
     dispose(session);
+    setVoiceChatId(undefined);
+    setAnsweredRequests(new Set());
     setStatus("idle");
     setPhase("ready");
     setHandsFree(false);
@@ -167,6 +191,35 @@ export function AmarbotVoicePanel({
     setTranscript("");
     setStatus("connecting");
     try {
+      const playbackOptions: SpeechPlaybackOptions = {
+        onPlayingChange(playing) {
+          if (attempt.current === session) setPlayingReply(playing);
+        },
+        onError(message) {
+          if (attempt.current === session) {
+            setError(
+              `Could not play the reply (${message}). You can read it in the chat.`,
+            );
+          }
+        },
+      };
+      const hasBrowserSpeech =
+        globalThis.speechSynthesis &&
+        typeof SpeechSynthesisUtterance === "function";
+      if (
+        !hasBrowserSpeech &&
+        isTauri() &&
+        /linux/i.test(navigator.platform) &&
+        typeof AudioContext === "function"
+      ) {
+        const desktopPlayback = createDesktopSpeechPlayback(playbackOptions);
+        session.desktopPlayback = desktopPlayback;
+        // Unlock audio while Start voice still has the user's activation.
+        void desktopPlayback.resume().catch(() => {});
+      }
+      const playback = hasBrowserSpeech
+        ? createBrowserSpeechPlayback(playbackOptions)
+        : session.desktopPlayback;
       const connection = await daemonApi.getConnection();
       if (attempt.current !== session) return;
       if (connection.remote) {
@@ -177,22 +230,6 @@ export function AmarbotVoicePanel({
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("This window cannot access a microphone.");
       }
-      const playback =
-        globalThis.speechSynthesis &&
-        typeof SpeechSynthesisUtterance === "function"
-          ? createBrowserSpeechPlayback({
-              onPlayingChange(playing) {
-                if (attempt.current === session) setPlayingReply(playing);
-              },
-              onError(message) {
-                if (attempt.current === session) {
-                  setError(
-                    `Could not play the reply (${message}). You can read it in the chat.`,
-                  );
-                }
-              },
-            })
-          : undefined;
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
       });
@@ -214,11 +251,15 @@ export function AmarbotVoicePanel({
         { once: true },
       );
 
+      const chatId = await createVoiceChat();
+      if (attempt.current !== session) return;
+      setVoiceChatId(chatId);
       const target = new URLSearchParams({
         chat_id: chatId,
         agent_id: agentId,
       });
-      const conversation = await connectVoiceConversation({
+      const useRecording = isTauri() && typeof RTCPeerConnection !== "function";
+      const options: VoiceConversationOptions = {
         ...(isTauri()
           ? { exchangeOffer: desktopOfferExchange(chatId, agentId) }
           : { offerUrl: `/amarbot/offer?${target}` }),
@@ -270,11 +311,11 @@ export function AmarbotVoicePanel({
               break;
             case "agent_queued":
             case "agent_queue_paused":
-              setAgentCanStop(true);
+              setAgentCanStop(!useRecording);
               setPhase(event.phase);
               break;
             case "agent_started":
-              setAgentCanStop(true);
+              setAgentCanStop(!useRecording);
               setPhase("waiting");
               break;
             case "reply_delta":
@@ -313,7 +354,46 @@ export function AmarbotVoicePanel({
               break;
           }
         },
-      });
+      };
+      const conversation = useRecording
+        ? connectRecordingConversation({
+            ...options,
+            async submit(turnId, blob, signal, emit) {
+              const audio = Array.from(
+                new Uint8Array(await blob.arrayBuffer()),
+              );
+              signal.throwIfAborted();
+              const onEvent = new Channel<Omit<VoiceTurnEvent, "type">>();
+              onEvent.onmessage = (event) => {
+                if (!signal.aborted) emit({ ...event, type: "turn" });
+              };
+              const cancel = () => {
+                void invoke("amarbot_cancel_recording", { turnId }).catch(
+                  () => {},
+                );
+              };
+              signal.addEventListener("abort", cancel, { once: true });
+              try {
+                await invoke("amarbot_recording", {
+                  chatId,
+                  agentId,
+                  turnId,
+                  audio,
+                  onEvent,
+                  mediaType: blob.type,
+                });
+              } catch (error) {
+                throw new Error(
+                  (error as { message?: string })?.message ??
+                    "Amarbot could not submit the recording.",
+                  { cause: error },
+                );
+              } finally {
+                signal.removeEventListener("abort", cancel);
+              }
+            },
+          })
+        : await connectVoiceConversation(options);
       session.conversation = conversation;
       if (attempt.current !== session) {
         dispose(session);
@@ -410,38 +490,38 @@ export function AmarbotVoicePanel({
 
   const connected = status === "connected";
   const queued = phase === "agent_queued" || phase === "agent_queue_paused";
+  const personaState: PersonaState =
+    phase === "listening"
+      ? "listening"
+      : playingReply
+        ? "speaking"
+        : replyReconnecting ||
+            phase === "transcribing" ||
+            phase === "waiting" ||
+            phase === "replying" ||
+            phase === "agent_queued"
+          ? "thinking"
+          : "idle";
   const description = connected
     ? replyReconnecting
       ? "Reconnecting to the agent’s reply"
-      : needsInput && phase === "waiting"
-        ? "The agent needs your input in the chat"
-        : phase === "ready" && microphoneMuted
-          ? "Microphone muted"
-          : phase === "ready" && playingReply
-            ? "Playing reply"
-            : phase === "ready" && handsFree
-              ? "Speak to start a turn"
-              : phaseLabels[phase]
+      : phase === "ready" && microphoneMuted
+        ? "Microphone muted"
+        : phase === "ready" && playingReply
+          ? "Playing reply"
+          : phase === "ready" && handsFree
+            ? "Speak to start a turn"
+            : phaseLabels[phase]
     : status === "connecting"
       ? "Connecting…"
       : agentName;
 
   return (
-    <section
-      aria-label="Amarbot voice"
-      className="shrink-0 border-b border-border bg-card"
-    >
+    <section aria-label="Amarbot voice" className="w-full">
       <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <div
-            aria-hidden="true"
-            className={`flex h-8 w-9 shrink-0 items-center justify-center gap-[3px] rounded-md ${phase === "listening" || phase === "replying" || playingReply ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"}`}
-          >
-            <span className="h-2 w-0.5 rounded-full bg-current" />
-            <span className="h-4 w-0.5 rounded-full bg-current" />
-            <span className="h-6 w-0.5 rounded-full bg-current" />
-            <span className="h-3 w-0.5 rounded-full bg-current" />
-            <span className="h-1.5 w-0.5 rounded-full bg-current" />
+          <div aria-hidden="true" className="size-24 shrink-0">
+            <Persona state={personaState} className="size-full" />
           </div>
           <div className="min-w-0">
             <h2 className="truncate text-xs font-semibold">Amarbot</h2>
@@ -566,13 +646,45 @@ export function AmarbotVoicePanel({
           )
         )}
       </div>
+      {pendingRequest && (
+        <div className="mx-auto w-full max-w-3xl px-4 pb-3">
+          <PendingAgentRequestCard
+            key={pendingRequest.request_id}
+            request={{
+              requestId: pendingRequest.request_id,
+              kind: pendingRequest.kind === "approval" ? "approval" : "input",
+              details: pendingRequest.details,
+            }}
+            requester={subagentRequester(
+              pendingRequest.details,
+              snapshot?.subagents,
+            )}
+            onRespond={async (result) => {
+              const session = attempt.current;
+              if (!session) return;
+              const id = pendingRequest.request_id;
+              if (pendingRequest.kind === "approval") {
+                await daemonApi.respondPermission(id, { result });
+              } else {
+                await daemonApi.respondInput(id, { result });
+              }
+              if (attempt.current === session) {
+                setAnsweredRequests((previous) => new Set(previous).add(id));
+              }
+            }}
+          />
+        </div>
+      )}
     </section>
   );
 }
 
 function voiceUnsupportedReason(): string | undefined {
-  if (typeof RTCPeerConnection !== "function") {
-    return "Voice is unavailable here because this window does not support WebRTC.";
+  if (
+    typeof RTCPeerConnection !== "function" &&
+    !(isTauri() && recordingMimeType())
+  ) {
+    return "Voice is unavailable here because this window cannot send microphone audio.";
   }
   if (!navigator.mediaDevices?.getUserMedia) {
     return "Voice is unavailable here because this window cannot access a microphone.";

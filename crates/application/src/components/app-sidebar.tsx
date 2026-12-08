@@ -3,7 +3,7 @@ import { disconnectWeb } from "@/lib/web-connections";
 import { useAtom } from "jotai";
 import { pinnedChatIdsAtom } from "@/state/preferences";
 import { useState } from "react";
-import { Download, LogOut, Plus, Settings } from "lucide-react";
+import { AudioLines, Download, LogOut, Plus, Settings } from "lucide-react";
 import { shortcutHint } from "@/lib/app-shortcuts";
 import { notify } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
@@ -45,6 +45,8 @@ type ChatSidebarProps = {
   runningChatIds: ReadonlySet<string>;
   chats: Chat[];
   onNewChat: () => void;
+  onOpenVoice?: () => void;
+  voiceOpen?: boolean;
   onSelectChat: (chatId: string) => void;
   onDeleteChat: (chatId: string) => Promise<void>;
   onUpdateChat: (chatId: string, changes: { title: string }) => Promise<void>;
@@ -59,6 +61,8 @@ export function AppSidebar({
   runningChatIds,
   chats,
   onNewChat,
+  onOpenVoice,
+  voiceOpen,
   onSelectChat,
   onDeleteChat,
   onUpdateChat,
@@ -139,6 +143,18 @@ export function AppSidebar({
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
+              {onOpenVoice && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={voiceOpen}
+                    tooltip="Amarbot"
+                    onClick={onOpenVoice}
+                  >
+                    <AudioLines />
+                    <span>Amarbot</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
             </SidebarMenu>
             <SidebarTrigger
               className="shrink-0 text-card-foreground/80"

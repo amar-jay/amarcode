@@ -21,6 +21,10 @@ export type {
   VoicePeerOptions,
   VoiceTiming,
 } from "./peer";
-export { createBrowserSpeechPlayback } from "./speech-playback";
+export { createBrowserSpeechPlayback, speechChunks } from "./speech-playback";
 export type { SpeechPlaybackOptions } from "./speech-playback";
 export type { VoiceActivityOptions } from "./voice-activity";
+export {
+  connectRecordingConversation,
+  recordingMimeType,
+} from "./recording-conversation";

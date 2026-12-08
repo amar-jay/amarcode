@@ -1,0 +1,116 @@
+import { invoke } from "@tauri-apps/api/core";
+import { speechChunks, type SpeechPlaybackOptions } from "@amarcode/amarbot";
+
+/** Play locally synthesized WAV segments when the Linux webview has no TTS engine. */
+export function createDesktopSpeechPlayback(options: SpeechPlaybackOptions) {
+  const queue: { text: string; onStarted?: () => void }[] = [];
+  const context = new AudioContext();
+  let source: AudioBufferSourceNode | undefined;
+  let turn: string | undefined;
+  let generation = 0;
+  let busy = false;
+  let playing = false;
+
+  function setPlaying(next: boolean) {
+    if (playing === next) return;
+    playing = next;
+    options.onPlayingChange?.(next);
+  }
+
+  function release() {
+    if (!source) return;
+    source.onended = null;
+    try {
+      source.stop();
+    } catch {
+      // Node may already have ended.
+    }
+    source.disconnect();
+    source = undefined;
+  }
+
+  function stop() {
+    generation++;
+    busy = false;
+    turn = undefined;
+    queue.length = 0;
+    release();
+    setPlaying(false);
+  }
+
+  async function speakNext() {
+    if (busy || !turn) return;
+    const item = queue.shift();
+    if (!item) return;
+    busy = true;
+    const current = generation;
+    const id = turn;
+    const fail = (error: unknown) => {
+      if (current !== generation) return;
+      stop();
+      options.onError?.(
+        error instanceof Error ? error.message : String(error),
+        id,
+      );
+    };
+    try {
+      const wav = await invoke<string>("amarbot_synthesize", {
+        text: item.text,
+      });
+      if (current !== generation) return;
+      const bytes = Uint8Array.from(atob(wav), (char) => char.charCodeAt(0));
+      const buffer = await context.decodeAudioData(bytes.buffer);
+      if (current !== generation) return;
+      if (context.state === "suspended") {
+        await context.resume();
+        if (current !== generation) return;
+      }
+      if (context.state !== "running")
+        throw new Error("Desktop audio output is suspended.");
+      const node = context.createBufferSource();
+      node.buffer = buffer;
+      node.connect(context.destination);
+      node.onended = () => {
+        if (current !== generation) return;
+        node.disconnect();
+        source = undefined;
+        busy = false;
+        if (queue.length) void speakNext();
+        else setPlaying(false);
+      };
+      node.start();
+      source = node;
+      setPlaying(true);
+      item.onStarted?.();
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  function enqueue(text: string, id: string, onStarted?: () => void) {
+    if (!text.trim()) return;
+    if (turn !== id) {
+      stop();
+      turn = id;
+    }
+    speechChunks(text).forEach((segment, index) =>
+      queue.push({ text: segment, onStarted: index ? undefined : onStarted }),
+    );
+    void speakNext();
+  }
+
+  return {
+    enqueue,
+    play(text: string, id: string, onStarted?: () => void) {
+      stop();
+      enqueue(text, id, onStarted);
+    },
+    stop,
+    resume: () => context.resume(),
+    close() {
+      stop();
+      if (context.state !== "closed") void context.close().catch(() => {});
+    },
+    isPlaying: () => playing,
+  };
+}

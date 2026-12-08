@@ -44,6 +44,27 @@ func TestCaptureLimitDoesNotCutOffAudioTail(t *testing.T) {
 	}
 }
 
+func TestRunRecordingStreamsReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fixture := newVoiceFixture(t, ctx, "direct recording")
+	chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
+	var phases []string
+	var reply string
+	chat.RunRecording(ctx, "recording-1", []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+		phases = append(phases, event.Phase)
+		if event.Phase == "reply_delta" {
+			fixture.complete()
+		}
+		if event.Phase == "reply" {
+			reply = event.Text
+		}
+	})
+	if reply != "First sentence. Second sentence. Final sentence." || fixture.submissions.Load() != 1 {
+		t.Fatalf("unexpected recording reply %q with events %v", reply, phases)
+	}
+}
+
 func TestWebRTCVoiceTurn(t *testing.T) {
 	for _, mode := range []string{"speak to completion", "read a reply spanning message pages", "interrupt streamed speech", "stop exact agent turn", "recover the same reply stream", "recover a completed reply", "recover after missing the start event", "cancel a paused prompt", "cancel a prompt starting during removal", "cancel from the turn snapshot"} {
 		t.Run(mode, func(t *testing.T) {
@@ -434,6 +455,9 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 			return err
 		}
 		data, err := base64.StdEncoding.DecodeString(audio.AudioBase64)
+		if err == nil && audio.MimeType == "audio/webm" && string(data) == "webm fixture" {
+			return result(map[string]string{"text": "Describe the change."})
+		}
 		if err != nil || audio.MimeType != "audio/ogg" ||
 			!bytes.HasPrefix(data, []byte("OggS")) || !bytes.Contains(data, []byte("OpusHead")) ||
 			!bytes.Contains(data, []byte{0xf8, 0xff, 0xfe}) {

@@ -220,7 +220,8 @@ try {
       setLevel(0);
       await conversation.setHandsFreeEnabled(false);
       await until(() => signalLevel() < 0.002, "silence before push-to-talk");
-      const starts = () => events.filter((event) => event.phase === "started").length;
+      const starts = () =>
+        events.filter((event) => event.phase === "started").length;
       const beforeManual = starts();
       setLevel(0.16);
       await nap(250);
@@ -230,15 +231,17 @@ try {
       const manual = conversation.startSpeaking();
       await until(
         () =>
-          events.some((event) => event.phase === "started" && event.turnId === manual) &&
-          signalLevel() > 0.025,
+          events.some(
+            (event) => event.phase === "started" && event.turnId === manual,
+          ) && signalLevel() > 0.025,
         "push-to-talk start and audio at the receiving peer",
       );
       conversation.finishSpeaking();
       await until(
         () =>
-          events.some((event) => event.phase === "ended" && event.turnId === manual) &&
-          signalLevel() < 0.002,
+          events.some(
+            (event) => event.phase === "ended" && event.turnId === manual,
+          ) && signalLevel() < 0.002,
         "push-to-talk end and silence at the receiving peer",
       );
       return {
@@ -271,6 +274,106 @@ try {
   assert(!result.bargeIn.some((event) => event.type === "interrupt"));
   assert.deepEqual(result.spoken, ["I am still working on your request."]);
   console.log("Amarbot browser audio, barge-in, and push-to-talk test passed");
+
+  const recorded = await page.evaluate(async () => {
+    const { connectRecordingConversation } = await import("/src/index.ts");
+    const audio = new AudioContext();
+    const microphone = audio.createMediaStreamDestination();
+    const oscillator = audio.createOscillator();
+    const gain = audio.createGain();
+    oscillator.connect(gain).connect(microphone);
+    gain.gain.value = 0;
+    oscillator.start();
+    const source = microphone.stream.getAudioTracks()[0];
+    if (!source) throw new Error("Missing synthetic microphone");
+    const events: { phase: string; turnId: string }[] = [];
+    const uploads: { type: string; bytes: number }[] = [];
+    const spoken: string[] = [];
+    let playing = false;
+    let cancelled = 0;
+    const nap = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms));
+    async function until(check: () => boolean) {
+      for (let i = 0; i < 200; i++) {
+        if (check()) return;
+        await nap(20);
+      }
+      throw new Error(
+        `Recording transport timed out: ${JSON.stringify(events)}`,
+      );
+    }
+    const conversation = connectRecordingConversation({
+      microphone: source,
+      onTurn: (event) => events.push(event),
+      playback: {
+        play(text) {
+          playing = true;
+          spoken.push(text);
+        },
+        stop() {
+          playing = false;
+        },
+        isPlaying: () => playing,
+      },
+      async submit(turnId, blob, signal, emit) {
+        uploads.push({ type: blob.type, bytes: blob.size });
+        emit({
+          type: "turn",
+          turnId,
+          phase: "reply_delta",
+          elapsedMs: 1,
+          text: "Here is the reply.",
+        });
+        await new Promise<void>((resolve) =>
+          signal.addEventListener(
+            "abort",
+            () => {
+              cancelled++;
+              emit({
+                type: "turn",
+                turnId,
+                phase: "reply_delta",
+                elapsedMs: 2,
+                text: "Ignore this stale reply.",
+              });
+              resolve();
+            },
+            { once: true },
+          ),
+        );
+      },
+    });
+    try {
+      await audio.resume();
+      await conversation.setHandsFreeEnabled(true);
+      await nap(250);
+      gain.gain.value = 0.16;
+      await until(() => events.some(({ phase }) => phase === "listening"));
+      await nap(200);
+      gain.gain.value = 0;
+      await until(() => playing);
+      gain.gain.value = 0.16;
+      await until(
+        () =>
+          cancelled === 1 &&
+          events.filter(({ phase }) => phase === "listening").length === 2,
+      );
+      conversation.close();
+      return { uploads, cancelled, spoken, playing };
+    } finally {
+      conversation.close();
+      source.stop();
+      oscillator.stop();
+      await audio.close();
+    }
+  });
+  assert.equal(recorded.uploads.length, 1);
+  assert.match(recorded.uploads[0].type, /^audio\/(webm|ogg|mp4)$/);
+  assert(recorded.uploads[0].bytes > 0);
+  assert.equal(recorded.cancelled, 1);
+  assert.deepEqual(recorded.spoken, ["Here is the reply."]);
+  assert.equal(recorded.playing, false);
+  console.log("Amarbot recording transport and barge-in test passed");
 } finally {
   await browser.close();
 }

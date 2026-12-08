@@ -4,9 +4,11 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { disconnectWeb } from "@/lib/web-connections";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTauri } from "@tauri-apps/api/core";
 import MainPromptInput from "@/components/main-prompt-input";
 import { AppSidebar } from "@/components/app-sidebar";
 import { HomeWatermark } from "@/components/home-watermark";
+import { AmarbotScreen } from "@/components/amarbot-screen";
 import { LiveChatScreen } from "@/components/live-chat-screen";
 import { TopBar } from "@/components/top-bar";
 import { SettingsDialog } from "@/components/settings-dialog";
@@ -82,6 +84,10 @@ export default function App() {
   const workspacePinned = useAtomValue(sidePanelPinnedAtom);
   const stopResponse = useSetAtom(stopLiveChatAtom);
   const { toggleSidebar } = useSidebar();
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const voiceEnabled =
+    isTauri() ||
+    (import.meta.env.DEV && import.meta.env.VITE_AMARBOT_VOICE === "1");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   useAppShortcutRouter();
   const setWorkspacePath = useSetAtom(setWorkspacePathAtom);
@@ -125,6 +131,7 @@ export default function App() {
       const fragment = new URLSearchParams(window.location.hash.slice(1));
       const chatId = fragment.get("chat");
       if (!chatId || !chats.some((chat) => chat.id === chatId)) return;
+      setVoiceOpen(false);
       selectChat(chatId);
       setWorkspaceMaximized(false);
       if (!workspacePinned) setWorkspaceOpen(false);
@@ -169,6 +176,7 @@ export default function App() {
   };
   useAppCommands({
     "new-chat": () => {
+      setVoiceOpen(false);
       startNewChat();
       focusPrompt();
     },
@@ -189,11 +197,19 @@ export default function App() {
       <TopBar />
       <div className="flex min-h-0 flex-1 w-full">
         <AppSidebar
-          activeChatId={activeSession?.chat.id ?? null}
+          activeChatId={voiceOpen ? null : (activeSession?.chat.id ?? null)}
           runningChatIds={runningChatIds}
           chats={chats}
-          onNewChat={() => startNewChat()}
-          onSelectChat={(chatId) => selectChat(chatId)}
+          voiceOpen={voiceOpen}
+          onOpenVoice={voiceEnabled ? () => setVoiceOpen(true) : undefined}
+          onNewChat={() => {
+            setVoiceOpen(false);
+            startNewChat();
+          }}
+          onSelectChat={(chatId) => {
+            setVoiceOpen(false);
+            selectChat(chatId);
+          }}
           onUpdateChat={async (chatId, changes) => {
             await daemonApi.updateChat(chatId, changes);
             await refreshChats();
@@ -211,10 +227,14 @@ export default function App() {
         <div className="flex min-h-0 min-w-0 flex-1">
           <div
             className={
-              workspaceMaximized ? "hidden" : "flex min-h-0 min-w-0 flex-1"
+              workspaceMaximized && !voiceOpen
+                ? "hidden"
+                : "flex min-h-0 min-w-0 flex-1"
             }
           >
-            {activeSession ? (
+            {voiceOpen ? (
+              <AmarbotScreen />
+            ) : activeSession ? (
               <LiveChatScreen />
             ) : (
               <main
@@ -245,7 +265,7 @@ export default function App() {
               </main>
             )}
           </div>
-          <AppSidePanel workspacePath={workspacePath} />
+          {!voiceOpen && <AppSidePanel workspacePath={workspacePath} />}
         </div>
       </div>
       <Toaster

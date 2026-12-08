@@ -18,7 +18,9 @@ pub fn run() {
     let workspace = match launcher::parse(std::env::args_os().skip(1), &cwd) {
         Ok(launcher::Command::Open(path)) => path,
         Ok(launcher::Command::Help) => {
-            println!("Usage: amarcode [WORKSPACE]\n\nOpen the desktop app in a local workspace. Relative paths use the calling directory.\nUse -- before a path beginning with a dash.\n\n  amarcode .\n  amarcode /path/to/project");
+            println!(
+                "Usage: amarcode [WORKSPACE]\n\nOpen the desktop app in a local workspace. Relative paths use the calling directory.\nUse -- before a path beginning with a dash.\n\n  amarcode .\n  amarcode /path/to/project"
+            );
             return;
         }
         Ok(launcher::Command::Version) => {
@@ -109,6 +111,9 @@ pub fn run() {
             commands::workspace::save_workspace_file,
             commands::events::subscribe_events,
             amarbot::amarbot_offer,
+            amarbot::amarbot_recording,
+            amarbot::amarbot_cancel_recording,
+            amarbot::amarbot_synthesize,
         ])
         .build(tauri::generate_context!())
         .expect("error while building amarcode");

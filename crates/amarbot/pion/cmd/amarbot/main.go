@@ -19,7 +19,9 @@ import (
 
 func main() {
 	mux := http.NewServeMux()
-	mux.Handle("/offer", voiceOffer())
+	voice := voiceOffer()
+	mux.Handle("/offer", voice)
+	mux.Handle("/recording", voice)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -92,7 +94,8 @@ func voiceOffer() http.Handler {
 			return
 		}
 		mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mediaType != "application/json" {
+		recording := r.URL.Path == "/recording"
+		if err != nil || (!recording && mediaType != "application/json") {
 			http.Error(w, "Expected application/json", http.StatusUnsupportedMediaType)
 			return
 		}
@@ -116,7 +119,15 @@ func voiceOffer() http.Handler {
 				http.Error(w, "The selected chat is unavailable to the local daemon", http.StatusNotFound)
 				return
 			}
-			handler.NewSession = (voice.Chat{Daemon: client, ChatID: targetChat, AgentID: targetAgent}).NewSession
+			chat := voice.Chat{Daemon: client, ChatID: targetChat, AgentID: targetAgent}
+			if recording {
+				serveRecording(w, r, chat, mediaType)
+				return
+			}
+			handler.NewSession = chat.NewSession
+		} else if recording {
+			http.Error(w, "The Amarbot peer has no daemon chat configured", http.StatusConflict)
+			return
 		}
 		handler.ServeHTTP(w, r)
 	})

@@ -5,15 +5,15 @@
 //! The peer binds an ephemeral loopback port, requires a per-launch token, and
 //! exits when its stdin closes, so it cannot outlive the desktop process.
 
-use std::{net::SocketAddr, path::PathBuf, process::Stdio, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, process::Stdio, time::Duration};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{ipc::Channel, State};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     process::{Child, ChildStdin, Command},
-    sync::Mutex,
+    sync::{oneshot, Mutex},
     time::timeout,
 };
 
@@ -28,6 +28,7 @@ const READY_PREFIX: &str = "AMARBOT_LISTENING ";
 #[derive(Default)]
 pub struct AmarbotPeer {
     running: Mutex<Option<Running>>,
+    recordings: Mutex<HashMap<String, Option<oneshot::Sender<()>>>>,
 }
 
 struct Running {
@@ -80,6 +81,124 @@ pub async fn amarbot_offer(
     }
     serde_json::from_slice(&answer)
         .map_err(|e| OfferError::local(format!("The Amarbot peer sent an invalid answer: {e}")))
+}
+
+#[tauri::command]
+pub async fn amarbot_recording(
+    peer: State<'_, AmarbotPeer>,
+    chat_id: String,
+    agent_id: String,
+    turn_id: String,
+    media_type: String,
+    audio: Vec<u8>,
+    on_event: Channel<serde_json::Value>,
+) -> Result<(), OfferError> {
+    if !matches!(
+        media_type.as_str(),
+        "audio/webm" | "audio/ogg" | "audio/mp4" | "audio/wav"
+    ) || audio.is_empty()
+        || audio.len() > 2 << 20
+        || turn_id.is_empty()
+        || turn_id.len() > 128
+    {
+        return Err(OfferError::local("Invalid Amarbot recording."));
+    }
+    let (stop, cancelled) = oneshot::channel();
+    {
+        let mut recordings = peer.recordings.lock().await;
+        if recordings.contains_key(&turn_id) {
+            return Err(OfferError::local("This recording is already active."));
+        }
+        recordings.insert(turn_id.clone(), Some(stop));
+    }
+    let result = tokio::select! {
+        _ = cancelled => Ok(()),
+        result = async {
+            let (addr, token) = peer.ensure_running().await?;
+            let path = format!("/recording?chat_id={}&agent_id={}&turn_id={}",
+                encode_query(&chat_id), encode_query(&agent_id), encode_query(&turn_id));
+            timeout(Duration::from_secs(21 * 60), stream_recording(addr, &token, &path, &media_type, &audio, on_event))
+                .await.map_err(|_| OfferError::local("Amarbot recording timed out."))?
+        } => result,
+    };
+    peer.recordings.lock().await.remove(&turn_id);
+    result
+}
+
+#[tauri::command]
+pub async fn amarbot_cancel_recording(
+    peer: State<'_, AmarbotPeer>,
+    turn_id: String,
+) -> Result<(), OfferError> {
+    if let Some(stop) = peer.recordings.lock().await.get_mut(&turn_id) {
+        // Leave the ID reserved until the reader has shut down.
+        if let Some(stop) = stop.take() {
+            let _ = stop.send(());
+        }
+    }
+    Ok(())
+}
+
+async fn stream_recording(
+    addr: SocketAddr,
+    token: &str,
+    path: &str,
+    media_type: &str,
+    audio: &[u8],
+    on_event: Channel<serde_json::Value>,
+) -> Result<(), OfferError> {
+    let io_error = |e| OfferError::local(format!("Could not stream the Amarbot reply: {e}"));
+    let stream = send_post(addr, token, path, media_type, audio)
+        .await
+        .map_err(io_error)?;
+    let mut stream = BufReader::new(stream).take(MAX_ANSWER_BYTES);
+    let mut header = Vec::new();
+    loop {
+        let offset = header.len();
+        if stream
+            .read_until(b'\n', &mut header)
+            .await
+            .map_err(io_error)?
+            == 0
+        {
+            return Err(OfferError::local(
+                "Amarbot closed the recording connection.",
+            ));
+        }
+        if &header[offset..] == b"\r\n" {
+            break;
+        }
+    }
+    let (status, _) = parse_response(&header).map_err(io_error)?;
+    if status != 200 {
+        let mut message = String::new();
+        stream
+            .read_to_string(&mut message)
+            .await
+            .map_err(io_error)?;
+        return Err(OfferError {
+            status: Some(status),
+            message: message.trim().to_string(),
+        });
+    }
+    let mut lines = stream.lines();
+    while let Some(line) = lines.next_line().await.map_err(io_error)? {
+        let event: serde_json::Value = serde_json::from_str(&line)
+            .map_err(|e| OfferError::local(format!("Invalid Amarbot turn event: {e}")))?;
+        let terminal = matches!(
+            event["phase"].as_str(),
+            Some("reply" | "error" | "interrupted")
+        );
+        on_event
+            .send(event)
+            .map_err(|e| OfferError::local(e.to_string()))?;
+        if terminal {
+            return Ok(());
+        }
+    }
+    Err(OfferError::local(
+        "The Amarbot reply ended before the turn finished.",
+    ))
 }
 
 impl AmarbotPeer {
@@ -199,19 +318,30 @@ async fn post(
     path: &str,
     body: &[u8],
 ) -> std::io::Result<(u16, Vec<u8>)> {
-    let mut stream = TcpStream::connect(addr).await?;
-    let head = format!(
-        "POST {path} HTTP/1.0\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body).await?;
+    let stream = send_post(addr, token, path, "application/json", body).await?;
     let mut response = Vec::new();
     stream
         .take(MAX_ANSWER_BYTES)
         .read_to_end(&mut response)
         .await?;
     parse_response(&response)
+}
+
+async fn send_post(
+    addr: SocketAddr,
+    token: &str,
+    path: &str,
+    media_type: &str,
+    body: &[u8],
+) -> std::io::Result<TcpStream> {
+    let mut stream = TcpStream::connect(addr).await?;
+    let head = format!(
+        "POST {path} HTTP/1.0\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: {media_type}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    Ok(stream)
 }
 
 fn parse_response(response: &[u8]) -> std::io::Result<(u16, Vec<u8>)> {
@@ -235,6 +365,48 @@ fn parse_response(response: &[u8]) -> std::io::Result<(u16, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recording_relay_delivers_events_before_the_reply_finishes() {
+        use tauri::ipc::InvokeResponseBody;
+        use tokio::{net::TcpListener, sync::mpsc};
+
+        timeout(Duration::from_secs(3), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (events, mut received) = mpsc::unbounded_channel();
+            let on_event = Channel::new(move |body| {
+                let InvokeResponseBody::Json(json) = body else {
+                    panic!("expected a JSON turn event");
+                };
+                events.send(serde_json::from_str::<serde_json::Value>(&json).unwrap()).unwrap();
+                Ok(())
+            });
+            let relay = stream_recording(addr, "test-token", "/recording", "audio/webm", b"audio", on_event);
+            let server = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut header = String::new();
+                loop {
+                    let offset = header.len();
+                    assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
+                    if &header[offset..] == "\r\n" { break; }
+                }
+                assert!(header.starts_with("POST /recording HTTP/1.0\r\n"));
+                assert!(header.contains("Authorization: Bearer test-token\r\n"));
+                assert!(header.contains("Content-Type: audio/webm\r\n"));
+                let mut audio = [0; 5];
+                stream.read_exact(&mut audio).await.unwrap();
+                assert_eq!(&audio, b"audio");
+                stream.get_mut().write_all(b"HTTP/1.0 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{\"phase\":\"transcribing\"}\n").await.unwrap();
+                assert_eq!(received.recv().await.unwrap()["phase"], "transcribing");
+                stream.get_mut().write_all(b"{\"phase\":\"reply\",\"text\":\"Hello\"}\n").await.unwrap();
+                assert_eq!(received.recv().await.unwrap()["text"], "Hello");
+            };
+            let (result, ()) = tokio::join!(relay, server);
+            result.unwrap();
+        }).await.expect("recording relay timed out");
+    }
 
     #[test]
     fn encodes_query_values() {
@@ -263,5 +435,54 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, random_token().unwrap());
+    }
+}
+
+/// Produce a short WAV for Linux webviews without browser speech synthesis.
+#[tauri::command]
+pub async fn amarbot_synthesize(text: String) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        if text.trim().is_empty() || text.chars().count() > 360 {
+            return Err("Invalid speech segment.".into());
+        }
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        std::fs::write(dir.path().join("speech.txt"), text).map_err(|e| e.to_string())?;
+        let output = timeout(
+            Duration::from_secs(10),
+            Command::new("ffmpeg")
+                .current_dir(dir.path())
+                .args([
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "flite=textfile=speech.txt:voice=slt",
+                    "-t",
+                    "60",
+                    "speech.wav",
+                ])
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| "Desktop speech synthesis timed out.")?
+        .map_err(|_| "Desktop speech requires FFmpeg with the flite filter.")?;
+        if !output.status.success() {
+            return Err(
+                "Desktop speech synthesis failed. Check that FFmpeg includes flite.".into(),
+            );
+        }
+        let audio = std::fs::read(dir.path().join("speech.wav")).map_err(|e| e.to_string())?;
+        Ok(STANDARD.encode(audio))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = text;
+        Err("Desktop speech synthesis is unavailable on this platform.".into())
     }
 }

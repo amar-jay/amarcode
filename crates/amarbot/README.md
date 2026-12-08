@@ -7,12 +7,14 @@ Amarbot is a real-time voice client and a Pion WebRTC peer. The TypeScript packa
 With a local Amarcode daemon running, start the desktop development app from the repository root:
 
 ```sh
-VITE_AMARBOT_VOICE=1 bun run app:dev
+bun run app:dev
 ```
 
 `scripts/prepare-desktop-daemon.ts` builds the Pion peer as a bundled sidecar (Go is required). The desktop app starts it on the first **Start voice**, on an ephemeral loopback port with a per-launch token, and relays the WebRTC offer through the `amarbot_offer` command. The peer exits when the app does. It uses the desktop app's `AMARCODE_DAEMON_ADDR`.
 
-The desktop webview must support WebRTC. On Linux, WebKitGTK builds without WebRTC (including Ubuntu's packages) disable **Start voice** and explain why.
+Desktop webviews can use WebRTC or submit completed `MediaRecorder` recordings through the native app. The recording path requires Web Audio and a supported recording format. The panel disables **Start voice** and explains the limitation when neither path is available.
+
+On Linux webviews without speech synthesis, the desktop app synthesizes spoken replies locally using FFmpeg with the `flite` filter and its English `slt` voice. FFmpeg must be installed on the desktop host for this fallback.
 
 To preview voice in a browser instead, start the peer and the web development server in separate terminals. Vite proxies `/amarbot/offer` to the peer:
 
@@ -21,9 +23,9 @@ To preview voice in a browser instead, start the peer and the web development se
 VITE_AMARBOT_VOICE=1 bun run dev
 ```
 
-Open a chat with an available agent, select **Amarbot voice** in the chat header, and select **Start voice**. Use **Talk** and **Send recording** for manual turns, or enable **Hands-free** after connecting. **Mute microphone** discards an unfinished recording and blocks new speech input while replies can continue. **Silence reply** clears voice playback while the agent continues in the chat. **End voice** releases the microphone.
+Open **Amarbot** from the sidebar, choose a workspace and an available agent, and select **Start voice**. Amarbot creates a new conversation for the session. Use **Talk** and **Send recording** for manual turns, or enable **Hands-free** after connecting. **Mute microphone** discards an unfinished recording and blocks new speech input while replies can continue. **Silence reply** clears voice playback while the agent continues in the chat. **End voice** releases the microphone.
 
-This preview uses the chat and agent already selected in Amarcode. Amarbot announces when the active voice turn needs an approval or an answer. Respond from the existing chat controls. **Stop voice turn** stops recording or waiting for the spoken reply. Once the prompt reaches the daemon, the agent can keep working. **Cancel prompt** removes a voice request that is still queued, including in a paused queue. **Stop agent** targets the exact running turn. Both leave other queued turns in place. Closing the panel or changing the chat, agent, or daemon connection ends the voice session.
+Amarbot uses the selected workspace and agent. If the agent needs approval or an answer, respond directly on the Amarbot screen. **Stop voice turn** stops recording or waiting for the spoken reply. Once the prompt reaches the daemon, the agent can keep working. In WebRTC mode, **Cancel prompt** removes a queued voice request and **Stop agent** targets the exact running turn. Both leave other queued turns in place. Leaving the Amarbot screen ends voice capture and playback.
 
 ## Run a voice conversation
 

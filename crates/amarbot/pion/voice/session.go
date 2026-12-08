@@ -167,8 +167,22 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 	audio := current.audio.Bytes()
 	s.publish(current, "transcribing", "")
 	s.mu.Unlock()
+	s.processAudio(current, audio, "audio/ogg")
+}
 
-	text, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, "audio/ogg")
+// RunRecording processes one completed recording and emits its turn events.
+// Canceling ctx stops delivery and any RPCs still in flight.
+func (chat Chat) RunRecording(ctx context.Context, id string, audio []byte, mimeType string, emit func(pion.TurnEvent)) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	current := &turn{id: id, ctx: ctx, cancel: cancel, endedAt: time.Now()}
+	s := &session{ctx: ctx, chat: chat, turn: current, emit: emit}
+	s.publish(current, "transcribing", "")
+	s.processAudio(current, audio, mimeType)
+}
+
+func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
+	text, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType)
 	if err != nil {
 		var rpcError *daemon.RPCError
 		message := "Could not contact the Amarcode daemon to transcribe this turn."
@@ -330,7 +344,9 @@ func (s *session) discardTurn(phase string) {
 	}
 	s.turn = nil
 	current.cancel()
-	current.timer.Stop()
+	if current.timer != nil {
+		current.timer.Stop()
+	}
 	if current.writer != nil {
 		_ = current.writer.Close()
 	}

@@ -97,7 +97,8 @@ async function withPeer(test: (getPeer: () => Peer) => Promise<void>) {
 
 test("a rejected offer preserves the HTTP status and releases the outgoing track", async () => {
   await withPeer(async (getPeer) => {
-    globalThis.fetch = (async () => new Response(null, { status: 409 })) as typeof fetch;
+    globalThis.fetch = (async () =>
+      new Response(null, { status: 409 })) as typeof fetch;
     const original = new Microphone();
     const pending = connectVoiceConversation({
       offerUrl: "/offer",
@@ -297,7 +298,7 @@ test("reports transcript, reply, and actual playback timing once per turn", asyn
     receive(first, "reply", "First sentence. Second sentence.");
     expect(queuedSpeech).toEqual([
       "First sentence.",
-      "The agent is waiting for your approval in the chat.",
+      "The agent is waiting for your approval.",
       "Second sentence.",
     ]);
     expect(timings.map(({ phase }) => phase)).toEqual([
@@ -324,7 +325,7 @@ test("reports transcript, reply, and actual playback timing once per turn", asyn
     receive(second, "input_required", "");
     receive(second, "reply", "A different reply.");
     expect(queuedSpeech.slice(-2)).toEqual([
-      "The agent has a question for you in the chat.",
+      "The agent has a question for you.",
       "A different reply.",
     ]);
     conversation.stopPlayback();
@@ -418,9 +419,16 @@ test("explicit response interruptions notify observers once", async () => {
     const turnId = conversation.startSpeaking();
     conversation.interruptResponse();
     expect(interrupted).toEqual([turnId]);
-    getPeer().channel.onmessage?.(new MessageEvent("message", {
-      data: JSON.stringify({ type: "turn", turnId, phase: "interrupted", elapsedMs: 1 }),
-    }));
+    getPeer().channel.onmessage?.(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "turn",
+          turnId,
+          phase: "interrupted",
+          elapsedMs: 1,
+        }),
+      }),
+    );
     expect(interrupted).toEqual([turnId]);
     conversation.close();
   });

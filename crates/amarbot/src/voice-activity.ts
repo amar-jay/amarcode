@@ -69,7 +69,10 @@ export function createVoiceActivityDetector(
         : opening * (playbackActive ? 1.6 : 1);
       const audible = rms >= threshold;
       if (
-        !active && !audible && !playbackActive && inputAvailable &&
+        !active &&
+        !audible &&
+        !playbackActive &&
+        inputAvailable &&
         rms <= Math.max(minimumRms, noise * 1.5)
       ) {
         noise += (rms - noise) * 0.03;
@@ -102,7 +105,8 @@ export function createVoiceActivityInput(
     function connectDelay() {
       const delay = context.createDelay();
       delay.delayTime.value = leadInMs / 1000;
-      input.connect(delay).connect(destination);
+      // Keep the analyser in the rendered path so WebKit pulls its samples.
+      analyser.connect(delay).connect(destination);
       return delay;
     }
     let delay = connectDelay();
@@ -130,7 +134,7 @@ export function createVoiceActivityInput(
         detector.reset();
         if (muted) {
           // Discard pre-mute audio so a quick unmute cannot send an old tail.
-          input.disconnect(delay);
+          analyser.disconnect(delay);
           delay.disconnect();
           delay = connectDelay();
         }
@@ -160,7 +164,9 @@ export function createVoiceActivityInput(
             !microphone.enabled ||
             microphone.readyState !== "live"
           ) {
-            if (detector.observe(0, now - lastFrameAt, false, false) === "ended")
+            if (
+              detector.observe(0, now - lastFrameAt, false, false) === "ended"
+            )
               onBoundary("ended");
             lastFrameAt = now;
             return;

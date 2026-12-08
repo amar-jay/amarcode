@@ -3,7 +3,6 @@ import type { RefObject } from "react";
 import { useAtomValue } from "jotai";
 import { chatHeaderHostAtom } from "@/state/chat-header";
 import {
-  AudioLines,
   ChevronDown,
   ChevronUp,
   RotateCwFadingClock,
@@ -23,8 +22,6 @@ export type ConversationView = "chat" | "activity";
 
 type LiveChatHeaderProps = {
   title: string;
-  voiceOpen?: boolean;
-  onToggleVoice?: () => void;
   conversationView: ConversationView;
   onConversationViewChange: (view: ConversationView) => void;
   showSearch: boolean;
@@ -42,8 +39,6 @@ type LiveChatHeaderProps = {
 /** Conversation title and search controls, rendered into the shared title bar. */
 export function LiveChatHeader({
   title,
-  voiceOpen,
-  onToggleVoice,
   conversationView,
   onConversationViewChange,
   showSearch,
@@ -131,19 +126,6 @@ export function LiveChatHeader({
             {title}
           </h1>
           <div className="ml-auto flex">
-            {onToggleVoice && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Amarbot voice"
-                aria-expanded={voiceOpen}
-                title={voiceOpen ? "Close Amarbot voice" : "Open Amarbot voice"}
-                onClick={onToggleVoice}
-              >
-                <AudioLines className="size-4" />
-              </Button>
-            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Toggle
