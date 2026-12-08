@@ -46,7 +46,9 @@ function voiceConnectionError(cause: unknown): string {
         return "The Amarbot voice connection timed out. Try starting voice again.";
     }
   }
-  return cause instanceof Error ? cause.message : "Could not connect to Amarbot.";
+  return cause instanceof Error
+    ? cause.message
+    : "Could not connect to Amarbot.";
 }
 
 type VoicePhase =
@@ -99,6 +101,7 @@ export function AmarbotVoicePanel({
   const [playingReply, setPlayingReply] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [error, setError] = useState("");
+  const [unsupported] = useState(voiceUnsupportedReason);
 
   useEffect(
     () => () => {
@@ -127,7 +130,7 @@ export function AmarbotVoicePanel({
   }
 
   async function connect() {
-    if (attempt.current) return;
+    if (attempt.current || unsupported) return;
     const session: VoiceAttempt = { abort: new AbortController() };
     attempt.current = session;
     setError("");
@@ -492,20 +495,31 @@ export function AmarbotVoicePanel({
               Cancel
             </Button>
           ) : (
-            <Button type="button" onClick={() => void connect()}>
+            <Button
+              type="button"
+              disabled={Boolean(unsupported)}
+              title={unsupported}
+              onClick={() => void connect()}
+            >
               <Mic />
               Start voice
             </Button>
           )}
         </div>
-        {status === "idle" && !error && (
+        {status === "idle" && !error && unsupported && (
+          <p className="basis-full text-xs text-muted-foreground">
+            {unsupported}
+          </p>
+        )}
+        {status === "idle" && !error && !unsupported && (
           <p className="basis-full text-xs text-muted-foreground">
             Amarcode sends recorded turns to its online transcription service.
           </p>
         )}
         {connected && !hasSpeechPlayback && (
           <p className="basis-full text-xs text-muted-foreground">
-            Spoken replies are unavailable in this window. Read replies in the chat.
+            Spoken replies are unavailable in this window. Read replies in the
+            chat.
           </p>
         )}
         {error ? (
@@ -522,4 +536,14 @@ export function AmarbotVoicePanel({
       </div>
     </section>
   );
+}
+
+function voiceUnsupportedReason(): string | undefined {
+  if (typeof RTCPeerConnection !== "function") {
+    return "Voice is unavailable here because this window does not support WebRTC.";
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return "Voice is unavailable here because this window cannot access a microphone.";
+  }
+  return undefined;
 }
