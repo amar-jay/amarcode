@@ -407,14 +407,24 @@ pub async fn tree_size(root: &Path) -> Result<u64> {
     Ok(total)
 }
 
+/// Home for remote scp paths. Prefer `HOME` (and `USERPROFILE` on Windows) so
+/// tests and launches that redirect the environment take effect; `dirs` alone
+/// ignores `HOME` on Windows.
+fn home_dir() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| Error::msg("Home directory is unavailable"))
+}
+
 /// The remote side's view of a path: `~` and relative paths start at home.
 pub fn remote_path(path: &str) -> Result<PathBuf> {
-    let home = || dirs::home_dir().ok_or_else(|| Error::msg("Home directory is unavailable"));
     Ok(match path {
-        "" | "~" => home()?,
-        _ if path.starts_with("~/") => home()?.join(&path[2..]),
+        "" | "~" => home_dir()?,
+        _ if path.starts_with("~/") => home_dir()?.join(&path[2..]),
         _ if Path::new(path).is_absolute() => PathBuf::from(path),
-        _ => home()?.join(path),
+        _ => home_dir()?.join(path),
     })
 }
 
@@ -753,6 +763,37 @@ mod tests {
         for bad in ["../x", "a/../../x", "/etc/passwd", "./a"] {
             assert!(inside(root, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn relative_remote_paths_follow_home_from_the_environment() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let previous_home = std::env::var_os("HOME");
+        let previous_profile = std::env::var_os("USERPROFILE");
+        // SAFETY: this process owns the test; restore below even on panic.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("USERPROFILE", &home);
+        }
+        let result = std::panic::catch_unwind(|| {
+            assert_eq!(remote_path("").unwrap(), home);
+            assert_eq!(remote_path("~").unwrap(), home);
+            assert_eq!(remote_path("project").unwrap(), home.join("project"));
+            assert_eq!(remote_path("~/notes.txt").unwrap(), home.join("notes.txt"));
+        });
+        unsafe {
+            match previous_home {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+            match previous_profile {
+                Some(value) => std::env::set_var("USERPROFILE", value),
+                None => std::env::remove_var("USERPROFILE"),
+            }
+        }
+        result.unwrap();
     }
 
     #[tokio::test]

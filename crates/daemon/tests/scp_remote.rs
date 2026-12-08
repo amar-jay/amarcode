@@ -26,10 +26,13 @@ impl Drop for Cleanup {
 }
 
 fn scp(root: &Path, args: &[&str]) -> Output {
+    let home = root.join("home");
     Command::new(env!("CARGO_BIN_EXE_amarcode-daemon"))
         .arg("scp")
         .args(args)
-        .env("HOME", root.join("home"))
+        .env("HOME", &home)
+        // Windows home resolution uses USERPROFILE; dirs ignores HOME there.
+        .env("USERPROFILE", &home)
         .env("AMARCODE_SSH_SESSION_FILE", root.join("ssh-session.json"))
         .env_remove("AMARCODE_WS_TOKEN_FILE")
         .stdin(Stdio::null())
@@ -46,12 +49,15 @@ async fn copies_files_both_ways_over_the_authenticated_files_route() {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
+    let home = root.join("home");
     let _daemon = Cleanup(
         Command::new(env!("CARGO_BIN_EXE_amarcode-daemon"))
             .arg(format!("--local={address}"))
             .env("AMARCODE_REMOTE_ROOT", root)
             .env("AMARCODE_ACP_REGISTRY_SOURCE", "")
-            .env("HOME", root.join("home"))
+            .env("HOME", &home)
+            // Windows home resolution uses USERPROFILE; dirs ignores HOME there.
+            .env("USERPROFILE", &home)
             .env_remove("AMARCODE_APPDIR")
             .env_remove("AMARCODE_STORE_PATH")
             .env_remove("AMARCODE_WS_TOKEN_FILE")
