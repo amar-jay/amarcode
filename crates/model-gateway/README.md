@@ -68,7 +68,7 @@ curl http://localhost:8787/v1/audio/speech \
   -d '{"input":"Hello from Amarbot.","response_format":"pcm"}' --output speech.pcm
 ```
 
-The response is a raw audio byte stream as it is generated. Qwen supports `pcm` and `mp3`. `voice` defaults to `OPENROUTER_SPEECH_VOICE` (`Emily_v3.1`). Other voices are listed at `GET https://openrouter.ai/api/v1/audio/speech/models/qwen/qwen-audio-3.1-tts-flash`. `output_delivery` is removed, so the proxy always streams bytes.
+The response is a raw audio byte stream as it is generated. Qwen supports `pcm` and `mp3`. `voice` defaults to `OPENROUTER_SPEECH_VOICE` (`longanhuan_v3.1`). Other voices are listed at `GET https://openrouter.ai/api/v1/audio/speech/models/qwen/qwen-audio-3.1-tts-flash`. `output_delivery` is removed, so the proxy always streams bytes.
 
 ## Routes and behavior
 
