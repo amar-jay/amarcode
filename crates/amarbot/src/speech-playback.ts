@@ -5,6 +5,34 @@ export interface SpeechPlaybackOptions {
   onStart?: (turnId: string) => void;
   onPlayingChange?: (playing: boolean) => void;
   onError?: (message: string, turnId: string) => void;
+  /** How long an utterance may take to start before it is abandoned. */
+  startTimeoutMs?: number;
+  /** Extra time allowed per character once an utterance has started. */
+  speakingMsPerCharacter?: number;
+}
+
+// Some engines (notably Chromium) silently stop long utterances without
+// firing end or error events, so speak replies in short chunks.
+const maxChunkLength = 180;
+const speakingGraceMs = 4_000;
+
+export function speechChunks(text: string, limit = maxChunkLength): string[] {
+  const chunks: string[] = [];
+  let rest = text.trim();
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit + 1);
+    let cut = -1;
+    for (const boundary of [/[.!?;:]\s/g, /,\s/g, /\s/g]) {
+      for (const match of window.matchAll(boundary)) cut = match.index + 1;
+      if (cut > limit / 3) break;
+      cut = -1;
+    }
+    if (cut <= 0) cut = limit;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
 }
 
 type Playback = Required<NonNullable<VoiceConversationOptions["playback"]>>;
@@ -22,6 +50,14 @@ export function createBrowserSpeechPlayback(
   let reportedStart = false;
   let playing = false;
   let afterCancel: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const startTimeoutMs = options.startTimeoutMs ?? 5_000;
+  const speakingMsPerCharacter = options.speakingMsPerCharacter ?? 150;
+
+  function clearWatchdog() {
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    watchdog = undefined;
+  }
 
   function setPlaying(next: boolean) {
     if (playing === next) return;
@@ -33,6 +69,7 @@ export function createBrowserSpeechPlayback(
     currentTurn = undefined;
     pending.length = 0;
     reportedStart = false;
+    clearWatchdog();
     const shouldCancel = active !== undefined;
     active = undefined;
     if (shouldCancel) {
@@ -57,8 +94,22 @@ export function createBrowserSpeechPlayback(
       utterance.lang = options.voice.lang;
     }
     active = utterance;
+    const fail = (message: string) => {
+      if (active !== utterance) return;
+      // Cancel the engine too, in case it is still holding this utterance.
+      stop();
+      options.onError?.(message, turnId);
+    };
+    // Engines without voices, or stuck engines, may never fire any event.
+    clearWatchdog();
+    watchdog = setTimeout(() => fail("speech did not start"), startTimeoutMs);
     utterance.onstart = () => {
       if (active !== utterance) return;
+      clearWatchdog();
+      watchdog = setTimeout(
+        () => fail("speech stopped responding"),
+        speakingGraceMs + item.text.length * speakingMsPerCharacter,
+      );
       setPlaying(true);
       if (active !== utterance) return;
       if (!reportedStart) {
@@ -69,15 +120,10 @@ export function createBrowserSpeechPlayback(
     };
     utterance.onend = () => {
       if (active !== utterance) return;
+      clearWatchdog();
       active = undefined;
       if (pending.length) speakNext();
       else setPlaying(false);
-    };
-    const fail = (message: string) => {
-      if (active !== utterance) return;
-      active = undefined;
-      stop();
-      options.onError?.(message, turnId);
     };
 
     utterance.onerror = (event) => fail(event.error);
@@ -94,7 +140,9 @@ export function createBrowserSpeechPlayback(
       stop();
       currentTurn = turnId;
     }
-    pending.push({ text, onStarted });
+    speechChunks(text).forEach((chunk, index) =>
+      pending.push({ text: chunk, onStarted: index ? undefined : onStarted }),
+    );
     speakNext();
   }
 
@@ -105,6 +153,8 @@ export function createBrowserSpeechPlayback(
     },
     enqueue,
     stop,
-    isPlaying: () => active !== undefined,
+    // Only audible playback counts; a queued utterance that never starts
+    // must not hold voice detection in its playback mode.
+    isPlaying: () => playing,
   };
 }
