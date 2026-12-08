@@ -20,6 +20,12 @@ pub(crate) struct InstanceLock {
     _path: PathBuf,
 }
 
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
 impl InstanceLock {
     /// Acquire the lock associated with `db_path` without waiting.
     pub(crate) fn acquire(db_path: &Path) -> Result<Self> {

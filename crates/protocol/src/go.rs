@@ -80,7 +80,11 @@ pub fn go_bindings() -> String {
     for (name, schema) in &schemas {
         if let Some(properties) = schema["properties"].as_object() {
             let required = schema["required"].as_array();
-            let fields = properties.iter().map(|(key, field)| {
+            // Sort keys explicitly so workspace feature unification enabling
+            // `serde_json/preserve_order` produces the same output as standalone generation.
+            let mut properties: Vec<_> = properties.iter().collect();
+            properties.sort_by_key(|(key, _)| key.as_str());
+            let fields = properties.into_iter().map(|(key, field)| {
                 let optional =
                     !required.is_some_and(|fields| fields.iter().any(|value| value == key));
                 (

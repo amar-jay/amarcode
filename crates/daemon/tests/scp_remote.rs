@@ -1,10 +1,13 @@
 //! `amarcoded scp` against a real `--local` daemon: uploads, recursive
 //! downloads, the last-session shortcut, and authentication of `/files`.
 use std::{
+    io::Read,
+    net::SocketAddr,
     path::Path,
-    process::{Child, Command, Output, Stdio},
+    process::{Child, ChildStderr, Command, Output, Stdio},
     time::Duration,
 };
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 const TOKEN: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
@@ -17,12 +20,106 @@ fn private(path: &Path, contents: &str) {
     }
 }
 
-struct Cleanup(Child);
+struct Cleanup {
+    child: Child,
+    _stdout: Option<BufReader<tokio::process::ChildStdout>>,
+    _stderr: Option<ChildStderr>,
+}
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
+}
+
+async fn start_daemon(root: &Path) -> (Cleanup, SocketAddr) {
+    for attempt in 0..3 {
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_amarcode-daemon"))
+            .arg(format!("--local={address}"))
+            .env("AMARCODE_REMOTE_ROOT", root)
+            .env("AMARCODE_ACP_REGISTRY_SOURCE", "")
+            .env("HOME", root.join("home"))
+            .env_remove("AMARCODE_DAEMON_ADDR")
+            .env_remove("AMARCODE_APPDIR")
+            .env_remove("AMARCODE_STORE_PATH")
+            .env_remove("AMARCODE_WS_TOKEN_FILE")
+            .env_remove("AMARCODE_WS_TLS_CERT")
+            .env_remove("AMARCODE_WS_TLS_KEY")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(
+            tokio::process::ChildStdout::from_std(child.stdout.take().unwrap()).unwrap(),
+        );
+        let mut stderr = child.stderr.take().unwrap();
+        let expected = format!("Authenticated daemon listening on {address}");
+        let mut seen = String::new();
+        let ready = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match stdout.read_line(&mut line).await {
+                    Ok(0) => return Ok(false),
+                    Ok(_) => {
+                        seen.push_str(&line);
+                        if line.contains(&expected) {
+                            return Ok(true);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        })
+        .await;
+
+        match ready {
+            Ok(Ok(true)) => {
+                return (
+                    Cleanup {
+                        child,
+                        _stdout: Some(stdout),
+                        _stderr: Some(stderr),
+                    },
+                    address,
+                );
+            }
+            Ok(Ok(false)) => {
+                let status = child.wait().unwrap();
+                let mut err = String::new();
+                let _ = stderr.read_to_string(&mut err);
+                let addr_in_use = err.contains("in use")
+                    || err.contains("Only one usage of each socket address")
+                    || err.contains("10048");
+                if attempt < 2 && addr_in_use {
+                    continue;
+                }
+                let log = std::fs::read_to_string(root.join("data/daemon.log")).unwrap_or_default();
+                panic!(
+                    "daemon exited before listening (status={status}):\nstdout:\n{seen}\nstderr:\n{err}\nlog:\n{log}"
+                );
+            }
+            Ok(Err(error)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("failed reading daemon stdout: {error}");
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let mut err = String::new();
+                let _ = stderr.read_to_string(&mut err);
+                let log = std::fs::read_to_string(root.join("data/daemon.log")).unwrap_or_default();
+                panic!(
+                    "timed out waiting for daemon to listen on {address}:\nstdout:\n{seen}\nstderr:\n{err}\nlog:\n{log}"
+                );
+            }
+        }
+    }
+    unreachable!("startup retry loop always returns or panics");
 }
 
 fn scp(root: &Path, args: &[&str]) -> Output {
@@ -43,32 +140,7 @@ async fn copies_files_both_ways_over_the_authenticated_files_route() {
     let root = directory.path();
     private(&root.join("access-token"), TOKEN);
     std::fs::create_dir(root.join("home")).unwrap();
-    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = reservation.local_addr().unwrap();
-    drop(reservation);
-    let _daemon = Cleanup(
-        Command::new(env!("CARGO_BIN_EXE_amarcode-daemon"))
-            .arg(format!("--local={address}"))
-            .env("AMARCODE_REMOTE_ROOT", root)
-            .env("AMARCODE_ACP_REGISTRY_SOURCE", "")
-            .env("HOME", root.join("home"))
-            .env_remove("AMARCODE_APPDIR")
-            .env_remove("AMARCODE_STORE_PATH")
-            .env_remove("AMARCODE_WS_TOKEN_FILE")
-            .env_remove("AMARCODE_WS_TLS_CERT")
-            .env_remove("AMARCODE_WS_TLS_KEY")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while tokio::net::TcpStream::connect(address).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("daemon listening");
+    let (_daemon, address) = start_daemon(root).await;
 
     // `/files` requires the access token like every other route.
     let error = tokio_tungstenite::connect_async(format!("ws://{address}/files"))

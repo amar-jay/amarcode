@@ -407,12 +407,38 @@ pub async fn tree_size(root: &Path) -> Result<u64> {
     Ok(total)
 }
 
+/// Home for remote scp paths. Prefer non-empty `HOME` (then `USERPROFILE`) so
+/// redirected environments work consistently across Unix and Windows, since
+/// `dirs::home_dir` ignores `HOME` on Windows.
+fn home_dir() -> Result<PathBuf> {
+    home_dir_from(
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        dirs::home_dir,
+    )
+}
+
+fn home_dir_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    fallback: impl FnOnce() -> Option<PathBuf>,
+) -> Result<PathBuf> {
+    home.filter(|value| !value.is_empty())
+        .or_else(|| userprofile.filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .or_else(fallback)
+        .ok_or_else(|| Error::msg("Home directory is unavailable"))
+}
+
 /// The remote side's view of a path: `~` and relative paths start at home.
 pub fn remote_path(path: &str) -> Result<PathBuf> {
-    let home = || dirs::home_dir().ok_or_else(|| Error::msg("Home directory is unavailable"));
+    remote_path_in(path, home_dir)
+}
+
+fn remote_path_in(path: &str, home: impl FnOnce() -> Result<PathBuf>) -> Result<PathBuf> {
     Ok(match path {
         "" | "~" => home()?,
-        _ if path.starts_with("~/") => home()?.join(&path[2..]),
+        _ if path.starts_with("~/") || path.starts_with("~\\") => home()?.join(&path[2..]),
         _ if Path::new(path).is_absolute() => PathBuf::from(path),
         _ => home()?.join(path),
     })
@@ -753,6 +779,51 @@ mod tests {
         for bad in ["../x", "a/../../x", "/etc/passwd", "./a"] {
             assert!(inside(root, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn relative_remote_paths_prefer_home_then_userprofile() {
+        let home = PathBuf::from("/redirected/home");
+        let profile = PathBuf::from("/windows/profile");
+        let fallback = PathBuf::from("/dirs/fallback");
+
+        assert_eq!(
+            home_dir_from(
+                Some(home.clone().into_os_string()),
+                Some(profile.clone().into_os_string()),
+                || Some(fallback.clone()),
+            )
+            .unwrap(),
+            home
+        );
+        assert_eq!(
+            home_dir_from(
+                Some(std::ffi::OsString::new()),
+                Some(profile.clone().into_os_string()),
+                || Some(fallback.clone()),
+            )
+            .unwrap(),
+            profile
+        );
+        assert_eq!(
+            home_dir_from(None, None, || Some(fallback.clone())).unwrap(),
+            fallback
+        );
+
+        assert_eq!(remote_path_in("", || Ok(home.clone())).unwrap(), home);
+        assert_eq!(remote_path_in("~", || Ok(home.clone())).unwrap(), home);
+        assert_eq!(
+            remote_path_in("project", || Ok(home.clone())).unwrap(),
+            home.join("project")
+        );
+        assert_eq!(
+            remote_path_in("~/notes.txt", || Ok(home.clone())).unwrap(),
+            home.join("notes.txt")
+        );
+        assert_eq!(
+            remote_path_in("~\\notes.txt", || Ok(home.clone())).unwrap(),
+            home.join("notes.txt")
+        );
     }
 
     #[tokio::test]
