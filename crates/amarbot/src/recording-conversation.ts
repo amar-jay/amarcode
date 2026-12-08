@@ -4,7 +4,11 @@ import type {
 } from "./conversation";
 import type { VoiceTurnEvent } from "./protocol";
 import { createSpokenReplyFormatter } from "./spoken-reply";
-import { createVoiceActivityInput } from "./voice-activity";
+import {
+  createVoiceActivityInput,
+  noSpeechMessage,
+  turnHasSpeech,
+} from "./voice-activity";
 
 export function recordingMimeType() {
   if (typeof MediaRecorder !== "function" || typeof AudioContext !== "function")
@@ -52,6 +56,8 @@ export function connectRecordingConversation(
         cancel: AbortController;
         timer?: ReturnType<typeof setTimeout>;
         finishing: boolean;
+        meter: ReturnType<typeof activity.meter>;
+        silent?: boolean;
       }
     | undefined;
 
@@ -65,6 +71,7 @@ export function connectRecordingConversation(
     const turn = active;
     active = undefined;
     if (!turn) return;
+    turn.meter.stop();
     clearTimeout(turn.timer);
     turn.cancel.abort();
     if (turn.recorder.state !== "inactive") turn.recorder.stop();
@@ -90,6 +97,8 @@ export function connectRecordingConversation(
     if (!turn || turn.finishing || turn.recorder.state !== "recording") return;
     turn.finishing = true;
     clearTimeout(turn.timer);
+    // Skip uploading silence; Whisper invents phrases such as "Thank you."
+    turn.silent = turnHasSpeech(turn.meter.stop()) === false;
     // Allow the last speech to leave the pre-roll delay before stopping.
     turn.timer = setTimeout(() => {
       if (active === turn && turn.recorder.state === "recording")
@@ -113,6 +122,7 @@ export function connectRecordingConversation(
       recorder,
       cancel: new AbortController(),
       finishing: false,
+      meter: activity.meter(),
     };
     const speakable = createSpokenReplyFormatter();
     let streamed = false;
@@ -151,6 +161,7 @@ export function connectRecordingConversation(
         event.phase === "interrupted"
       ) {
         clearTimeout(turn.timer);
+        turn.meter.stop();
         active = undefined;
         if (recorder.state !== "inactive") recorder.stop();
         if (event.phase !== "reply") stopPlayback();
@@ -169,6 +180,7 @@ export function connectRecordingConversation(
         type: (recorder.mimeType || mimeType).split(";")[0],
       });
       if (!audio.size) return fail("No audio was recorded.");
+      if (turn.silent) return fail(noSpeechMessage);
       emit({ type: "turn", turnId: id, phase: "transcribing", elapsedMs: 0 });
       void options
         .submit(id, audio, turn.cancel.signal, emit)

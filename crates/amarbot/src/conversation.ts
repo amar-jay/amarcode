@@ -2,7 +2,11 @@ import { connectVoicePeer } from "./peer";
 import { createSpokenReplyFormatter } from "./spoken-reply";
 import type { VoicePeer, VoicePeerOptions } from "./peer";
 import type { InterruptReason, SpeechSource, VoiceTurnEvent } from "./protocol";
-import { createVoiceActivityInput } from "./voice-activity";
+import {
+  createVoiceActivityInput,
+  noSpeechMessage,
+  turnHasSpeech,
+} from "./voice-activity";
 import type { VoiceActivityOptions } from "./voice-activity";
 
 export type VoiceTurnTiming = {
@@ -49,6 +53,8 @@ type Turn = {
   endedAt?: number;
   reportedTiming: Set<VoiceTurnTiming["phase"]>;
   speakable: ReturnType<typeof createSpokenReplyFormatter>;
+  /** Speech level for push-to-talk turns; voice activity already gates others. */
+  meter?: { stop(): { frames: number; voicedMs: number } };
 };
 
 export async function connectVoiceConversation(
@@ -84,6 +90,7 @@ export async function connectVoiceConversation(
     closed = true;
     options.signal?.removeEventListener("abort", close);
     clearTimeout(endTimer);
+    current?.meter?.stop();
     current = undefined;
     playbackTurn = undefined;
     handsFreeEnabled = false;
@@ -120,6 +127,7 @@ export async function connectVoiceConversation(
     ) {
       turn.canStopAgent = true;
     }
+    if (event.phase === "transcribing") turn.meter?.stop();
     if (event.phase === "transcribing" && !turn.captureEnded) {
       // The peer can end an overlong capture before the client does.
       clearTimeout(endTimer);
@@ -211,11 +219,39 @@ export async function connectVoiceConversation(
     throw new Error("The Amarbot voice connection closed during setup.");
   }
 
+  /** End a turn that held no speech without uploading it for transcription. */
+  function discardSilentTurn(turn: Turn) {
+    clearTimeout(endTimer);
+    outgoing.enabled = false;
+    current = undefined;
+    try {
+      peer.send({
+        type: "interrupt",
+        id: crypto.randomUUID(),
+        targetId: turn.id,
+        scope: "response",
+        reason: "user_stop",
+      });
+    } finally {
+      options.onTurn?.({
+        type: "turn",
+        turnId: turn.id,
+        phase: "error",
+        elapsedMs: 0,
+        text: noSpeechMessage,
+      });
+    }
+  }
+
   function finishSpeaking() {
     const turn = current;
     if (!turn?.speaking) return;
     turn.speaking = false;
     turn.endedAt = performance.now();
+    if (turn.meter && turnHasSpeech(turn.meter.stop()) === false) {
+      discardSilentTurn(turn);
+      return;
+    }
     const end = () => {
       if (current !== turn) return;
       outgoing.enabled = false;
@@ -275,6 +311,7 @@ export async function connectVoiceConversation(
       canStopAgent: false,
       reportedTiming: new Set(),
       speakable: createSpokenReplyFormatter(),
+      meter: source === "manual" ? activity?.meter() : undefined,
     };
     playbackTurn = current;
     outgoing.enabled = true;
@@ -318,6 +355,7 @@ export async function connectVoiceConversation(
     stopPlayback();
     const target = current;
     if (!target) return;
+    target.meter?.stop();
     clearTimeout(endTimer);
     outgoing.enabled = false;
     current = undefined;

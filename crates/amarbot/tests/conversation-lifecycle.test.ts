@@ -587,3 +587,124 @@ test("a paused voice prompt can be cancelled before the agent starts", async () 
     conversation.close();
   });
 });
+
+/** Web Audio stand-in whose microphone level the test controls. */
+function withAudioLevel(state: AudioContextState = "running") {
+  const audio = { level: 0 };
+  const node = () => ({
+    connect: (next: unknown) => next,
+    disconnect() {},
+  });
+  const priorContext = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "AudioContext",
+  );
+  const priorStream = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "MediaStream",
+  );
+  Object.defineProperty(globalThis, "MediaStream", {
+    configurable: true,
+    value: class {
+      constructor(readonly tracks: unknown[] = []) {}
+    },
+  });
+  Object.defineProperty(globalThis, "AudioContext", {
+    configurable: true,
+    value: class {
+      state = state;
+      currentTime = 0;
+      async resume() {}
+      async close() {}
+      createMediaStreamSource = node;
+      createGain = () => ({ ...node(), gain: { setValueAtTime() {} } });
+      createDelay = () => ({ ...node(), delayTime: { value: 0 } });
+      createMediaStreamDestination = () => ({
+        ...node(),
+        stream: { getAudioTracks: () => [new Microphone()] },
+      });
+      createAnalyser = () => ({
+        ...node(),
+        fftSize: 32,
+        getFloatTimeDomainData: (samples: Float32Array) =>
+          samples.fill(audio.level),
+      });
+    },
+  });
+  return {
+    audio,
+    restore() {
+      for (const [name, prior] of [
+        ["AudioContext", priorContext],
+        ["MediaStream", priorStream],
+      ] as const) {
+        if (prior) Object.defineProperty(globalThis, name, prior);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+for (const scenario of [
+  {
+    name: "a silent push-to-talk turn is discarded before upload",
+    level: 0,
+    state: "running",
+    uploads: false,
+  },
+  {
+    name: "a spoken push-to-talk turn is sent for transcription",
+    level: 0.2,
+    state: "running",
+    uploads: true,
+  },
+  {
+    name: "a turn the meter cannot observe is still sent",
+    level: 0,
+    state: "suspended",
+    uploads: true,
+  },
+] as const) {
+  test(scenario.name, async () => {
+    const audioLevel = withAudioLevel(scenario.state);
+    try {
+      await withPeer(async (getPeer) => {
+        const events: { phase: string; text?: string }[] = [];
+        const conversation = await connectVoiceConversation({
+          microphone: new Microphone() as unknown as MediaStreamTrack,
+          offerUrl: "/amarbot/offer",
+          handsFree: true,
+          onTurn: (event) => events.push(event),
+        });
+        audioLevel.audio.level = scenario.level;
+        const turnId = conversation.startSpeaking();
+        await wait(200);
+        conversation.finishSpeaking();
+        await wait(250);
+        const sent = getPeer().channel.sent as Record<string, unknown>[];
+        const ended = sent.some(
+          (message) =>
+            message.type === "speech" &&
+            message.phase === "ended" &&
+            message.turnId === turnId,
+        );
+        expect(ended).toBe(scenario.uploads);
+        if (!scenario.uploads) {
+          expect(sent.at(-1)).toMatchObject({
+            type: "interrupt",
+            targetId: turnId,
+          });
+          expect(events.at(-1)).toMatchObject({
+            phase: "error",
+            text: expect.stringContaining("No speech detected"),
+          });
+        }
+        conversation.close();
+      });
+    } finally {
+      audioLevel.restore();
+    }
+  });
+}

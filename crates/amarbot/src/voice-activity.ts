@@ -7,6 +7,22 @@ export interface VoiceActivityOptions {
 
 const frameMs = 20;
 const leadInMs = 160;
+export const noSpeechMessage =
+  "No speech detected. Hold Talk while you speak, then send.";
+/** A turn needs this much audio at speech level to be worth transcribing. */
+export const minimumSpeechMs = 120;
+
+/**
+ * Whether a metered turn held speech. `undefined` means the meter could not
+ * observe the microphone, so callers must not treat the turn as silent.
+ */
+export function turnHasSpeech(meter: {
+  frames: number;
+  voicedMs: number;
+}): boolean | undefined {
+  if (meter.frames === 0) return undefined;
+  return meter.voicedMs >= minimumSpeechMs;
+}
 
 export function createVoiceActivityDetector(
   options: VoiceActivityOptions = {},
@@ -91,6 +107,7 @@ export function createVoiceActivityInput(
   options: VoiceActivityOptions,
 ) {
   const detector = createVoiceActivityDetector(options);
+  const speechRms = options.minimumRms ?? 0.015;
   const context = new AudioContext();
   try {
     const source = context.createMediaStreamSource(
@@ -123,9 +140,39 @@ export function createVoiceActivityInput(
       timer = undefined;
       detector.reset();
     }
+    function rms() {
+      analyser.getFloatTimeDomainData(samples);
+      let sum = 0;
+      for (const sample of samples) sum += sample * sample;
+      return Math.sqrt(sum / samples.length);
+    }
     return {
       outgoing,
       delayMs: leadInMs,
+      /**
+       * Measure speech for one push-to-talk turn. The analyser sees live
+       * input, ahead of the delay line that feeds the outgoing track.
+       */
+      meter() {
+        const result = { frames: 0, voicedMs: 0 };
+        const timer = setInterval(() => {
+          if (
+            muted ||
+            context.state !== "running" ||
+            !microphone.enabled ||
+            microphone.readyState !== "live"
+          )
+            return;
+          result.frames++;
+          if (rms() >= speechRms) result.voicedMs += frameMs;
+        }, frameMs);
+        return {
+          stop() {
+            clearInterval(timer);
+            return result;
+          },
+        };
+      },
       resume: () => context.resume(),
       setMuted(next: boolean) {
         if (muted === next) return;
@@ -171,11 +218,8 @@ export function createVoiceActivityInput(
             lastFrameAt = now;
             return;
           }
-          analyser.getFloatTimeDomainData(samples);
-          let sum = 0;
-          for (const sample of samples) sum += sample * sample;
           const boundary = detector.observe(
-            Math.sqrt(sum / samples.length),
+            rms(),
             now - lastFrameAt,
             playbackActive(),
           );
