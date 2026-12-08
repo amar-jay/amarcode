@@ -348,6 +348,8 @@ export const daemonApi = {
     text: string,
     attachments: PromptAttachment[],
     configValues: SessionConfigAssignment[] = [],
+    /** Agent-only instructions sent with the prompt; never stored in the chat. */
+    context?: string,
   ): Promise<import("@/types").PromptQueueState> =>
     invoke("enqueue_prompt", {
       params: {
@@ -358,6 +360,7 @@ export const daemonApi = {
           text,
           attachments,
           config_values: configValues,
+          ...(context ? { context } : {}),
         },
       },
     }),

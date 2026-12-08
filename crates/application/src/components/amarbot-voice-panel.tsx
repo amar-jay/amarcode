@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
+import { runBrowserVoiceTurn } from "@/lib/amarbot-browser-turn";
 import { daemonApi } from "@/api";
 import { Persona, type PersonaState } from "@/components/ai-elements/persona";
 import { Button } from "@/components/ui/button";
@@ -288,11 +289,10 @@ export function AmarbotVoicePanel({
       }
       const connection = await daemonApi.getConnection();
       if (attempt.current !== session) return;
-      if (connection.remote) {
-        throw new Error(
-          "Amarbot voice in this preview requires a local Amarcode daemon.",
-        );
-      }
+      // The local WebRTC peer only exists beside a desktop's own daemon.
+      // Elsewhere (web, or desktop on a remote daemon), record each turn in
+      // the browser and run it over the daemon connection.
+      const browserTurns = !isTauri() || connection.remote;
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("This window cannot access a microphone.");
       }
@@ -324,7 +324,8 @@ export function AmarbotVoicePanel({
         chat_id: chatId,
         agent_id: agentId,
       });
-      const useRecording = isTauri() && typeof RTCPeerConnection !== "function";
+      const useRecording =
+        browserTurns || typeof RTCPeerConnection !== "function";
       const options: VoiceConversationOptions = {
         ...(isTauri()
           ? { exchangeOffer: desktopOfferExchange(chatId, agentId) }
@@ -425,6 +426,16 @@ export function AmarbotVoicePanel({
         ? connectRecordingConversation({
             ...options,
             async submit(turnId, blob, signal, emit) {
+              if (browserTurns) {
+                return runBrowserVoiceTurn({
+                  chatId,
+                  agentId,
+                  audio: blob,
+                  signal,
+                  emit: (event) =>
+                    emit({ ...event, type: "turn", turnId, elapsedMs: 0 }),
+                });
+              }
               const audio = Array.from(
                 new Uint8Array(await blob.arrayBuffer()),
               );
@@ -833,14 +844,15 @@ export function AmarbotVoicePanel({
 }
 
 function voiceUnsupportedReason(): string | undefined {
-  if (
-    typeof RTCPeerConnection !== "function" &&
-    !(isTauri() && recordingMimeType())
-  ) {
-    return "Voice is unavailable here because this window cannot send microphone audio.";
+  // Desktop streams over its local WebRTC peer; every other host records turns.
+  const canStream = isTauri() && typeof RTCPeerConnection === "function";
+  if (!canStream && !recordingMimeType()) {
+    return "Voice is unavailable here because this window cannot record microphone audio.";
   }
   if (!navigator.mediaDevices?.getUserMedia) {
-    return "Voice is unavailable here because this window cannot access a microphone.";
+    return window.isSecureContext
+      ? "Voice is unavailable here because this window cannot access a microphone."
+      : "Voice needs a secure (HTTPS) connection to use the microphone.";
   }
   return undefined;
 }

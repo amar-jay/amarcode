@@ -1,0 +1,278 @@
+import {
+  isSilenceTranscript,
+  sentenceBoundary,
+  voiceContext,
+  type VoiceTurnEvent,
+} from "@amarcode/amarbot";
+import { daemonApi } from "@/api";
+import { subscribeDaemonEvents } from "@/state/daemon-events";
+import type { ChatDetail, EditorEvent } from "@/generated/protocol";
+
+type Emit = (
+  event: Omit<VoiceTurnEvent, "type" | "turnId" | "elapsedMs">,
+) => void;
+type Identity = { runId: string; userMessageId: string };
+
+/** Minimum gap between chat reads while a reply streams. */
+const readIntervalMs = 150;
+/** Fallback read cadence if events are missed, as across a reconnect. */
+const idleReadMs = 1_500;
+const turnTimeoutMs = 20 * 60_000;
+const wakeEvents = new Set<EditorEvent["type"]>([
+  "turnUpdated",
+  "messageUpdated",
+  "messagePartAdded",
+  "sessionStateUpdated",
+  "chatUpdated",
+]);
+
+/**
+ * Run one recorded voice turn entirely over the daemon RPC connection: the
+ * daemon transcribes the audio, the transcript is queued as a prompt, and
+ * reply text streams back sentence by sentence. This lets Amarbot work
+ * wherever the app can reach the daemon, including remote web, without the
+ * desktop's local WebRTC peer.
+ */
+export async function runBrowserVoiceTurn(options: {
+  chatId: string;
+  agentId: string;
+  audio: Blob;
+  signal: AbortSignal;
+  emit: Emit;
+}): Promise<void> {
+  const { chatId, agentId, signal } = options;
+  const emit = (phase: VoiceTurnEvent["phase"], text?: string): void => {
+    if (!signal.aborted) options.emit({ phase, text });
+  };
+
+  let transcript: string;
+  try {
+    const result = await daemonApi.transcribeAudio(
+      await blobBase64(options.audio),
+      options.audio.type,
+    );
+    transcript = result.text.trim();
+  } catch (error) {
+    if (signal.aborted) return;
+    const message = errorMessage(error);
+    return emit(
+      "error",
+      message.includes("unknown method")
+        ? "This Amarcode daemon does not support transcription. Update the daemon to use voice."
+        : message.includes("came back empty")
+          ? "No speech was recognized. Try speaking again."
+          : "The transcription service could not process the recording. Try speaking again.",
+    );
+  }
+  if (signal.aborted) return;
+  if (isSilenceTranscript(transcript)) {
+    return emit("error", "No speech was recognized.");
+  }
+  emit("transcript", transcript);
+
+  // Listen before submitting so no update can slip between the two.
+  let wake: (() => void) | undefined;
+  // Remember changes that land while no read is waiting, e.g. mid-throttle.
+  let changed = false;
+  const unsubscribe = subscribeDaemonEvents((event) => {
+    if (!wakeEvents.has(event.type)) return;
+    changed = true;
+    wake?.();
+  });
+  const stopWaiting = () => wake?.();
+  signal.addEventListener("abort", stopWaiting);
+  try {
+    const requestId = crypto.randomUUID();
+    try {
+      await daemonApi.enqueuePrompt(
+        requestId,
+        chatId,
+        agentId,
+        transcript,
+        [],
+        [],
+        voiceContext,
+      );
+    } catch {
+      if (signal.aborted) return;
+      return emit(
+        "error",
+        "Could not confirm whether the daemon received the voice prompt. Check the chat.",
+      );
+    }
+
+    const deadline = Date.now() + turnTimeoutMs;
+    let identity: Identity | undefined;
+    let phase: string | undefined;
+    let spoken = "";
+    let failures = 0;
+    const setPhase = (next: VoiceTurnEvent["phase"]) => {
+      if (phase === next) return;
+      phase = next;
+      emit(next);
+    };
+    while (!signal.aborted) {
+      if (Date.now() > deadline) {
+        return emit(
+          "error",
+          "Stopped waiting for the voice reply. Check the chat for the agent's reply.",
+        );
+      }
+      let detail: ChatDetail;
+      changed = false;
+      try {
+        detail = (await daemonApi.getChat(chatId, true, false, {
+          messageLimit: 64,
+        })) as ChatDetail;
+        failures = 0;
+      } catch {
+        if (signal.aborted) return;
+        // Tolerate brief outages, such as an event-stream reconnect.
+        if (++failures > 5) {
+          return emit(
+            "error",
+            "Lost the voice reply stream. Check the chat for the agent's reply.",
+          );
+        }
+        if (failures === 1) setPhase("reply_reconnecting");
+        await waitForWake(idleReadMs);
+        continue;
+      }
+      if (phase === "reply_reconnecting") setPhase("reply_reconnected");
+      if (signal.aborted) return;
+
+      const snapshot = detail.session_state;
+      const turn = snapshot.turn;
+      if (!identity) {
+        if (turn?.request_id === requestId && snapshot.run_id) {
+          identity = {
+            runId: snapshot.run_id,
+            userMessageId: turn.user_message_id,
+          };
+          setPhase("agent_started");
+        } else {
+          const job = detail.prompt_queue?.items.find(
+            (item) => item.id === requestId,
+          );
+          if (job?.status === "failed" || job?.status === "interrupted") {
+            return emit(
+              "error",
+              "The daemon could not start the queued voice prompt. Check the chat.",
+            );
+          }
+          if (job?.status === "queued") {
+            setPhase(
+              detail.prompt_queue?.paused
+                ? "agent_queue_paused"
+                : "agent_queued",
+            );
+          }
+          await waitForWake(idleReadMs);
+          continue;
+        }
+      }
+
+      const reply = replyText(detail, identity);
+      const current =
+        turn?.user_message_id === identity.userMessageId ? turn : undefined;
+      // A later turn replacing ours means ours already ended.
+      const status = current?.status ?? "completed";
+      if (status === "completed") {
+        if (reply === undefined || !reply) {
+          return emit(
+            "error",
+            reply === undefined
+              ? "Could not read the agent reply."
+              : "The agent did not return a spoken reply.",
+          );
+        }
+        if (reply.startsWith(spoken) && reply.length > spoken.length) {
+          emit("reply_delta", reply.slice(spoken.length));
+        }
+        return emit("reply", reply);
+      }
+      if (status === "cancelled") return emit("interrupted");
+      if (status === "failed") {
+        return emit(
+          "error",
+          "The agent stopped before completing this voice turn.",
+        );
+      }
+
+      const pending = snapshot.pending_requests;
+      setPhase(
+        pending.some((request) => request.kind === "approval")
+          ? "approval_required"
+          : pending.some((request) => request.kind === "input")
+            ? "input_required"
+            : phase === "approval_required" || phase === "input_required"
+              ? "agent_resumed"
+              : (phase as VoiceTurnEvent["phase"]),
+      );
+      if (reply?.startsWith(spoken)) {
+        const cut = sentenceBoundary(reply.slice(spoken.length));
+        if (cut) {
+          emit("reply_delta", reply.slice(spoken.length, spoken.length + cut));
+          spoken = reply.slice(0, spoken.length + cut);
+        }
+      }
+      await sleep(readIntervalMs);
+      await waitForWake(idleReadMs);
+    }
+  } finally {
+    unsubscribe();
+    signal.removeEventListener("abort", stopWaiting);
+  }
+
+  function waitForWake(ms: number) {
+    return new Promise<void>((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        wake = undefined;
+        resolve();
+      }
+      wake = done;
+      if (signal.aborted || changed) done();
+    });
+  }
+}
+
+/** Assistant text after the voice prompt from the same run, as the Go peer reads it. */
+function replyText(detail: ChatDetail, identity: Identity): string | undefined {
+  let found = false;
+  const replies: string[] = [];
+  for (const { message } of detail.messages) {
+    if (message.id === identity.userMessageId) {
+      found = true;
+      continue;
+    }
+    if (!found) continue;
+    if (message.role === "user") break;
+    if (
+      message.role === "assistant" &&
+      message.agent_run_id === identity.runId
+    ) {
+      const text = message.content.trim();
+      if (text) replies.push(text);
+    }
+  }
+  return found ? replies.join("\n\n") : undefined;
+}
+
+async function blobBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return (error as { message?: string })?.message ?? String(error);
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

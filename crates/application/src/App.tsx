@@ -90,6 +90,7 @@ export default function App() {
   const [voiceMounted, setVoiceMounted] = useState(false);
   const voiceEnabled =
     isTauri() ||
+    isWeb ||
     (import.meta.env.DEV && import.meta.env.VITE_AMARBOT_VOICE === "1");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   useAppShortcutRouter();
