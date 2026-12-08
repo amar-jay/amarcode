@@ -15,7 +15,12 @@ export type {
 } from "./protocol";
 
 export { connectVoicePeer, VoiceOfferError } from "./peer";
-export type { VoicePeer, VoicePeerOptions, VoiceTiming } from "./peer";
+export type {
+  VoiceOfferExchange,
+  VoicePeer,
+  VoicePeerOptions,
+  VoiceTiming,
+} from "./peer";
 export { createBrowserSpeechPlayback } from "./speech-playback";
 export type { SpeechPlaybackOptions } from "./speech-playback";
 export type { VoiceActivityOptions } from "./voice-activity";

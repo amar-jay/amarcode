@@ -57,6 +57,12 @@ jobs:
         with:
           toolchain: "1.94.0"
 
+      - name: Install Go for the Amarbot voice peer
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: crates/amarbot/pion/go.mod
+          cache-dependency-path: crates/amarbot/pion/go.sum
+
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
         with:

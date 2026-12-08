@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -44,4 +45,17 @@ func sameLocalOrigin(request *http.Request) bool {
 	default:
 		return false
 	}
+}
+
+// A desktop host launches the peer with a per-launch token so other local
+// processes cannot open voice sessions on its daemon connection.
+func requireToken(token string, next http.Handler) http.Handler {
+	expected := []byte("Bearer " + token)
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(request.Header.Get("Authorization")), expected) != 1 {
+			http.Error(w, "Amarbot requires the host token", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, request)
+	})
 }

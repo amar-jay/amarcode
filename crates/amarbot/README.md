@@ -4,14 +4,24 @@ Amarbot is a real-time voice client and a Pion WebRTC peer. The TypeScript packa
 
 ## Preview voice in Amarcode Desktop
 
-With a local Amarcode daemon running, start the peer and the desktop development app in separate terminals from the repository root:
+With a local Amarcode daemon running, start the desktop development app from the repository root:
 
 ```sh
-(cd crates/amarbot/pion && AMARBOT_ALLOW_LOCAL_CHAT_SELECTION=1 go run ./cmd/amarbot)
 VITE_AMARBOT_VOICE=1 bun run app:dev
 ```
 
-Both commands use loopback listeners. If the daemon uses a nondefault TCP port, give the peer the same `AMARCODE_DAEMON_ADDR` as the desktop app. Open a chat with an available agent, select **Amarbot voice** in the chat header, and select **Start voice**. Use **Talk** and **Send recording** for manual turns, or enable **Hands-free** after connecting. **Mute microphone** discards an unfinished recording and blocks new speech input while replies can continue. **Silence reply** clears voice playback while the agent continues in the chat. **End voice** releases the microphone.
+`scripts/prepare-desktop-daemon.ts` builds the Pion peer as a bundled sidecar (Go is required). The desktop app starts it on the first **Start voice**, on an ephemeral loopback port with a per-launch token, and relays the WebRTC offer through the `amarbot_offer` command. The peer exits when the app does. It uses the desktop app's `AMARCODE_DAEMON_ADDR`.
+
+The desktop webview must support WebRTC. On Linux, WebKitGTK builds without WebRTC (including Ubuntu's packages) disable **Start voice** and explain why.
+
+To preview voice in a browser instead, start the peer and the web development server in separate terminals. Vite proxies `/amarbot/offer` to the peer:
+
+```sh
+(cd crates/amarbot/pion && AMARBOT_ALLOW_LOCAL_CHAT_SELECTION=1 go run ./cmd/amarbot)
+VITE_AMARBOT_VOICE=1 bun run dev
+```
+
+Open a chat with an available agent, select **Amarbot voice** in the chat header, and select **Start voice**. Use **Talk** and **Send recording** for manual turns, or enable **Hands-free** after connecting. **Mute microphone** discards an unfinished recording and blocks new speech input while replies can continue. **Silence reply** clears voice playback while the agent continues in the chat. **End voice** releases the microphone.
 
 This preview uses the chat and agent already selected in Amarcode. Amarbot announces when the active voice turn needs an approval or an answer. Respond from the existing chat controls. **Stop voice turn** stops recording or waiting for the spoken reply. Once the prompt reaches the daemon, the agent can keep working. **Cancel prompt** removes a voice request that is still queued, including in a paused queue. **Stop agent** targets the exact running turn. Both leave other queued turns in place. Closing the panel or changing the chat, agent, or daemon connection ends the voice session.
 
@@ -24,7 +34,7 @@ cd crates/amarbot/pion
 AMARBOT_CHAT_ID=your-chat-id AMARBOT_AGENT_ID=your-agent-id go run ./cmd/amarbot
 ```
 
-The peer listens on `127.0.0.1:8788`. Point the host application's development proxy at `POST /offer` and preserve the original loopback Host header. Browser offers must use the same origin as the host application. Closing the voice control channel releases the server-side session.
+The peer listens on `127.0.0.1:8788` unless `AMARBOT_ADDR` names another loopback address; port `0` picks a free port, which the peer prints as `AMARBOT_LISTENING <addr>` on stdout. Set `AMARBOT_TOKEN` to require `Authorization: Bearer <token>` on every request, and `AMARBOT_EXIT_WITH_STDIN=1` to exit when stdin closes. Point the host application's development proxy at `POST /offer` and preserve the original loopback Host header. Browser offers must use the same origin as the host application. Closing the voice control channel releases the server-side session.
 
 ```ts
 import {

@@ -4,7 +4,9 @@ import {
   createBrowserSpeechPlayback,
   VoiceOfferError,
   type VoiceConversation,
+  type VoiceOfferExchange,
 } from "@amarcode/amarbot";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Mic, MicOff, VolumeX } from "lucide-react";
 import { daemonApi } from "@/api";
 import { Button } from "@/components/ui/button";
@@ -19,6 +21,34 @@ function dispose(attempt: VoiceAttempt | null) {
   attempt?.abort.abort();
   attempt?.conversation?.close();
   attempt?.stream?.getTracks().forEach((track) => track.stop());
+}
+
+/** The desktop app starts its bundled peer and relays the offer natively. */
+function desktopOfferExchange(
+  chatId: string,
+  agentId: string,
+): VoiceOfferExchange {
+  return async (offer, signal) => {
+    try {
+      const answer = await invoke<RTCSessionDescriptionInit>("amarbot_offer", {
+        chatId,
+        agentId,
+        offer,
+      });
+      signal.throwIfAborted();
+      return answer;
+    } catch (cause) {
+      if (signal.aborted) throw signal.reason;
+      const failure = cause as { status?: number | null; message?: string };
+      if (typeof failure?.status === "number") {
+        throw new VoiceOfferError(failure.status);
+      }
+      throw new Error(
+        failure?.message ?? "Could not reach the Amarbot voice peer.",
+        { cause },
+      );
+    }
+  };
 }
 
 function voiceConnectionError(cause: unknown): string {
@@ -189,7 +219,9 @@ export function AmarbotVoicePanel({
         agent_id: agentId,
       });
       const conversation = await connectVoiceConversation({
-        offerUrl: `/amarbot/offer?${target}`,
+        ...(isTauri()
+          ? { exchangeOffer: desktopOfferExchange(chatId, agentId) }
+          : { offerUrl: `/amarbot/offer?${target}` }),
         microphone,
         signal: session.abort.signal,
         handsFree: true,

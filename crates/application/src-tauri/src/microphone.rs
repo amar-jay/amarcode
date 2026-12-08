@@ -21,6 +21,7 @@ pub fn configure(app: &tauri::App) -> tauri::Result<()> {
         let webview = platform.inner();
         if let Some(settings) = webview.settings() {
             settings.set_enable_media_stream(true);
+            settings.set_enable_webrtc(true);
         }
         webview.connect_permission_request(move |view, request| {
             let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() else {

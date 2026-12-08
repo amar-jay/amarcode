@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"time"
 
@@ -20,15 +24,46 @@ func main() {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	handler := localRequests(mux)
+	if token := os.Getenv("AMARBOT_TOKEN"); token != "" {
+		handler = requireToken(token, handler)
+	}
 	server := &http.Server{
-		Addr:              "127.0.0.1:8788",
-		Handler:           localRequests(mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
 	}
-	log.Printf("Amarbot signaling listening on http://%s", server.Addr)
-	log.Fatal(server.ListenAndServe())
+	listener, err := loopbackListener(os.Getenv("AMARBOT_ADDR"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	// A host application reads this line to learn the bound port.
+	fmt.Printf("AMARBOT_LISTENING %s\n", listener.Addr())
+	if os.Getenv("AMARBOT_EXIT_WITH_STDIN") == "1" {
+		// The host keeps stdin open for its lifetime, so the peer cannot
+		// outlive it even if the host is killed without cleanup.
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
+		}()
+	}
+	log.Printf("Amarbot signaling listening on http://%s", listener.Addr())
+	log.Fatal(server.Serve(listener))
+}
+
+func loopbackListener(addr string) (net.Listener, error) {
+	if addr == "" {
+		addr = "127.0.0.1:8788"
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid AMARBOT_ADDR %q: %w", addr, err)
+	}
+	if ip, err := netip.ParseAddr(host); err != nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("AMARBOT_ADDR must be a loopback IP address, got %q", addr)
+	}
+	return net.Listen("tcp", addr)
 }
 
 // The standalone command can bind to a fixed chat or allow a trusted local

@@ -1,6 +1,7 @@
 //! Desktop composition root. Command adapters live in `commands/`; daemon
 //! communication and service lifecycle live in `daemon/`.
 
+mod amarbot;
 mod app_update;
 mod commands;
 mod config;
@@ -48,6 +49,7 @@ pub fn run() {
         })
         .manage(daemon::DaemonManager::new())
         .manage(daemon::DaemonClient::new())
+        .manage(amarbot::AmarbotPeer::default())
         .invoke_handler(tauri::generate_handler![
             commands::application::app_check_update,
             commands::application::app_install_update,
@@ -106,6 +108,7 @@ pub fn run() {
             commands::workspace::read_workspace_file,
             commands::workspace::save_workspace_file,
             commands::events::subscribe_events,
+            amarbot::amarbot_offer,
         ])
         .build(tauri::generate_context!())
         .expect("error while building amarcode");

@@ -26,7 +26,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/amarcoded"],
+    "externalBin": ["binaries/amarcoded", "binaries/amarbot"],
     "createUpdaterArtifacts": true,
     "macOS": { "entitlements": "Entitlements.plist" },
     "windows": {

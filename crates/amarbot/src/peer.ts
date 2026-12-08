@@ -12,8 +12,21 @@ export type VoiceTiming =
     }
   | { phase: "control_rtt"; elapsedMs: number };
 
+/**
+ * Delivers the local offer to the Amarbot peer and returns its answer. Hosts
+ * that cannot reach the peer over same-origin HTTP (for example a desktop
+ * webview) provide this instead of an offer URL. Throw `VoiceOfferError` to
+ * report a peer HTTP status.
+ */
+export type VoiceOfferExchange = (
+  offer: RTCSessionDescriptionInit,
+  signal: AbortSignal,
+) => Promise<RTCSessionDescriptionInit>;
+
 export interface VoicePeerOptions {
-  offerUrl: string;
+  /** Same-origin URL that accepts the offer. Ignored when `exchangeOffer` is set. */
+  offerUrl?: string;
+  exchangeOffer?: VoiceOfferExchange;
   microphone: MediaStreamTrack;
   rtcConfiguration?: RTCConfiguration;
   timeoutMs?: number;
@@ -40,6 +53,19 @@ export class VoiceOfferError extends Error {
     super(`Amarbot signaling failed (HTTP ${status})`);
     this.name = "VoiceOfferError";
   }
+}
+
+function httpOfferExchange(offerUrl: string): VoiceOfferExchange {
+  return async (offer, signal) => {
+    const response = await fetch(offerUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(offer),
+      signal,
+    });
+    if (!response.ok) throw new VoiceOfferError(response.status);
+    return (await response.json()) as RTCSessionDescriptionInit;
+  };
 }
 
 function waitForState(
@@ -82,6 +108,12 @@ function waitForState(
 export async function connectVoicePeer(
   options: VoicePeerOptions,
 ): Promise<VoicePeer> {
+  const exchangeOffer =
+    options.exchangeOffer ??
+    (options.offerUrl ? httpOfferExchange(options.offerUrl) : undefined);
+  if (!exchangeOffer) {
+    throw new Error("Amarbot requires an offer URL or an offer exchange");
+  }
   if (
     options.microphone.kind !== "audio" ||
     options.microphone.readyState === "ended"
@@ -163,14 +195,14 @@ export async function connectVoicePeer(
       signal,
     );
     mark("local_description");
-    const response = await fetch(options.offerUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(peer.localDescription),
+    const offer = peer.localDescription;
+    if (!offer) throw new Error("The voice offer was not created.");
+    const answer = await exchangeOffer(
+      { type: offer.type, sdp: offer.sdp },
       signal,
-    });
-    if (!response.ok) throw new VoiceOfferError(response.status);
-    await peer.setRemoteDescription(await response.json());
+    );
+    signal.throwIfAborted();
+    await peer.setRemoteDescription(answer);
     mark("remote_description");
     await waitForState(
       control,

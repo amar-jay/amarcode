@@ -39,3 +39,42 @@ func TestLocalSignalingRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestHostToken(t *testing.T) {
+	handler := requireToken("secret", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, test := range []struct {
+		header string
+		status int
+	}{
+		{"Bearer secret", http.StatusNoContent},
+		{"", http.StatusUnauthorized},
+		{"Bearer wrong", http.StatusUnauthorized},
+		{"secret", http.StatusUnauthorized},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "/offer", nil)
+		if test.header != "" {
+			request.Header.Set("Authorization", test.header)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != test.status {
+			t.Errorf("%q: got %d, want %d", test.header, response.Code, test.status)
+		}
+	}
+}
+
+func TestLoopbackListener(t *testing.T) {
+	listener, err := loopbackListener("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.Close()
+	for _, addr := range []string{"0.0.0.0:0", "localhost:0", "192.168.1.20:0", "nonsense"} {
+		if listener, err := loopbackListener(addr); err == nil {
+			listener.Close()
+			t.Errorf("%s: expected refusal", addr)
+		}
+	}
+}

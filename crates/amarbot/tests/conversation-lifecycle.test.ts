@@ -112,6 +112,36 @@ test("a rejected offer preserves the HTTP status and releases the outgoing track
   });
 });
 
+test("a host offer exchange replaces HTTP signaling", async () => {
+  await withPeer(async (getPeer) => {
+    let fetched = false;
+    globalThis.fetch = (async () => {
+      fetched = true;
+      return new Response(null, { status: 500 });
+    }) as unknown as typeof fetch;
+    const offers: RTCSessionDescriptionInit[] = [];
+    const conversation = await connectVoiceConversation({
+      microphone: new Microphone() as unknown as MediaStreamTrack,
+      exchangeOffer: async (offer) => {
+        offers.push(offer);
+        return { type: "answer", sdp: "host answer" };
+      },
+    });
+    expect(offers).toEqual([{ type: "offer", sdp: "test offer" }]);
+    expect(fetched).toBe(false);
+    conversation.close();
+    expect(getPeer().closeCount).toBeGreaterThan(0);
+
+    const rejected = connectVoiceConversation({
+      microphone: new Microphone() as unknown as MediaStreamTrack,
+      exchangeOffer: async () => {
+        throw new VoiceOfferError(404);
+      },
+    });
+    await expect(rejected).rejects.toMatchObject({ status: 404 });
+  });
+});
+
 test("aborting an active session stops the transport and discards late replies", async () => {
   await withPeer(async (getPeer) => {
     const original = new Microphone();

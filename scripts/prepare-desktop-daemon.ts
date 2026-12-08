@@ -15,9 +15,15 @@ if (
 ) {
   throw new Error("--target requires a Rust target triple");
 }
-function run(command: string, args: string[], capture = false): string {
+function run(
+  command: string,
+  args: string[],
+  capture = false,
+  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+): string {
   const result = spawnSync(command, args, {
-    cwd: root,
+    cwd: options.cwd ?? root,
+    env: options.env ?? process.env,
     encoding: "utf8",
     stdio: capture ? "pipe" : "inherit",
   });
@@ -67,3 +73,44 @@ copyFileSync(
   destination,
 );
 console.log(`Prepared bundled daemon: ${destination}`);
+
+// The Amarbot voice peer is a Go/Pion sidecar that the desktop app starts on
+// first use. Map the Rust target triple to Go's platform names.
+const goArch: Record<string, string> = {
+  x86_64: "amd64",
+  aarch64: "arm64",
+  i686: "386",
+};
+const goOs = target.includes("windows")
+  ? "windows"
+  : target.includes("apple-darwin")
+    ? "darwin"
+    : target.includes("linux")
+      ? "linux"
+      : undefined;
+const arch = goArch[target.split("-")[0] ?? ""];
+if (!goOs || !arch) {
+  throw new Error(`No Go platform for the Amarbot peer on ${target}`);
+}
+const peer = join(
+  root,
+  "crates/application/src-tauri/binaries",
+  `amarbot-${target}${extension}`,
+);
+run(
+  "go",
+  [
+    "build",
+    "-trimpath",
+    ...(debug ? [] : ["-ldflags=-s -w"]),
+    "-o",
+    peer,
+    "./cmd/amarbot",
+  ],
+  false,
+  {
+    cwd: join(root, "crates/amarbot/pion"),
+    env: { ...process.env, GOOS: goOs, GOARCH: arch, CGO_ENABLED: "0" },
+  },
+);
+console.log(`Prepared bundled Amarbot peer: ${peer}`);
