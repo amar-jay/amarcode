@@ -536,7 +536,12 @@ impl Runtime {
         watch::Receiver<bool>,
     )> {
         let command = slash_command(&request.prompt)?;
-        let prompt = provider_prompt_content(&request.prompt)?;
+        let (user_blocks, guidance): (Vec<_>, Vec<_>) = request
+            .prompt
+            .iter()
+            .cloned()
+            .partition(|block| !is_assistant_guidance(block));
+        let prompt = provider_prompt_content(&user_blocks)?;
         let mut sessions = self.sessions.lock().await;
         let session = sessions
             .get_mut(&request.session_id)
@@ -545,6 +550,13 @@ impl Runtime {
             return Err(Error::invalid_request().data("session already has an active turn"));
         }
         if command.is_none() {
+            for block in &guidance {
+                if let ContentBlock::Text(text) = block {
+                    session.history.push(serde_json::json!({
+                        "role": "system", "content": text.text
+                    }));
+                }
+            }
             session
                 .history
                 .push(serde_json::json!({ "role": "user", "content": prompt }));
@@ -1360,6 +1372,22 @@ fn session_title(history: &[serde_json::Value]) -> Option<String> {
     Some(title)
 }
 
+// ACP audience annotations identify agent-only guidance independently of its wording.
+fn is_assistant_guidance(block: &ContentBlock) -> bool {
+    match block {
+        ContentBlock::Text(text) => text
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.audience.as_ref())
+            .is_some_and(|audience| {
+                audience.len() == 1
+                    && serde_json::to_value(&audience[0]).ok().as_ref()
+                        == Some(&serde_json::json!("assistant"))
+            }),
+        _ => false,
+    }
+}
+
 fn extract_prompt_text(prompt: &[ContentBlock]) -> String {
     prompt
         .iter()
@@ -1589,6 +1617,24 @@ mod tests {
         assert!(capabilities.resume.is_none());
         assert!(capabilities.delete.is_none());
         assert!(response.auth_methods.is_empty());
+    }
+
+    #[tokio::test]
+    async fn guidance_is_separate_from_user_history_and_session_title() {
+        let runtime = runtime();
+        let created = runtime
+            .new_session(NewSessionRequest::new("/workspace"))
+            .await;
+        let blocks: Vec<ContentBlock> = serde_json::from_value(serde_json::json!([
+            {"type":"text", "text":"Hey, you there?"},
+            {"type":"text", "text":"Arbitrary agent guidance", "annotations":{"audience":["assistant"]}}
+        ])).unwrap();
+        let request = PromptRequest::new(created.session_id.clone(), blocks);
+        let (_, _, _, history, _, _) = runtime.begin_turn(&request).await.unwrap();
+        assert_eq!(history[0]["role"], "system");
+        assert_eq!(history[0]["content"], "Arbitrary agent guidance");
+        assert_eq!(history[1]["content"], "Hey, you there?");
+        assert_eq!(session_title(&history).as_deref(), Some("Hey, you there?"));
     }
 
     #[tokio::test]

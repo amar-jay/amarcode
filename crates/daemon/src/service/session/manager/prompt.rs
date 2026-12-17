@@ -344,13 +344,17 @@ impl SessionManager {
             if !matches!(history_hydration, HistoryHydration::None) && !prompt_text.is_empty() {
                 prompt_blocks.push(json!({ "type": "text", "text": prompt_text }));
             }
-            // Agent-only guidance for this prompt. It precedes the request and
-            // is never stored, so the chat shows only what the user said.
-            if let Some(context) = context {
-                prompt_blocks.push(json!({ "type": "text", "text": context }));
-            }
+            // Keep the actual request first for agents that derive session
+            // titles from the first prompt block. Guidance is separately
+            // annotated for the assistant and never stored as user speech.
             if !text.is_empty() {
                 prompt_blocks.push(json!({ "type": "text", "text": text }));
+            }
+            if let Some(context) = context {
+                prompt_blocks.push(json!({
+                    "type": "text", "text": context,
+                    "annotations": { "audience": ["assistant"] }
+                }));
             }
         }
         for stored in &stored_attachments {

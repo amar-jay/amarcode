@@ -602,7 +602,11 @@ async fn create_chat_prompt_store_and_events() {
         .collect();
     assert_eq!(
         &texts[texts.len() - 2..],
-        ["This message was transcribed from speech.", "voice prompt"]
+        ["voice prompt", "This message was transcribed from speech."]
+    );
+    assert_eq!(
+        voice_blocks.last().unwrap()["annotations"]["audience"],
+        json!(["assistant"])
     );
     assert!(store
         .messages(&chat_id)
