@@ -122,6 +122,7 @@ describe("runBrowserVoiceTurn", () => {
       "audio/webm",
       undefined,
       undefined,
+      "chat-1",
     );
     expect(daemonApi.enqueuePrompt).toHaveBeenCalledWith(
       expect.any(String),
@@ -153,6 +154,7 @@ describe("runBrowserVoiceTurn", () => {
       "AQID",
       "audio/webm",
       undefined,
+      "chat-1",
       "chat-1",
     );
     expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
@@ -186,6 +188,7 @@ describe("runBrowserVoiceTurn", () => {
       "audio/webm",
       undefined,
       undefined,
+      "chat-1",
     );
     expect(daemonApi.enqueuePrompt).toHaveBeenCalledOnce();
   });

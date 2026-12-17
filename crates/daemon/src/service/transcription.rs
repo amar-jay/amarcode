@@ -16,6 +16,13 @@ pub const TRANSCRIPTION_MODEL: &str = "openai/whisper-large-v3-turbo";
 const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 
 pub fn transcribe_audio(params: TranscribeAudioParams) -> Result<String> {
+    transcribe_audio_with_vocabulary(params, "")
+}
+
+pub fn transcribe_audio_with_vocabulary(
+    params: TranscribeAudioParams,
+    vocabulary: &str,
+) -> Result<String> {
     let mime_type = params.mime_type.split(';').next().unwrap_or("").trim();
     let extension = extension_for_mime(mime_type)?;
     if params.audio_base64.trim().is_empty() {
@@ -40,7 +47,7 @@ pub fn transcribe_audio(params: TranscribeAudioParams) -> Result<String> {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    request_transcription(&audio, mime_type, extension, language)
+    request_transcription(&audio, mime_type, extension, language, vocabulary)
 }
 
 fn transcription_request(
@@ -49,6 +56,7 @@ fn transcription_request(
     mime_type: &str,
     extension: &str,
     language: Option<&str>,
+    vocabulary: &str,
 ) -> Result<reqwest::blocking::RequestBuilder> {
     let file = reqwest::blocking::multipart::Part::bytes(audio.to_vec())
         .file_name(format!("dictation.{extension}"))
@@ -58,6 +66,9 @@ fn transcription_request(
         .part("file", file)
         .text("model", TRANSCRIPTION_MODEL)
         .text("response_format", "json");
+    if !vocabulary.is_empty() {
+        form = form.text("prompt", format!("Technical vocabulary: {vocabulary}"));
+    }
     if let Some(language) = language {
         form = form.text("language", language.to_owned());
     }
@@ -69,18 +80,20 @@ fn request_transcription(
     mime_type: &str,
     extension: &str,
     language: Option<&str>,
+    vocabulary: &str,
 ) -> Result<String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|error| Error::msg(error.to_string()))?;
-    let response = transcription_request(&client, audio, mime_type, extension, language)?
-        .send()
-        .map_err(|error| {
-            Error::msg(format!(
-                "Could not reach the transcription provider: {error}"
-            ))
-        })?;
+    let response =
+        transcription_request(&client, audio, mime_type, extension, language, vocabulary)?
+            .send()
+            .map_err(|error| {
+                Error::msg(format!(
+                    "Could not reach the transcription provider: {error}"
+                ))
+            })?;
     let status = response.status();
     let body = response
         .text()
@@ -181,6 +194,9 @@ mod tests {
             assert!(request.contains("name=\"file\"; filename=\"dictation.webm\""));
             assert!(request.contains("sample audio bytes"));
             assert!(request.contains(TRANSCRIPTION_MODEL));
+            assert!(
+                request.contains("name=\"prompt\"\r\n\r\nTechnical vocabulary: AmarBot, WebRTC")
+            );
             assert!(request.contains("name=\"language\"\r\n\r\ntr"));
             let body = r#"{"text":"  dictated draft  "}"#;
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
@@ -192,6 +208,7 @@ mod tests {
             "audio/webm",
             "webm",
             Some("tr"),
+            "AmarBot, WebRTC",
         )
         .unwrap()
         .build()
@@ -247,7 +264,7 @@ mod tests {
             },
         ] {
             agents.update_amarcode_acp_config(params).unwrap();
-            let request = transcription_request(&client, b"audio", "audio/webm", "webm", None)
+            let request = transcription_request(&client, b"audio", "audio/webm", "webm", None, "")
                 .unwrap()
                 .build()
                 .unwrap();
@@ -262,6 +279,7 @@ mod tests {
             audio_base64: audio.into(),
             mime_type: mime.into(),
             language: None,
+            context_chat_id: None,
             intent_chat_id: None,
         };
         assert!(transcribe_audio(params("", "audio/webm"))

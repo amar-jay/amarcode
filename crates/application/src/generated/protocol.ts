@@ -256,7 +256,11 @@ export type RespondAgentParams = { request_id: string, result: JsonValue | null,
 
 export type RespondAgentResult = { ok: boolean, request_id: string, };
 
-export type TranscribeAudioParams = { audio_base64: string, mime_type: string, language: string | null,
+export type TranscribeAudioParams = {
+/**
+ * Chat whose workspace and recent technical terms guide recognition.
+ */
+context_chat_id?: string, audio_base64: string, mime_type: string, language: string | null,
 /**
  * Also judge whether the speech is meant for the agent in this chat,
  * using its recent messages, and report it as `intent`.

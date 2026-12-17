@@ -277,7 +277,7 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 	if current.source == "voice_activity" {
 		intentChat = s.chat.ChatID
 	}
-	transcription, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType, intentChat)
+	transcription, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType, intentChat, s.chat.ChatID)
 	text := transcription.Text
 	if err != nil {
 		var rpcError *daemon.RPCError

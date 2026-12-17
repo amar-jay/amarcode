@@ -33,3 +33,5 @@ pub use chat_manager::{ChatDetail, ChatManager, MessageDetail};
 pub use session::{ClassifiedFailure, PendingAgentRequest, PromptResult, SessionManager};
 pub use transcription::transcribe_audio;
 pub use voice_intent::classify_voice_intent;
+
+pub(crate) mod transcription_vocabulary;

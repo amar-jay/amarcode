@@ -334,10 +334,11 @@ type SubscribeEventsResult struct {
 }
 
 type TranscribeAudioParams struct {
-	AudioBase64  string  `json:"audio_base64"`
-	IntentChatID *string `json:"intent_chat_id,omitempty"`
-	Language     *string `json:"language,omitempty"`
-	MimeType     string  `json:"mime_type"`
+	AudioBase64   string  `json:"audio_base64"`
+	ContextChatID *string `json:"context_chat_id,omitempty"`
+	IntentChatID  *string `json:"intent_chat_id,omitempty"`
+	Language      *string `json:"language,omitempty"`
+	MimeType      string  `json:"mime_type"`
 }
 
 type TranscribeAudioResult struct {

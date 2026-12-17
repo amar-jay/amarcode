@@ -62,6 +62,7 @@ export async function runBrowserVoiceTurn(options: {
       options.audio.type,
       undefined,
       options.checkIntent ? chatId : undefined,
+      chatId,
     );
     transcript = result.text.trim();
     // A daemon without the check omits intent; the speech goes through.

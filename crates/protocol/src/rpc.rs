@@ -534,6 +534,10 @@ pub struct CancelResult {
 /// OpenAI-compatible provider and dropped.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct TranscribeAudioParams {
+    /// Chat whose workspace and recent technical terms guide recognition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context_chat_id: Option<String>,
     pub audio_base64: String,
     pub mime_type: String,
     #[serde(default)]
