@@ -11,6 +11,11 @@ import {
   turnHasSpeech,
 } from "./voice-activity";
 
+const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
+  "reply",
+  "error",
+  "interrupted",
+]);
 /** Phases showing the turn's prompt reached the daemon, which keeps it if the voice turn is cancelled. */
 const deliveredPhases = new Set<VoiceTurnEvent["phase"]>([
   "agent_queued",
@@ -19,9 +24,7 @@ const deliveredPhases = new Set<VoiceTurnEvent["phase"]>([
   "reply_delta",
   "approval_required",
   "input_required",
-  "reply",
-  "error",
-  "interrupted",
+  ...terminalPhases,
 ]);
 
 export function recordingMimeType() {
@@ -63,34 +66,83 @@ export function connectRecordingConversation(
   let muted = false;
   let handsFree = false;
   let playbackMuted = false;
-  const detached = new Set<AbortController>();
-  let active:
-    | {
-        id: string;
-        recorder: MediaRecorder;
-        cancel: AbortController;
-        timer?: ReturnType<typeof setTimeout>;
-        finishing: boolean;
-        meter: ReturnType<typeof activity.meter>;
-        silent?: boolean;
-        /** Set once speaking ends; the recording then only needs delivery. */
-        captured: boolean;
-        /** Settles when the prompt reaches the daemon or the turn ends. */
-        delivered: Promise<void>;
-        settled: boolean;
-        settle(): void;
-        /** Replaced by newer speech: deliver the prompt silently, then stop. */
-        detached: boolean;
-      }
-    | undefined;
+  let active: Turn | undefined;
+  type Turn = {
+    id: string;
+    recorder: MediaRecorder;
+    cancel: AbortController;
+    timer?: ReturnType<typeof setTimeout>;
+    finishing: boolean;
+    meter: ReturnType<typeof activity.meter>;
+    silent?: boolean;
+    /** Set once speaking ends; the recording then only needs delivery. */
+    captured: boolean;
+    /** Settles when the prompt reaches the daemon or the turn ends. */
+    delivered: Promise<void>;
+    settled: boolean;
+    settle(): void;
+    /**
+     * Replaced by newer speech before its prompt reached the daemon. It
+     * still delivers the prompt and speaks the reply, after the newer
+     * speech is captured.
+     */
+    detached: boolean;
+    /** A detached turn whose reply the user silenced. */
+    speechMuted: boolean;
+  };
+  /** Detached turns still delivering their prompt or speaking their reply. */
+  const background = new Set<Turn>();
+  /** Detached replies held while the user is speaking, so neither talks over the other. */
+  let held: { text: string; id: string }[] = [];
 
-  function stopPlayback() {
+  const capturing = () => active !== undefined && !active.captured;
+
+  function say(text: string, id: string) {
+    if (options.playback?.enqueue) options.playback.enqueue(text, id);
+    else options.playback?.play(text, id);
+  }
+
+  function flushHeld() {
+    if (capturing()) return;
+    const pending = held;
+    held = [];
+    for (const { text, id } of pending) say(text, id);
+  }
+
+  function release(turn: Turn) {
+    background.delete(turn);
+    turn.cancel.abort();
+  }
+
+  /**
+   * Stop detached replies. Turns whose prompt already reached the daemon are
+   * released; with `all`, turns still on their way are delivered silently.
+   */
+  function silenceBackground(all: boolean) {
+    for (const turn of background) {
+      if (turn.settled) release(turn);
+      else if (all) turn.speechMuted = true;
+    }
+  }
+
+  function haltPlayback() {
     playbackMuted = true;
+    held = [];
     options.playback?.stop();
   }
 
+  function stopPlayback() {
+    silenceBackground(true);
+    haltPlayback();
+  }
+
   function interruptResponse() {
-    stopPlayback();
+    silenceBackground(true);
+    interruptActive();
+  }
+
+  function interruptActive() {
+    haltPlayback();
     const turn = active;
     active = undefined;
     if (!turn) return;
@@ -108,20 +160,15 @@ export function connectRecordingConversation(
 
   /**
    * New speech arrived while the previous turn was still on its way to the
-   * daemon. Interrupting it would drop what the user just said, so let it
-   * reach the daemon without its spoken reply, then release it.
+   * daemon. Interrupting it would drop what the user just said, so it moves
+   * to the background, where it delivers its prompt and speaks its reply.
    */
   function detachUndeliveredTurn() {
     const turn = active;
     if (!turn?.captured || turn.settled) return;
-    stopPlayback();
     active = undefined;
     turn.detached = true;
-    detached.add(turn.cancel);
-    void turn.delivered.then(() => {
-      detached.delete(turn.cancel);
-      turn.cancel.abort();
-    });
+    background.add(turn);
     return turn.delivered;
   }
 
@@ -130,8 +177,7 @@ export function connectRecordingConversation(
     closed = true;
     options.signal?.removeEventListener("abort", close);
     interruptResponse();
-    for (const cancel of detached) cancel.abort();
-    detached.clear();
+    for (const turn of background) release(turn);
     activity.close();
   }
   options.signal?.addEventListener("abort", close, { once: true });
@@ -141,6 +187,7 @@ export function connectRecordingConversation(
     if (!turn || turn.finishing || turn.recorder.state !== "recording") return;
     turn.finishing = true;
     turn.captured = true;
+    flushHeld();
     clearTimeout(turn.timer);
     // Skip uploading silence; Whisper invents phrases such as "Thank you."
     turn.silent = turnHasSpeech(turn.meter.stop()) === false;
@@ -158,9 +205,11 @@ export function connectRecordingConversation(
     if (closed || muted) throw new Error("Amarbot cannot open the microphone.");
     if (active?.recorder.state === "recording" && !active.finishing)
       return active.id;
-    // Keep prompts in the order they were spoken.
+    // New speech interrupts replies already under way, but not prompts that
+    // have yet to reach the daemon; those keep their spoken order.
+    silenceBackground(false);
     const previous = detachUndeliveredTurn();
-    interruptResponse();
+    interruptActive();
     void activity
       .resume()
       .catch((error: unknown) => options.onControlError?.(String(error)));
@@ -176,7 +225,7 @@ export function connectRecordingConversation(
       turn.settled = true;
       resolveDelivered();
     };
-    const turn: NonNullable<typeof active> = {
+    const turn: Turn = {
       id: crypto.randomUUID(),
       recorder,
       cancel: new AbortController(),
@@ -187,51 +236,63 @@ export function connectRecordingConversation(
       settled: false,
       settle,
       detached: false,
+      speechMuted: false,
     };
     turn.cancel.signal.addEventListener("abort", settle, { once: true });
     const speakable = createSpokenReplyFormatter();
     let streamed = false;
+    let spoke = false;
     const chunks: Blob[] = [];
     const id = turn.id;
     const emit = (event: VoiceTurnEvent) => {
       if (event.turnId !== id) return;
       if (deliveredPhases.has(event.phase)) turn.settle();
-      if (active !== turn) return;
+      const foreground = active === turn;
+      // Detached turns only speak; the screen follows the newest turn.
+      if (!foreground && !background.has(turn)) return;
+      const audible = foreground ? !playbackMuted : !turn.speechMuted;
+      const speak = (text: string) => {
+        spoke = true;
+        if (foreground || !capturing()) say(text, id);
+        else held.push({ text, id });
+      };
       if (
-        !playbackMuted &&
+        audible &&
         (event.phase === "approval_required" ||
           event.phase === "input_required")
       ) {
-        const notice =
+        speak(
           event.phase === "approval_required"
             ? "The agent is waiting for your approval."
-            : "The agent has a question for you.";
-        if (options.playback?.enqueue) options.playback.enqueue(notice, id);
-        else options.playback?.play(notice, id);
+            : "The agent has a question for you.",
+        );
       }
       if (
-        !playbackMuted &&
+        audible &&
         event.text &&
         (event.phase === "reply_delta" ||
           (event.phase === "reply" && !streamed))
       ) {
         const speech = speakable(event.text);
-        if (speech) {
-          if (options.playback?.enqueue) options.playback.enqueue(speech, id);
-          else options.playback?.play(speech, id);
-        }
+        if (speech) speak(speech);
         if (event.phase === "reply_delta") streamed = true;
       }
-      if (
-        event.phase === "reply" ||
-        event.phase === "error" ||
-        event.phase === "interrupted"
-      ) {
+      if (!foreground) {
+        if (
+          terminalPhases.has(event.phase) ||
+          (turn.speechMuted && turn.settled)
+        )
+          release(turn);
+        return;
+      }
+      if (terminalPhases.has(event.phase)) {
         clearTimeout(turn.timer);
         turn.meter.stop();
         active = undefined;
         if (recorder.state !== "inactive") recorder.stop();
-        if (event.phase !== "reply") stopPlayback();
+        // Cut this turn's partial reply; a detached turn's reply may be playing.
+        if (event.phase !== "reply" && spoke) haltPlayback();
+        flushHeld();
       }
       options.onTurn?.(event);
     };

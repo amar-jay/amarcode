@@ -708,3 +708,73 @@ for (const scenario of [
     }
   });
 }
+
+test("speaks a detached turn's reply after the newer turn is captured", async () => {
+  await withPeer(async (getPeer) => {
+    const spoken: string[] = [];
+    const observed: string[] = [];
+    const conversation = await connectVoiceConversation({
+      offerUrl: "/offer",
+      microphone: new Microphone() as unknown as MediaStreamTrack,
+      onTurn: (event) => observed.push(`${event.turnId}:${event.phase}`),
+      playback: {
+        play: (text) => spoken.push(text),
+        enqueue: (text) => spoken.push(text),
+        stop: () => {},
+      },
+    });
+    const receive = (turnId: string, phase: string, text = "") =>
+      getPeer().channel.onmessage?.(
+        new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "turn",
+            turnId,
+            phase,
+            elapsedMs: 0,
+            text,
+          }),
+        }),
+      );
+
+    const first = conversation.startSpeaking();
+    conversation.finishSpeaking();
+    receive(first, "transcribing");
+    // More speech before the first prompt reached the daemon.
+    const second = conversation.startSpeaking();
+    receive(first, "agent_started");
+    receive(first, "reply_delta", "Earlier answer. ");
+    expect(spoken).toEqual([]);
+
+    conversation.finishSpeaking();
+    expect(spoken).toEqual(["Earlier answer."]);
+    receive(first, "reply", "Earlier answer.");
+    receive(second, "reply", "Newer answer.");
+    expect(spoken).toEqual(["Earlier answer.", "Newer answer."]);
+    // The screen follows only the newest turn once the first is detached.
+    expect(observed.filter((e) => e.startsWith(first))).toEqual([
+      `${first}:transcribing`,
+    ]);
+
+    // A delivered detached reply is interrupted by new speech.
+    const third = conversation.startSpeaking();
+    conversation.finishSpeaking();
+    const fourth = conversation.startSpeaking();
+    receive(third, "agent_started");
+    receive(third, "reply_delta", "Third answer. ");
+    conversation.finishSpeaking();
+    expect(spoken).toEqual([
+      "Earlier answer.",
+      "Newer answer.",
+      "Third answer.",
+    ]);
+    conversation.startSpeaking();
+    receive(third, "reply_delta", "Too late. ");
+    expect(spoken).toEqual([
+      "Earlier answer.",
+      "Newer answer.",
+      "Third answer.",
+    ]);
+    expect(fourth).not.toBe(third);
+    conversation.close();
+  });
+});

@@ -48,8 +48,10 @@ type session struct {
 	ctx  context.Context
 	chat Chat
 
-	mu            sync.Mutex
-	turn          *turn
+	mu   sync.Mutex
+	turn *turn
+	// Detached turns still delivering their prompt or speaking their reply.
+	background    map[*turn]struct{}
 	emit          func(pion.TurnEvent)
 	receivingOpus bool
 	stoppingAgent bool
@@ -69,7 +71,8 @@ type turn struct {
 	queuedRequestID string
 
 	// Newer speech replaced this turn before its prompt reached the daemon.
-	// It still delivers the prompt, silently, and is then released.
+	// It still delivers the prompt and publishes its reply, which the client
+	// speaks after the newer speech is captured.
 	detached bool
 	// Closed once the prompt reaches the daemon or the turn ends.
 	delivered     chan struct{}
@@ -105,6 +108,7 @@ func (s *session) speech(event pion.SpeechEvent) {
 		if s.turn != nil && s.turn.id == event.TurnID {
 			return
 		}
+		s.releaseDeliveredBackground()
 		after := s.detachUndeliveredTurn()
 		if after == nil {
 			s.discardTurn("interrupted")
@@ -183,14 +187,24 @@ func (s *session) detachUndeliveredTurn() <-chan struct{} {
 	}
 	s.turn = nil
 	previous.detached = true
-	go func() {
-		select {
-		case <-previous.delivered:
-		case <-previous.ctx.Done():
-		}
-		previous.cancel()
-	}()
+	if s.background == nil {
+		s.background = map[*turn]struct{}{}
+	}
+	s.background[previous] = struct{}{}
 	return previous.delivered
+}
+
+// releaseDeliveredBackground stops detached turns whose prompt already reached
+// the daemon: new speech interrupts their replies, as it does the current
+// turn's. Undelivered turns continue so what the user said is not lost.
+// Called while mu is held.
+func (s *session) releaseDeliveredBackground() {
+	for current := range s.background {
+		if current.isDelivered() {
+			s.publish(current, "interrupted", "")
+			s.endTurn(current)
+		}
+	}
 }
 
 // endTurn releases current, which may already be detached. Called while mu is held.
@@ -199,6 +213,7 @@ func (s *session) endTurn(current *turn) {
 		s.discardTurn("")
 		return
 	}
+	delete(s.background, current)
 	current.cancel()
 	current.markDelivered()
 	if current.writer != nil {
@@ -410,9 +425,9 @@ func (s *session) close() {
 func (s *session) finish(current *turn, phase, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.turn == current && current.ctx.Err() == nil {
+	if (s.turn == current || current.detached) && current.ctx.Err() == nil {
 		s.publish(current, phase, text)
-		s.discardTurn("")
+		s.endTurn(current)
 	}
 }
 

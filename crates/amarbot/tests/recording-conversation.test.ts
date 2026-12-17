@@ -89,8 +89,14 @@ function recordingHarness() {
   const submissions: Submission[] = [];
   const turns: VoiceTurnEvent[] = [];
   const notices: string[] = [];
+  const spoken: string[] = [];
   const conversation = connectRecordingConversation({
     microphone,
+    playback: {
+      play: (text) => spoken.push(text),
+      enqueue: (text) => spoken.push(text),
+      stop() {},
+    },
     onTurn: (event) => turns.push(event),
     onControlError: (message) => notices.push(message),
     submit: (id, _audio, signal, emit) =>
@@ -98,10 +104,15 @@ function recordingHarness() {
         submissions.push({ id, signal, emit, finish }),
       ),
   });
-  /** Speak long enough to pass the speech meter, then release Talk. */
-  async function speak() {
+  /** Hold Talk long enough to pass the speech meter. */
+  async function talk() {
     const id = conversation.startSpeaking();
     await wait(200);
+    return id;
+  }
+  /** Speak, then release Talk. */
+  async function speak() {
+    const id = await talk();
     conversation.finishSpeaking();
     // The recorder stops after the 160 ms pre-roll delay.
     await wait(220);
@@ -113,7 +124,16 @@ function recordingHarness() {
     phase: "agent_queued" as const,
     ...event,
   });
-  return { conversation, submissions, turns, notices, speak, phase };
+  return {
+    conversation,
+    submissions,
+    turns,
+    notices,
+    spoken,
+    talk,
+    speak,
+    phase,
+  };
 }
 
 test("new speech keeps a turn that has not reached the daemon and orders the prompts", async () => {
@@ -129,13 +149,71 @@ test("new speech keeps a turn that has not reached the daemon and orders the pro
 
   earlier!.emit(phase({ turnId: first, phase: "agent_queued" }));
   await wait(0);
-  expect(earlier!.signal.aborted).toBe(true);
+  // The detached turn stays to speak its reply.
+  expect(earlier!.signal.aborted).toBe(false);
   expect(submissions.map((s) => s.id)).toEqual([first, second]);
-  // The detached turn is silent: neither interrupted nor queued in the UI.
+  // The screen follows only the newest turn.
   expect(turns.filter((t) => t.turnId === first).map((t) => t.phase)).toEqual([
     "listening",
     "transcribing",
   ]);
+  conversation.close();
+});
+
+test("speaks a detached reply after the user finishes the newer turn", async () => {
+  const { conversation, submissions, spoken, talk, speak, phase } =
+    recordingHarness();
+  const first = await speak();
+  await talk();
+  const earlier = submissions[0]!;
+  earlier.emit(phase({ turnId: first, phase: "agent_started" }));
+  earlier.emit(
+    phase({ turnId: first, phase: "reply_delta", text: "Earlier answer. " }),
+  );
+  // Held while the user is still speaking.
+  expect(spoken).toEqual([]);
+
+  conversation.finishSpeaking();
+  expect(spoken).toEqual(["Earlier answer."]);
+
+  earlier.emit(
+    phase({ turnId: first, phase: "reply", text: "Earlier answer." }),
+  );
+  expect(earlier.signal.aborted).toBe(true);
+  expect(spoken).toEqual(["Earlier answer."]);
+  conversation.close();
+});
+
+test("new speech interrupts a detached reply that is under way", async () => {
+  const { conversation, submissions, spoken, speak, phase } =
+    recordingHarness();
+  const first = await speak();
+  await speak();
+  const earlier = submissions[0]!;
+  earlier.emit(phase({ turnId: first, phase: "agent_started" }));
+
+  conversation.startSpeaking();
+  expect(earlier.signal.aborted).toBe(true);
+  earlier.emit(
+    phase({ turnId: first, phase: "reply_delta", text: "Too late. " }),
+  );
+  conversation.finishSpeaking();
+  expect(spoken).toEqual([]);
+  conversation.close();
+});
+
+test("silencing replies mutes a detached turn but still delivers its prompt", async () => {
+  const { conversation, submissions, spoken, speak, phase } =
+    recordingHarness();
+  const first = await speak();
+  await speak();
+  const earlier = submissions[0]!;
+
+  conversation.stopPlayback();
+  expect(earlier.signal.aborted).toBe(false);
+  earlier.emit(phase({ turnId: first, phase: "agent_queued" }));
+  expect(earlier.signal.aborted).toBe(true);
+  expect(spoken).toEqual([]);
   conversation.close();
 });
 

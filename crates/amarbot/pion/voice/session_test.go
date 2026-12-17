@@ -673,7 +673,10 @@ func (f *voiceFixture) event(name string, payload map[string]string) {
 }
 
 func TestNewSpeechDetachesAnUndeliveredTurn(t *testing.T) {
-	s := &session{ctx: context.Background()}
+	var published []pion.TurnEvent
+	s := &session{ctx: context.Background(), emit: func(event pion.TurnEvent) {
+		published = append(published, event)
+	}}
 	ctx, cancel := context.WithCancel(s.ctx)
 	previous := newTurn(ctx, cancel, "voice-1")
 	previous.endedAt = time.Now()
@@ -682,10 +685,10 @@ func TestNewSpeechDetachesAnUndeliveredTurn(t *testing.T) {
 
 	s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started"})
 	next := s.turn
-	defer next.timer.Stop()
 	if next == nil || next.id != "voice-2" || !previous.detached || next.after == nil {
 		t.Fatal("new speech did not detach the transcribing turn")
 	}
+	defer next.timer.Stop()
 	if previous.ctx.Err() != nil {
 		t.Fatal("detaching canceled the turn before its prompt reached the daemon")
 	}
@@ -695,10 +698,48 @@ func TestNewSpeechDetachesAnUndeliveredTurn(t *testing.T) {
 	default:
 		t.Fatal("the next turn is not ordered after the detached turn")
 	}
-	select {
-	case <-previous.ctx.Done():
-	case <-time.After(time.Second):
-		t.Fatal("the detached turn was not released after delivery")
+
+	// The detached turn keeps publishing so the client can speak its reply.
+	s.publishCurrent(previous, "reply_delta", "Earlier answer.")
+	if previous.ctx.Err() != nil || len(published) == 0 || published[len(published)-1].TurnID != "voice-1" {
+		t.Fatal("the detached turn stopped before its reply")
+	}
+
+	// Further speech interrupts the delivered reply, like any other.
+	s.mu.Lock()
+	s.discardTurn("")
+	s.mu.Unlock()
+	s.speech(pion.SpeechEvent{TurnID: "voice-3", Phase: "started"})
+	defer s.turn.timer.Stop()
+	interrupted := false
+	for _, event := range published {
+		interrupted = interrupted || (event.TurnID == "voice-1" && event.Phase == "interrupted")
+	}
+	if previous.ctx.Err() == nil || len(s.background) != 0 || !interrupted {
+		t.Fatal("new speech did not release the delivered detached turn")
+	}
+}
+
+func TestDetachedTurnPublishesItsReply(t *testing.T) {
+	var published []pion.TurnEvent
+	s := &session{ctx: context.Background(), emit: func(event pion.TurnEvent) {
+		published = append(published, event)
+	}}
+	ctx, cancel := context.WithCancel(s.ctx)
+	previous := newTurn(ctx, cancel, "voice-1")
+	previous.endedAt = time.Now()
+	previous.captured = true
+	s.turn = previous
+	s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started"})
+	defer s.turn.timer.Stop()
+
+	s.finish(previous, "reply", "Earlier answer.")
+	last := published[len(published)-1]
+	if last.TurnID != "voice-1" || last.Phase != "reply" || last.Text != "Earlier answer." {
+		t.Fatalf("unexpected final event %+v", last)
+	}
+	if previous.ctx.Err() == nil || len(s.background) != 0 || s.turn.id != "voice-2" {
+		t.Fatal("finishing the detached turn should release only it")
 	}
 }
 

@@ -347,10 +347,12 @@ func (s *session) sendReplyDelta(current *turn, prior, next string) {
 	s.publishCurrent(current, "reply_delta", delta)
 }
 
+// publishCurrent reports progress for the current turn, or for a detached
+// turn whose reply the client still speaks.
 func (s *session) publishCurrent(current *turn, phase, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.turn == current && current.ctx.Err() == nil {
+	if (s.turn == current || current.detached) && current.ctx.Err() == nil {
 		s.publish(current, phase, text)
 	}
 }
