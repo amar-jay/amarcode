@@ -1,3 +1,4 @@
+import { pickGreeting } from "@/lib/greetings";
 import { AgentSetupDialog } from "@/components/agent-setup-dialog";
 import { isWeb } from "@/lib/platform";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -7,7 +8,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "@tauri-apps/api/core";
 import MainPromptInput from "@/components/main-prompt-input";
 import { AppSidebar } from "@/components/app-sidebar";
-import { HomeWatermark } from "@/components/home-watermark";
+import { Terminal } from "lucide-react";
 import { AmarbotScreen } from "@/components/amarbot-screen";
 import { LiveChatScreen } from "@/components/live-chat-screen";
 import { TopBar } from "@/components/top-bar";
@@ -50,6 +51,35 @@ import {
   workspacePathAtom,
 } from "@/state";
 import AppSidePanel from "./components/app-sidepanel";
+
+let lastGreeting: string | undefined;
+
+function Greeting({ workspacePath }: { workspacePath: string }) {
+  const [welcome] = useState(() =>
+    pickGreeting(new Date().getHours(), lastGreeting),
+  );
+  useEffect(() => {
+    lastGreeting = welcome;
+  }, [welcome]);
+
+  const project = workspacePath.split(/[\\/]/).filter(Boolean).pop();
+
+  return (
+    <header className="mb-3 flex min-w-0 items-center gap-2">
+      <Terminal aria-hidden className="size-5 shrink-0 text-primary" />
+      <h1 className="text-base font-medium">{welcome}</h1>
+      {project && (
+        <span
+          title={workspacePath}
+          dir="auto"
+          className="ml-auto max-w-[35%] truncate font-mono text-xs text-muted-foreground"
+        >
+          {project}
+        </span>
+      )}
+    </header>
+  );
+}
 
 /**
  * Shell only: route home vs live chat and host chrome.
@@ -252,15 +282,9 @@ export default function App() {
             {voiceOpen ? null : activeSession ? (
               <LiveChatScreen />
             ) : (
-              <main
-                data-home-stage
-                className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden px-8 py-12"
-              >
-                <HomeWatermark />
-                <div
-                  data-prompt-shell
-                  className="relative z-10 w-full max-w-2xl"
-                >
+              <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-8">
+                <div className="mx-auto my-auto w-full max-w-2xl shrink-0 pb-[6vh]">
+                  <Greeting workspacePath={workspacePath} />
                   <MainPromptInput
                     workspacePath={workspacePath}
                     onWorkspacePathChange={setWorkspacePath}

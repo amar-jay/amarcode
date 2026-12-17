@@ -271,6 +271,9 @@ function AppPromptInput({
           <PromptInputBody>
             <PromptAttachmentPreviews />
             <SlashCommandInput
+              placeholder={
+                chatId ? undefined : "Describe a task or ask about your code…"
+              }
               commands={commandDiscovery.catalog?.commands ?? []}
               sessionReady={Boolean(commandDiscovery.catalog)}
               disabled={false}
@@ -342,9 +345,9 @@ function AppPromptInput({
                 className="max-w-40 min-w-0 @max-[480px]/prompt:max-w-7"
               >
                 <FolderOpen size={16} />
-                {workspacePath && (
+                {(workspacePath || !isChatComposer) && (
                   <span className="min-w-0 truncate text-left [direction:rtl] @max-[480px]/prompt:hidden">
-                    {workspacePath}
+                    {workspacePath || "Choose folder"}
                   </span>
                 )}
               </PromptInputButton>

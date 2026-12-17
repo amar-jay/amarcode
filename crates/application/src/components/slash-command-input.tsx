@@ -22,6 +22,7 @@ export function SlashCommandInput({
   onDiscover,
   discovering = false,
   discoveryError,
+  placeholder,
   onRetry,
 }: {
   commands: AvailableCommand[];
@@ -30,6 +31,7 @@ export function SlashCommandInput({
   onDiscover?: () => void;
   discovering?: boolean;
   discoveryError?: string | null;
+  placeholder?: string;
   onRetry?: () => void;
 }) {
   const { textInput } = usePromptInputController();
@@ -168,6 +170,7 @@ export function SlashCommandInput({
         )}
         <PromptInputTextarea
           ref={textarea}
+          placeholder={placeholder}
           className={
             commandToken
               ? "relative text-transparent caret-foreground selection:bg-primary/20 selection:text-transparent"
