@@ -3,12 +3,19 @@ import { createSpokenReplyFormatter } from "./spoken-reply";
 import type { VoicePeer, VoicePeerOptions } from "./peer";
 import type { InterruptReason, SpeechSource, VoiceTurnEvent } from "./protocol";
 import {
-  createVoiceActivityInput,
+  createSpeechInput,
+  type SpeechInput,
+  type SpeechInputOptions,
+  type SpeechTurn,
+} from "./speech-input";
+import {
+  cannotHearMessage,
+  minimumSpeechMs,
   noSpeechMessage,
-  turnHasSpeech,
+  silentMicrophoneMessage,
   turnLimitMessage,
-} from "./voice-activity";
-import type { VoiceActivityOptions } from "./voice-activity";
+  type VoiceActivityOptions,
+} from "./speech-turns";
 
 export type VoiceTurnTiming = {
   turnId: string;
@@ -19,8 +26,16 @@ export type VoiceTurnTiming = {
 };
 
 export interface VoiceConversationOptions extends VoicePeerOptions {
-  /** Set to true to use the default hands-free voice activity settings. */
+  /**
+   * Set to true to use the default hands-free voice activity settings. Speech
+   * detection also screens push-to-talk turns, so none is sent without speech.
+   */
   handsFree?: true | VoiceActivityOptions;
+  /** Creates the speech input; tests replace the Web Audio capture. */
+  speechInput?: (
+    microphone: MediaStreamTrack,
+    options: SpeechInputOptions,
+  ) => Promise<SpeechInput>;
   onHandsFreeError?: (error: unknown) => void;
   onTurnTiming?: (timing: VoiceTurnTiming) => void;
   /**
@@ -63,8 +78,8 @@ type Turn = {
   endedAt?: number;
   reportedTiming: Set<VoiceTurnTiming["phase"]>;
   speakable: ReturnType<typeof createSpokenReplyFormatter>;
-  /** Speech level for push-to-talk turns; voice activity already gates others. */
-  meter?: { stop(): { frames: number; voicedMs: number } };
+  /** Speech detected while the turn is open; nothing is sent without it. */
+  speech?: SpeechTurn;
 };
 
 const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
@@ -93,18 +108,25 @@ export async function connectVoiceConversation(
   ) {
     throw new Error("Amarbot requires a live microphone track");
   }
-  const activity =
-    options.handsFree &&
-    createVoiceActivityInput(
-      options.microphone,
-      options.handsFree === true ? {} : options.handsFree,
-    );
-  const outgoing = activity ? activity.outgoing : options.microphone.clone();
+  let closed = false;
+  const activity = options.handsFree
+    ? await (options.speechInput ?? createSpeechInput)(options.microphone, {
+        ...(options.handsFree === true ? {} : options.handsFree),
+        outgoing: true,
+        onSilentInput: () => {
+          if (!closed) options.onControlError?.(silentMicrophoneMessage);
+        },
+      })
+    : undefined;
+  if (options.signal?.aborted) {
+    activity?.close();
+    options.signal.throwIfAborted();
+  }
+  const outgoing = activity?.outgoing ?? options.microphone.clone();
   outgoing.enabled = false;
   let current: Turn | undefined;
   // Playback can begin after the reply's terminal event clears current.
   let playbackTurn: Turn | undefined;
-  let closed = false;
   let microphoneMuted = false;
   let handsFreeEnabled = false;
   let activityGeneration = 0;
@@ -165,7 +187,7 @@ export async function connectVoiceConversation(
     closed = true;
     options.signal?.removeEventListener("abort", close);
     clearTimeout(endTimer);
-    current?.meter?.stop();
+    current?.speech?.stop();
     current = undefined;
     playbackTurn = undefined;
     background.clear();
@@ -216,7 +238,7 @@ export async function connectVoiceConversation(
     ) {
       turn.canStopAgent = true;
     }
-    if (event.phase === "transcribing") turn.meter?.stop();
+    if (event.phase === "transcribing") turn.speech?.stop();
     if (event.phase === "transcribing" && !turn.captureEnded) {
       // The peer ends a capture that reaches its time limit.
       const stillSpeaking = turn.speaking;
@@ -325,7 +347,7 @@ export async function connectVoiceConversation(
   }
 
   /** End a turn that held no speech without uploading it for transcription. */
-  function discardSilentTurn(turn: Turn) {
+  function discardSilentTurn(turn: Turn, message: string) {
     clearTimeout(endTimer);
     outgoing.enabled = false;
     current = undefined;
@@ -343,7 +365,7 @@ export async function connectVoiceConversation(
         turnId: turn.id,
         phase: "error",
         elapsedMs: 0,
-        text: noSpeechMessage,
+        text: message,
       });
     }
   }
@@ -353,8 +375,16 @@ export async function connectVoiceConversation(
     if (!turn?.speaking) return;
     turn.speaking = false;
     turn.endedAt = performance.now();
-    if (turn.meter && turnHasSpeech(turn.meter.stop()) === false) {
-      discardSilentTurn(turn);
+    const captured = turn.speech?.stop();
+    turn.speech = undefined;
+    // Whisper turns silence and noise into phrases such as "Thank you", so a
+    // turn without detected speech, or one we could not hear, is not sent.
+    if (captured && !captured.heard) {
+      discardSilentTurn(turn, cannotHearMessage);
+      return;
+    }
+    if (captured && captured.voicedMs < minimumSpeechMs) {
+      discardSilentTurn(turn, noSpeechMessage);
       return;
     }
     const end = () => {
@@ -434,7 +464,7 @@ export async function connectVoiceConversation(
       spoke: false,
       reportedTiming: new Set(),
       speakable: createSpokenReplyFormatter(),
-      meter: source === "manual" ? activity?.meter() : undefined,
+      speech: activity?.beginTurn(source),
     };
     playbackTurn = current;
     outgoing.enabled = true;
@@ -478,7 +508,7 @@ export async function connectVoiceConversation(
     stopPlayback();
     const target = current;
     if (!target) return;
-    target.meter?.stop();
+    target.speech?.stop();
     clearTimeout(endTimer);
     outgoing.enabled = false;
     current = undefined;

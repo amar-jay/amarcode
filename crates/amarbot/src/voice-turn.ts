@@ -10,21 +10,30 @@ export const voiceContext =
   "- If the message is garbled, cut off, or seems unrelated to the conversation, as from background noise, do not act on it. Briefly ask the user to repeat it.\n" +
   "- Your reply is read aloud. Lead with a short, conversational answer in plain sentences, and leave code, long lists, and details to the chat.";
 
-// Whisper invents these phrases for silent or near-silent audio.
+// Whisper invents these subtitle/outro credits when audio has no speech.
+// Common conversational words such as "thank you" and "bye" are intentionally
+// allowed now that turns are gated by speech detection before upload.
 const silenceTranscripts = new Set([
   "",
-  "you",
-  "thank you",
-  "thank you very much",
-  "thanks",
   "thanks for watching",
   "thank you for watching",
   "thank you so much for watching",
-  "bye",
+  "thanks for listening",
+  "thank you for listening",
   "subtitles by the amaraorg community",
+  "amaraorg",
+  "gracias por ver",
+  "merci davoir regardé",
+  "danke fürs zuschauen",
+  "obrigado por assistir",
+  "ご視聴ありがとうございました",
+  "시청해주셔서 감사합니다",
+  "谢谢观看",
+  "感谢观看",
+  "спасибо за просмотр",
 ]);
 
-/** Punctuation-only text or a stock filler phrase means the turn held no speech. */
+/** Punctuation-only text or a stock subtitle/outro hallucination means no speech. */
 export function isSilenceTranscript(text: string): boolean {
   const normalized = text
     .toLowerCase()

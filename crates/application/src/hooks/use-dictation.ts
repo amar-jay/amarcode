@@ -5,6 +5,17 @@ import {
   useState,
   type RefObject,
 } from "react";
+import {
+  cannotHearMessage,
+  createSpeechInput,
+  encodeWav,
+  isSilenceTranscript,
+  minimumSpeechMs,
+  silentMicrophoneMessage,
+  speechCaptureSupported,
+  type SpeechInput,
+  type SpeechTurn,
+} from "@amarcode/amarbot";
 import { daemonApi } from "@/api";
 import { mergeDictatedText } from "@/lib/dictation";
 
@@ -12,6 +23,7 @@ export type DictationStatus =
   "idle" | "requesting" | "recording" | "transcribing" | "error";
 export const MAX_DICTATION_SECONDS = 120;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
+const MANUAL_FLUSH_MS = 120;
 const MIME_CANDIDATES = [
   "audio/webm;codecs=opus",
   "audio/webm",
@@ -51,9 +63,15 @@ export function useDictation({
   const statusRef = useRef<DictationStatus>("idle");
   const generationRef = useRef(0);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const speechRef = useRef<{
+    input: SpeechInput;
+    turn: SpeechTurn;
+    generation: number;
+  } | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioRef = useRef<Blob | null>(null);
   const timerRef = useRef<number | null>(null);
+  const flushTimerRef = useRef<number | null>(null);
   const callbacksRef = useRef({ onError });
   useEffect(() => {
     callbacksRef.current = { onError };
@@ -86,7 +104,7 @@ export function useDictation({
   );
 
   const supported =
-    typeof MediaRecorder !== "undefined" &&
+    (speechCaptureSupported() || typeof MediaRecorder !== "undefined") &&
     typeof navigator !== "undefined" &&
     Boolean(navigator.mediaDevices?.getUserMedia);
 
@@ -100,18 +118,31 @@ export function useDictation({
     timerRef.current = null;
   }, []);
 
+  const stopFlushTimer = useCallback(() => {
+    if (flushTimerRef.current !== null)
+      window.clearTimeout(flushTimerRef.current);
+    flushTimerRef.current = null;
+  }, []);
+
   const cleanup = useCallback(() => {
     // Invalidate permission requests and transcription replies from older recordings.
     generationRef.current += 1;
     stopTimer();
+    stopFlushTimer();
     const recorder = recorderRef.current;
     recorderRef.current = null;
     if (recorder && recorder.state !== "inactive") recorder.stop();
+    const speech = speechRef.current;
+    speechRef.current = null;
+    if (speech) {
+      speech.turn.stop();
+      speech.input.close();
+    }
     for (const track of streamRef.current?.getTracks() ?? []) track.stop();
     streamRef.current = null;
     audioRef.current = null;
     statusRef.current = "idle";
-  }, [stopTimer]);
+  }, [stopFlushTimer, stopTimer]);
 
   const cancel = useCallback(() => {
     cleanup();
@@ -132,7 +163,7 @@ export function useDictation({
           blob.type,
         );
         if (generation !== generationRef.current) return;
-        if (!text.trim())
+        if (!text.trim() || isSilenceTranscript(text))
           throw new Error("No speech was detected. Try recording again.");
         insertTranscript(text);
         audioRef.current = null;
@@ -153,61 +184,33 @@ export function useDictation({
 
   const stopAndTranscribe = useCallback(() => {
     stopTimer();
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== "inactive") {
+    const speech = speechRef.current;
+    if (speech) {
+      if (flushTimerRef.current !== null) return;
       changeStatus("transcribing");
-      recorder.stop();
-    }
-  }, [changeStatus, stopTimer]);
-
-  const start = useCallback(async () => {
-    if (!supported || statusRef.current !== "idle") return;
-    const generation = ++generationRef.current;
-    changeStatus("requesting");
-    let stream: MediaStream | null = null;
-    try {
-      // Dictation uses the fixed keyless service, independently of chat settings.
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (generation !== generationRef.current) {
-        for (const track of stream.getTracks()) track.stop();
-        return;
-      }
-      streamRef.current = stream;
-      const mimeType = MIME_CANDIDATES.find((type) =>
-        MediaRecorder.isTypeSupported(type),
-      );
-      const recorder = new MediaRecorder(
-        stream,
-        mimeType ? { mimeType } : undefined,
-      );
-      const chunks: Blob[] = [];
-      let size = 0;
-      recorderRef.current = recorder;
-      recorder.ondataavailable = (event) => {
-        if (generation !== generationRef.current) return;
-        if (event.data.size) {
-          chunks.push(event.data);
-          size += event.data.size;
-        }
-        if (size >= MAX_AUDIO_BYTES) stopAndTranscribe();
-      };
-      recorder.onerror = () => {
-        if (generation !== generationRef.current) return;
-        cancel();
-        callbacksRef.current.onError(
-          "Audio recording failed. Check your microphone and try again.",
-        );
-      };
-      recorder.onstop = () => {
-        for (const track of stream?.getTracks() ?? []) track.stop();
-        if (generation !== generationRef.current) return;
-        stopTimer();
+      flushTimerRef.current = window.setTimeout(() => {
+        flushTimerRef.current = null;
+        if (
+          speechRef.current !== speech ||
+          speech.generation !== generationRef.current
+        )
+          return;
+        speechRef.current = null;
+        const captured = speech.turn.stop();
+        speech.input.close();
+        for (const track of streamRef.current?.getTracks() ?? []) track.stop();
         streamRef.current = null;
-        recorderRef.current = null;
         setSeconds(0);
-        const blob = new Blob(chunks, {
-          type: recorder.mimeType || mimeType || "audio/webm",
-        });
+        if (!captured.heard || captured.voicedMs < minimumSpeechMs) {
+          changeStatus("idle");
+          callbacksRef.current.onError(
+            captured.heard
+              ? "No speech was detected. Try recording again."
+              : cannotHearMessage,
+          );
+          return;
+        }
+        const blob = encodeWav(captured.audio);
         if (!blob.size || blob.size > MAX_AUDIO_BYTES) {
           changeStatus("idle");
           callbacksRef.current.onError(
@@ -218,9 +221,106 @@ export function useDictation({
           return;
         }
         audioRef.current = blob;
-        void transcribe(blob, generation);
-      };
-      recorder.start(1000);
+        void transcribe(blob, speech.generation);
+      }, MANUAL_FLUSH_MS);
+      return;
+    }
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      changeStatus("transcribing");
+      recorder.stop();
+    }
+  }, [changeStatus, stopTimer, transcribe]);
+
+  const start = useCallback(async () => {
+    if (!supported || statusRef.current !== "idle") return;
+    const generation = ++generationRef.current;
+    changeStatus("requesting");
+    let stream: MediaStream | null = null;
+    try {
+      // Dictation uses the fixed keyless service, independently of chat settings.
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (generation !== generationRef.current) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+      streamRef.current = stream;
+
+      if (speechCaptureSupported()) {
+        const track = stream.getAudioTracks()[0];
+        if (!track) throw new Error("The microphone provided no audio track.");
+        const input = await createSpeechInput(track, {
+          onSilentInput: () => {
+            if (generation === generationRef.current) {
+              callbacksRef.current.onError(silentMicrophoneMessage);
+            }
+          },
+        });
+        if (generation !== generationRef.current) {
+          input.close();
+          for (const t of stream.getTracks()) t.stop();
+          return;
+        }
+        void input.resume().catch(() => {});
+        const turn = input.beginTurn("manual");
+        speechRef.current = { input, turn, generation };
+      } else {
+        const mimeType = MIME_CANDIDATES.find((type) =>
+          MediaRecorder.isTypeSupported(type),
+        );
+        const recorder = new MediaRecorder(
+          stream,
+          mimeType ? { mimeType } : undefined,
+        );
+        const chunks: Blob[] = [];
+        let size = 0;
+        recorderRef.current = recorder;
+        recorder.ondataavailable = (event) => {
+          if (generation !== generationRef.current) return;
+          if (event.data.size) {
+            chunks.push(event.data);
+            size += event.data.size;
+          }
+          if (size >= MAX_AUDIO_BYTES) stopAndTranscribe();
+        };
+        recorder.onerror = () => {
+          if (generation !== generationRef.current) return;
+          cancel();
+          callbacksRef.current.onError(
+            "Audio recording failed. Check your microphone and try again.",
+          );
+        };
+        recorder.onstop = () => {
+          for (const track of stream?.getTracks() ?? []) track.stop();
+          if (generation !== generationRef.current) return;
+          stopTimer();
+          streamRef.current = null;
+          recorderRef.current = null;
+          setSeconds(0);
+          const blob = new Blob(chunks, {
+            type: recorder.mimeType || mimeType || "audio/webm",
+          });
+          if (!blob.size || blob.size > MAX_AUDIO_BYTES) {
+            changeStatus("idle");
+            callbacksRef.current.onError(
+              blob.size
+                ? "Recording exceeds the 25 MB limit. Try a shorter dictation."
+                : "No audio was recorded. Try again.",
+            );
+            return;
+          }
+          audioRef.current = blob;
+          void transcribe(blob, generation);
+        };
+        recorder.start(1000);
+      }
+
       setSeconds(0);
       changeStatus("recording");
       const startedAt = Date.now();

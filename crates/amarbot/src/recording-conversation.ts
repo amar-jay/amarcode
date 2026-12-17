@@ -2,15 +2,24 @@ import type {
   VoiceConversation,
   VoiceConversationOptions,
 } from "./conversation";
-import type { VoiceTurnEvent } from "./protocol";
+import type { SpeechSource, VoiceTurnEvent } from "./protocol";
 import { createSpokenReplyFormatter } from "./spoken-reply";
 import {
-  createVoiceActivityInput,
+  createSpeechInput,
+  encodeWav,
+  type SpeechInput,
+  type SpeechInputOptions,
+  type SpeechTurn,
+} from "./speech-input";
+import {
+  cannotHearMessage,
   maxTurnMs,
+  minimumSpeechMs,
   noSpeechMessage,
-  turnHasSpeech,
+  silentMicrophoneMessage,
   turnLimitMessage,
-} from "./voice-activity";
+  type VoiceActivityOptions,
+} from "./speech-turns";
 
 const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
   "reply",
@@ -28,13 +37,8 @@ const deliveredPhases = new Set<VoiceTurnEvent["phase"]>([
   ...terminalPhases,
 ]);
 
-export function recordingMimeType() {
-  if (typeof MediaRecorder !== "function" || typeof AudioContext !== "function")
-    return;
-  return ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find(
-    (type) => MediaRecorder.isTypeSupported(type),
-  );
-}
+/** Lets the last words of a push-to-talk turn reach the capture buffer. */
+const manualFlushMs = 120;
 
 interface RecordingOptions extends Pick<
   VoiceConversationOptions,
@@ -46,6 +50,13 @@ interface RecordingOptions extends Pick<
   | "onHandsFreeError"
   | "announceRequest"
 > {
+  voiceActivity?: VoiceActivityOptions;
+  /** Creates the speech input; tests replace the Web Audio capture. */
+  speechInput?: (
+    microphone: MediaStreamTrack,
+    options: SpeechInputOptions,
+  ) => Promise<SpeechInput>;
+  /** Receives each turn's speech as 16 kHz mono WAV. */
   submit(
     id: string,
     audio: Blob,
@@ -54,16 +65,23 @@ interface RecordingOptions extends Pick<
   ): Promise<void>;
 }
 
-export function connectRecordingConversation(
+export async function connectRecordingConversation(
   options: RecordingOptions,
-): VoiceConversation {
+): Promise<VoiceConversation> {
   options.signal?.throwIfAborted();
-  const supportedFormat = recordingMimeType();
-  if (!supportedFormat)
-    throw new Error("This window cannot record Amarbot audio.");
-  const mimeType = supportedFormat;
-  const activity = createVoiceActivityInput(options.microphone, {});
-  const stream = new MediaStream([activity.outgoing]);
+  const activity = await (options.speechInput ?? createSpeechInput)(
+    options.microphone,
+    {
+      ...options.voiceActivity,
+      onSilentInput: () => {
+        if (!closed) options.onControlError?.(silentMicrophoneMessage);
+      },
+    },
+  );
+  if (options.signal?.aborted) {
+    activity.close();
+    options.signal.throwIfAborted();
+  }
   let closed = false;
   let muted = false;
   let handsFree = false;
@@ -71,12 +89,13 @@ export function connectRecordingConversation(
   let active: Turn | undefined;
   type Turn = {
     id: string;
-    recorder: MediaRecorder;
+    source: SpeechSource;
+    speech: SpeechTurn;
+    /** Upload the captured speech, or report why there is none. */
+    send(): void;
     cancel: AbortController;
     timer?: ReturnType<typeof setTimeout>;
     finishing: boolean;
-    meter: ReturnType<typeof activity.meter>;
-    silent?: boolean;
     /** Set once speaking ends; the recording then only needs delivery. */
     captured: boolean;
     /** Settles when the prompt reaches the daemon or the turn ends. */
@@ -148,10 +167,9 @@ export function connectRecordingConversation(
     const turn = active;
     active = undefined;
     if (!turn) return;
-    turn.meter.stop();
+    turn.speech.stop();
     clearTimeout(turn.timer);
     turn.cancel.abort();
-    if (turn.recorder.state !== "inactive") turn.recorder.stop();
     options.onTurn?.({
       type: "turn",
       turnId: turn.id,
@@ -186,27 +204,24 @@ export function connectRecordingConversation(
 
   function finishSpeaking() {
     const turn = active;
-    if (!turn || turn.finishing || turn.recorder.state !== "recording") return;
+    if (!turn || turn.finishing) return;
     turn.finishing = true;
     turn.captured = true;
     flushHeld();
     clearTimeout(turn.timer);
-    // Skip uploading silence; Whisper invents phrases such as "Thank you."
-    turn.silent = turnHasSpeech(turn.meter.stop()) === false;
-    // Allow the last speech to leave the pre-roll delay before stopping.
-    turn.timer = setTimeout(() => {
-      if (
-        (active === turn || turn.detached) &&
-        turn.recorder.state === "recording"
-      )
-        turn.recorder.stop();
-    }, activity.delayMs);
+    // Hands-free turns end after trailing silence; push-to-talk turns wait
+    // briefly for the last words to arrive from the microphone.
+    turn.timer = setTimeout(
+      () => {
+        if (active === turn || turn.detached) turn.send();
+      },
+      turn.source === "manual" ? manualFlushMs : 0,
+    );
   }
 
-  function startSpeaking() {
+  function startSpeaking(source: SpeechSource = "manual") {
     if (closed || muted) throw new Error("Amarbot cannot open the microphone.");
-    if (active?.recorder.state === "recording" && !active.finishing)
-      return active.id;
+    if (active && !active.finishing) return active.id;
     // New speech interrupts replies already under way, but not prompts that
     // have yet to reach the daemon; those keep their spoken order.
     silenceBackground(false);
@@ -215,10 +230,6 @@ export function connectRecordingConversation(
     void activity
       .resume()
       .catch((error: unknown) => options.onControlError?.(String(error)));
-    const recorder = new MediaRecorder(stream, {
-      mimeType,
-      audioBitsPerSecond: 64_000,
-    });
     let resolveDelivered = () => {};
     const delivered = new Promise<void>(
       (resolve) => (resolveDelivered = resolve),
@@ -229,10 +240,11 @@ export function connectRecordingConversation(
     };
     const turn: Turn = {
       id: crypto.randomUUID(),
-      recorder,
+      source,
+      speech: activity.beginTurn(source),
       cancel: new AbortController(),
       finishing: false,
-      meter: activity.meter(),
+      send: () => {},
       captured: false,
       delivered,
       settled: false,
@@ -244,7 +256,6 @@ export function connectRecordingConversation(
     const speakable = createSpokenReplyFormatter();
     let streamed = false;
     let spoke = false;
-    const chunks: Blob[] = [];
     const id = turn.id;
     const emit = (event: VoiceTurnEvent) => {
       if (event.turnId !== id) return;
@@ -290,9 +301,8 @@ export function connectRecordingConversation(
       }
       if (terminalPhases.has(event.phase)) {
         clearTimeout(turn.timer);
-        turn.meter.stop();
+        if (!turn.captured) turn.speech.stop();
         active = undefined;
-        if (recorder.state !== "inactive") recorder.stop();
         // Cut this turn's partial reply; a detached turn's reply may be playing.
         if (event.phase !== "reply" && spoke) haltPlayback();
         flushHeld();
@@ -301,19 +311,15 @@ export function connectRecordingConversation(
     };
     const fail = (text: string) =>
       emit({ type: "turn", turnId: id, phase: "error", elapsedMs: 0, text });
-    recorder.ondataavailable = ({ data }) => {
-      if (data.size) chunks.push(data);
-    };
-    recorder.onerror = () => fail("Could not record this voice turn.");
-    recorder.onstop = () => {
-      if (active !== turn && !turn.detached) return turn.settle();
-      const audio = new Blob(chunks, {
-        type: (recorder.mimeType || mimeType).split(";")[0],
-      });
-      if (!audio.size || turn.silent) {
+    turn.send = () => {
+      const captured = turn.speech.stop();
+      // Never upload a turn without detected speech: Whisper turns silence
+      // and noise into phrases such as "Thank you."
+      if (!captured.heard || captured.voicedMs < minimumSpeechMs) {
         turn.settle();
-        return fail(audio.size ? noSpeechMessage : "No audio was recorded.");
+        return fail(captured.heard ? noSpeechMessage : cannotHearMessage);
       }
+      const audio = encodeWav(captured.audio);
       emit({ type: "turn", turnId: id, phase: "transcribing", elapsedMs: 0 });
       void (previous ?? Promise.resolve())
         .then(() => {
@@ -326,7 +332,6 @@ export function connectRecordingConversation(
         })
         .finally(() => turn.settle());
     };
-    recorder.start();
     active = turn;
     playbackMuted = false;
     turn.timer = setTimeout(() => {
@@ -335,7 +340,7 @@ export function connectRecordingConversation(
       // new turn, which the detached part precedes.
       finishSpeaking();
       try {
-        startSpeaking();
+        startSpeaking(source);
         options.onControlError?.(turnLimitMessage);
       } catch (error) {
         options.onControlError?.(String(error));
@@ -353,7 +358,7 @@ export function connectRecordingConversation(
       handsFree = enabled;
       if (!enabled) {
         activity.stop();
-        finishSpeaking();
+        if (active?.source === "voice_activity") finishSpeaking();
         return;
       }
       try {
@@ -361,8 +366,8 @@ export function connectRecordingConversation(
           (boundary) => {
             if (closed || muted || !handsFree) return;
             try {
-              if (boundary === "started") startSpeaking();
-              else finishSpeaking();
+              if (boundary === "started") startSpeaking("voice_activity");
+              else if (active?.source === "voice_activity") finishSpeaking();
             } catch (error) {
               handsFree = false;
               activity.stop();
@@ -379,8 +384,7 @@ export function connectRecordingConversation(
     setMicrophoneMuted(next) {
       muted = next;
       activity.setMuted(next);
-      if (next && active && active.recorder.state !== "inactive")
-        interruptResponse();
+      if (next && active && !active.captured) interruptResponse();
     },
     stopPlayback,
     stopAgent: () => undefined,

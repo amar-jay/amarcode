@@ -140,7 +140,7 @@ describe("runBrowserVoiceTurn", () => {
   });
 
   it("never prompts the agent with Whisper's silence filler", async () => {
-    scriptDaemon("Thank you.", []);
+    scriptDaemon("Thanks for watching!", []);
     const events = await run();
     expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
     expect(events).toEqual([

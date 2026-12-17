@@ -12,7 +12,7 @@ bun run app:dev
 
 `scripts/prepare-desktop-daemon.ts` builds the Pion peer as a bundled sidecar (Go is required). The desktop app starts it on the first **Start voice**, on an ephemeral loopback port with a per-launch token, and relays the WebRTC offer through the `amarbot_offer` command. The peer exits when the app does. It uses the desktop app's `AMARCODE_DAEMON_ADDR`.
 
-Desktop webviews can use WebRTC or submit completed `MediaRecorder` recordings through the native app. The recording path requires Web Audio and a supported recording format. The panel disables **Start voice** and explains the limitation when neither path is available.
+Desktop webviews can use WebRTC or submit completed 16 kHz mono WAV recordings through the native app. Both paths capture microphone audio in an `AudioWorklet` and run the bundled TEN VAD WebAssembly speech detector locally, so turns without detected speech are never uploaded. The panel disables **Start voice** and explains the limitation when Web Audio (`AudioWorklet`) or WebAssembly is unavailable.
 
 Spoken replies stream from Amarcode's gateway (`/v1/audio/speech`, `qwen/qwen-audio-3.1-tts-flash`) as 24 kHz PCM through `createStreamingSpeechPlayback`, which plays audio as it arrives and requests the next sentence while the current one plays. If the gateway fails, the rest of the turn falls back to browser speech synthesis, and the gateway is skipped for a minute. On Linux webviews without speech synthesis, the fallback synthesizes replies locally using FFmpeg with the `flite` filter and its English `slt` voice. FFmpeg must be installed on the desktop host for this fallback.
 
@@ -46,7 +46,11 @@ import {
 
 async function startVoice() {
   const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true },
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
   });
   try {
     const microphone = stream.getAudioTracks()[0];
@@ -74,11 +78,11 @@ async function startVoice() {
 }
 ```
 
-Call `startSpeaking()` and `finishSpeaking()` for push-to-talk. For hands-free mode, call `await conversation.setHandsFreeEnabled(true)` from a user interaction after connecting. The browser detects sustained speech and closes the turn after a quiet interval. Starting a new turn stops playback immediately. Call `setHandsFreeEnabled(false)` to return to manual operation.
+Call `startSpeaking()` and `finishSpeaking()` for push-to-talk. For hands-free mode, call `await conversation.setHandsFreeEnabled(true)` from a user interaction after connecting. The browser detects speech with TEN VAD and closes the turn after ~800 ms of silence by default. Starting a new turn stops playback immediately. Call `setHandsFreeEnabled(false)` to return to manual operation.
 
 Passing an `AbortSignal` lets the host end the voice session during setup or after connecting. A failed connection or closed control channel also stops playback and releases Amarbot's outgoing track. The host owns the original microphone track and can use `onDisconnect` to release it after unexpected transport loss.
 
-Hands-free detection runs in the browser. The outgoing microphone track stays muted between turns. A 160 ms local audio delay preserves the beginning of speech while the detector confirms a new turn. Playback raises the activation threshold when the playback adapter reports active speech. The browser's microphone echo cancellation still matters when using speakers. Amarbot captures Opus RTP while the turn is open, accepts a short media tail, and sends in-memory Ogg audio to the daemon's transcription RPC. The transcript becomes an ordinary prompt in the configured chat. The browser begins speaking complete sentences as the agent produces them. Playback reads link labels and points you to fenced code in the chat, where the full Markdown remains available. An older daemon falls back to speaking the completed reply. Without chat and agent configuration, the Go command runs the transport scaffold.
+Speech detection runs locally in the browser using an `AudioWorklet` downsampling to 16 kHz mono PCM and the vendored TEN VAD WebAssembly model (`vendor/ten-vad`). Both hands-free and push-to-talk turns are checked for real speech before upload; if the microphone delivers no audio or only digital silence, Amarbot reports it and uploads nothing. Recorded turns trim leading and trailing silence to the speech plus a 300 ms margin before encoding WAV. On WebRTC, the outgoing microphone track stays muted between turns and uses a 160 ms local delay line to preserve speech onset while the detector confirms a new turn. During reply playback, voice barge-in requires more confident speech and defaults to off when the microphone track does not report echo cancellation. Amarbot captures Opus RTP while a WebRTC turn is open, accepts a short media tail, and sends in-memory Ogg audio to the daemon's transcription RPC. The transcript becomes an ordinary prompt in the configured chat. The browser begins speaking complete sentences as the agent produces them. Playback reads link labels and points you to fenced code in the chat, where the full Markdown remains available. An older daemon falls back to speaking the completed reply. Without chat and agent configuration, the Go command runs the transport scaffold.
 
 ## Media and turn control
 
@@ -117,4 +121,4 @@ cargo test -p amarcode-daemon --test vertical_slice create_chat_prompt_store_and
 bun test crates/amarbot/tests
 ```
 
-With Playwright Chromium installed, `bun run --cwd crates/amarbot test:browser` exercises the actual browser Web Audio and WebRTC input path. It generates a test tone and checks hands-free start, mute, unmute, and end detection between two browser peers. The fixture uses neither a microphone nor the daemon.
+With Playwright Chromium installed, `bun run --cwd crates/amarbot test:browser` exercises the actual browser `AudioWorklet`, TEN VAD WebAssembly model, WebRTC, and WAV recording paths. It feeds synthesized speech audio and checks hands-free start, mute, unmute, barge-in, push-to-talk, and end detection. The fixture uses neither a microphone nor the daemon.

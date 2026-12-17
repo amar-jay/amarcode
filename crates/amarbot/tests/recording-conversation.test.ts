@@ -1,12 +1,19 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { VoiceTurnEvent } from "../src/protocol";
 import { connectRecordingConversation } from "../src/recording-conversation";
-import { maxTurnMs, turnLimitMessage } from "../src/voice-activity";
+import type {
+  SpeechInput,
+  SpeechInputOptions,
+  SpeechTurnResult,
+} from "../src/speech-input";
+import {
+  cannotHearMessage,
+  maxTurnMs,
+  noSpeechMessage,
+  silentMicrophoneMessage,
+  turnLimitMessage,
+} from "../src/speech-turns";
 
-/** Browser audio stand-ins: a speaking microphone and an instant recorder. */
-const globals = ["AudioContext", "MediaStream", "MediaRecorder"] as const;
-const prior = new Map<string, PropertyDescriptor | undefined>();
-const node = () => ({ connect: (next: unknown) => next, disconnect() {} });
 const microphone = {
   enabled: true,
   muted: false,
@@ -14,84 +21,68 @@ const microphone = {
   stop() {},
 } as unknown as MediaStreamTrack;
 
-beforeEach(() => {
-  for (const name of globals)
-    prior.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-  const define = (name: string, value: unknown) =>
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-  define(
-    "MediaStream",
-    class {
-      constructor(readonly tracks: unknown[] = []) {}
-    },
-  );
-  define(
-    "AudioContext",
-    class {
-      state = "running";
-      currentTime = 0;
-      async resume() {}
-      async close() {}
-      createMediaStreamSource = node;
-      createGain = () => ({ ...node(), gain: { setValueAtTime() {} } });
-      createDelay = () => ({ ...node(), delayTime: { value: 0 } });
-      createMediaStreamDestination = () => ({
-        ...node(),
-        stream: { getAudioTracks: () => [microphone] },
-      });
-      createAnalyser = () => ({
-        ...node(),
-        fftSize: 32,
-        getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0.05),
-      });
-    },
-  );
-  define(
-    "MediaRecorder",
-    class {
-      static isTypeSupported = (type: string) =>
-        type === "audio/webm;codecs=opus";
-      state: RecordingState = "inactive";
-      mimeType = "audio/webm;codecs=opus";
-      ondataavailable?: (event: { data: Blob }) => void;
-      onstop?: () => void;
-      onerror?: () => void;
-      start() {
-        this.state = "recording";
-      }
-      stop() {
-        this.state = "inactive";
-        this.ondataavailable?.({ data: new Blob(["audio"]) });
-        this.onstop?.();
-      }
-    },
-  );
-});
-
-afterEach(() => {
-  for (const name of globals) {
-    const descriptor = prior.get(name);
-    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-    else Reflect.deleteProperty(globalThis, name);
-  }
-});
-
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Submission {
   id: string;
+  audio: Blob;
   signal: AbortSignal;
   emit(event: VoiceTurnEvent): void;
   finish(): void;
 }
 
-function recordingHarness() {
+async function recordingHarness(
+  nextResult: () => SpeechTurnResult = () => ({
+    heard: true,
+    voicedMs: 320,
+    audio: new Int16Array([0, 1000, -1000, 500]),
+  }),
+) {
   const submissions: Submission[] = [];
   const turns: VoiceTurnEvent[] = [];
   const notices: string[] = [];
   const spoken: string[] = [];
-  const conversation = connectRecordingConversation({
+  let onSilentInput: (() => void) | undefined;
+  let muted = false;
+  let onBoundary: ((phase: "started" | "ended") => void) | undefined;
+
+  const speechInput = async (
+    _mic: MediaStreamTrack,
+    options: SpeechInputOptions,
+  ): Promise<SpeechInput> => {
+    onSilentInput = options.onSilentInput;
+    return {
+      delayMs: 0,
+      async resume() {},
+      setMuted(next) {
+        muted = next;
+      },
+      async start(cb) {
+        onBoundary = cb;
+      },
+      stop() {
+        onBoundary = undefined;
+      },
+      beginTurn() {
+        let open = true;
+        return {
+          stop() {
+            if (!open)
+              return { heard: false, voicedMs: 0, audio: new Int16Array(0) };
+            open = false;
+            return nextResult();
+          },
+        };
+      },
+      close() {
+        onBoundary = undefined;
+      },
+    };
+  };
+
+  const conversation = await connectRecordingConversation({
     microphone,
+    speechInput,
     playback: {
       play: (text) => spoken.push(text),
       enqueue: (text) => spoken.push(text),
@@ -99,23 +90,20 @@ function recordingHarness() {
     },
     onTurn: (event) => turns.push(event),
     onControlError: (message) => notices.push(message),
-    submit: (id, _audio, signal, emit) =>
+    submit: (id, audio, signal, emit) =>
       new Promise<void>((finish) =>
-        submissions.push({ id, signal, emit, finish }),
+        submissions.push({ id, audio, signal, emit, finish }),
       ),
   });
-  /** Hold Talk long enough to pass the speech meter. */
-  async function talk() {
-    const id = conversation.startSpeaking();
-    await wait(200);
-    return id;
+  /** Start a manual turn. */
+  function talk() {
+    return conversation.startSpeaking();
   }
-  /** Speak, then release Talk. */
+  /** Speak, then release Talk and wait for the manual flush delay. */
   async function speak() {
-    const id = await talk();
+    const id = talk();
     conversation.finishSpeaking();
-    // The recorder stops after the 160 ms pre-roll delay.
-    await wait(220);
+    await wait(160);
     return id;
   }
   const phase = (event: Partial<VoiceTurnEvent> & { turnId: string }) => ({
@@ -133,13 +121,18 @@ function recordingHarness() {
     talk,
     speak,
     phase,
+    isMuted: () => muted,
+    triggerSilentInput: () => onSilentInput?.(),
+    triggerBoundary: (boundary: "started" | "ended") => onBoundary?.(boundary),
   };
 }
 
 test("new speech keeps a turn that has not reached the daemon and orders the prompts", async () => {
-  const { conversation, submissions, turns, speak, phase } = recordingHarness();
+  const { conversation, submissions, turns, speak, phase } =
+    await recordingHarness();
   const first = await speak();
   expect(submissions.map((s) => s.id)).toEqual([first]);
+  expect(submissions[0]!.audio.type).toBe("audio/wav");
 
   const second = await speak();
   const [earlier] = submissions;
@@ -162,9 +155,9 @@ test("new speech keeps a turn that has not reached the daemon and orders the pro
 
 test("speaks a detached reply after the user finishes the newer turn", async () => {
   const { conversation, submissions, spoken, talk, speak, phase } =
-    recordingHarness();
+    await recordingHarness();
   const first = await speak();
-  await talk();
+  talk();
   const earlier = submissions[0]!;
   earlier.emit(phase({ turnId: first, phase: "agent_started" }));
   earlier.emit(
@@ -186,7 +179,7 @@ test("speaks a detached reply after the user finishes the newer turn", async () 
 
 test("new speech interrupts a detached reply that is under way", async () => {
   const { conversation, submissions, spoken, speak, phase } =
-    recordingHarness();
+    await recordingHarness();
   const first = await speak();
   await speak();
   const earlier = submissions[0]!;
@@ -204,7 +197,7 @@ test("new speech interrupts a detached reply that is under way", async () => {
 
 test("silencing replies mutes a detached turn but still delivers its prompt", async () => {
   const { conversation, submissions, spoken, speak, phase } =
-    recordingHarness();
+    await recordingHarness();
   const first = await speak();
   await speak();
   const earlier = submissions[0]!;
@@ -218,7 +211,8 @@ test("silencing replies mutes a detached turn but still delivers its prompt", as
 });
 
 test("new speech still interrupts a turn whose prompt already reached the daemon", async () => {
-  const { conversation, submissions, turns, speak, phase } = recordingHarness();
+  const { conversation, submissions, turns, speak, phase } =
+    await recordingHarness();
   const first = await speak();
   submissions[0]!.emit(phase({ turnId: first, phase: "agent_started" }));
 
@@ -232,12 +226,41 @@ test("new speech still interrupts a turn whose prompt already reached the daemon
 });
 
 test("closing voice cancels a detached turn", async () => {
-  const { conversation, submissions, speak } = recordingHarness();
+  const { conversation, submissions, speak } = await recordingHarness();
   await speak();
   conversation.startSpeaking();
   expect(submissions[0]!.signal.aborted).toBe(false);
   conversation.close();
   expect(submissions[0]!.signal.aborted).toBe(true);
+});
+
+test("never uploads a turn with no speech or an unheard microphone", async () => {
+  let result: SpeechTurnResult = {
+    heard: true,
+    voicedMs: 0,
+    audio: new Int16Array(0),
+  };
+  const { conversation, submissions, turns, notices, speak, triggerSilentInput } =
+    await recordingHarness(() => result);
+
+  await speak();
+  expect(submissions).toHaveLength(0);
+  expect(turns.at(-1)).toMatchObject({
+    phase: "error",
+    text: noSpeechMessage,
+  });
+
+  result = { heard: false, voicedMs: 0, audio: new Int16Array(0) };
+  await speak();
+  expect(submissions).toHaveLength(0);
+  expect(turns.at(-1)).toMatchObject({
+    phase: "error",
+    text: cannotHearMessage,
+  });
+
+  triggerSilentInput();
+  expect(notices).toEqual([silentMicrophoneMessage]);
+  conversation.close();
 });
 
 test("at the time limit, sends the turn so far and keeps listening in a new one", async () => {
@@ -252,21 +275,19 @@ test("at the time limit, sends the turn so far and keeps listening in a new one"
   }) as typeof setTimeout;
   try {
     const { conversation, submissions, notices, turns, phase } =
-      recordingHarness();
+      await recordingHarness();
     const first = conversation.startSpeaking();
-    await wait(200);
     limit!();
     const second = turns.at(-1)!.turnId;
     expect(second).not.toBe(first);
     expect(turns.at(-1)!.phase).toBe("listening");
     expect(notices).toEqual([turnLimitMessage]);
-    await wait(220);
+    await wait(160);
     expect(submissions.map((s) => s.id)).toEqual([first]);
 
     // The user keeps talking, then stops; the continuation follows the first part.
-    await wait(200);
     conversation.finishSpeaking();
-    await wait(220);
+    await wait(160);
     expect(submissions).toHaveLength(1);
     submissions[0]!.emit(phase({ turnId: first, phase: "agent_queued" }));
     await wait(0);

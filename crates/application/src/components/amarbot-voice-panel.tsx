@@ -36,7 +36,7 @@ import {
   connectRecordingConversation,
   createBrowserSpeechPlayback,
   createStreamingSpeechPlayback,
-  recordingMimeType,
+  speechCaptureSupported,
   VoiceOfferError,
   type VoiceConversation,
   type VoiceOfferExchange,
@@ -451,7 +451,11 @@ export function AmarbotVoicePanel({
         throw new Error("This window cannot access a microphone.");
       }
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
       });
       session.stream = stream;
       if (attempt.current !== session) {
@@ -583,7 +587,7 @@ export function AmarbotVoicePanel({
         },
       };
       const conversation = useRecording
-        ? connectRecordingConversation({
+        ? await connectRecordingConversation({
             ...options,
             async submit(turnId, blob, signal, emit) {
               if (browserTurns) {
@@ -670,13 +674,16 @@ export function AmarbotVoicePanel({
     const conversation = session?.conversation;
     if (!conversation || microphoneMuted) return;
     setError("");
+    const stopping = recording;
+    setRecording(!stopping);
+    setPhase(stopping ? "transcribing" : "listening");
     try {
-      if (recording) conversation.finishSpeaking();
+      if (stopping) conversation.finishSpeaking();
       else conversation.startSpeaking();
-      setRecording(!recording);
-      setPhase(recording ? "transcribing" : "listening");
     } catch {
       if (attempt.current === session) {
+        setRecording(stopping);
+        setPhase("ready");
         setError("Could not send microphone controls. Reconnect to Amarbot.");
       }
     }
@@ -1017,10 +1024,8 @@ export function AmarbotVoicePanel({
 }
 
 function voiceUnsupportedReason(): string | undefined {
-  // Desktop streams over its local WebRTC peer; every other host records turns.
-  const canStream = isTauri() && typeof RTCPeerConnection === "function";
-  if (!canStream && !recordingMimeType()) {
-    return "Voice is unavailable here because this window cannot record microphone audio.";
+  if (!speechCaptureSupported()) {
+    return "Voice is unavailable here because this window cannot run Amarbot's speech detection.";
   }
   if (!navigator.mediaDevices?.getUserMedia) {
     return window.isSecureContext

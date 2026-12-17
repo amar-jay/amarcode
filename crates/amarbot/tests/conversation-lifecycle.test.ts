@@ -2,7 +2,17 @@ import { expect, test } from "bun:test";
 import { connectVoiceConversation } from "../src/conversation";
 import type { VoiceTurnTiming } from "../src/conversation";
 import { VoiceOfferError } from "../src/peer";
-import { turnLimitMessage } from "../src/voice-activity";
+import type {
+  SpeechInput,
+  SpeechInputOptions,
+  SpeechTurnResult,
+} from "../src/speech-input";
+import {
+  cannotHearMessage,
+  noSpeechMessage,
+  silentMicrophoneMessage,
+  turnLimitMessage,
+} from "../src/speech-turns";
 
 class Microphone {
   readonly kind = "audio";
@@ -601,60 +611,30 @@ test("a paused voice prompt can be cancelled before the agent starts", async () 
   });
 });
 
-/** Web Audio stand-in whose microphone level the test controls. */
-function withAudioLevel(state: AudioContextState = "running") {
-  const audio = { level: 0 };
-  const node = () => ({
-    connect: (next: unknown) => next,
-    disconnect() {},
-  });
-  const priorContext = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "AudioContext",
-  );
-  const priorStream = Object.getOwnPropertyDescriptor(
-    globalThis,
-    "MediaStream",
-  );
-  Object.defineProperty(globalThis, "MediaStream", {
-    configurable: true,
-    value: class {
-      constructor(readonly tracks: unknown[] = []) {}
-    },
-  });
-  Object.defineProperty(globalThis, "AudioContext", {
-    configurable: true,
-    value: class {
-      state = state;
-      currentTime = 0;
-      async resume() {}
-      async close() {}
-      createMediaStreamSource = node;
-      createGain = () => ({ ...node(), gain: { setValueAtTime() {} } });
-      createDelay = () => ({ ...node(), delayTime: { value: 0 } });
-      createMediaStreamDestination = () => ({
-        ...node(),
-        stream: { getAudioTracks: () => [new Microphone()] },
-      });
-      createAnalyser = () => ({
-        ...node(),
-        fftSize: 32,
-        getFloatTimeDomainData: (samples: Float32Array) =>
-          samples.fill(audio.level),
-      });
-    },
-  });
-  return {
-    audio,
-    restore() {
-      for (const [name, prior] of [
-        ["AudioContext", priorContext],
-        ["MediaStream", priorStream],
-      ] as const) {
-        if (prior) Object.defineProperty(globalThis, name, prior);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
+function fakeSpeechInput(
+  nextResult: () => SpeechTurnResult,
+  captureSilentCallback?: (cb: (() => void) | undefined) => void,
+) {
+  return async (
+    _microphone: MediaStreamTrack,
+    options: SpeechInputOptions,
+  ): Promise<SpeechInput> => {
+    captureSilentCallback?.(options.onSilentInput);
+    const outgoing = new Microphone();
+    return {
+      outgoing: outgoing as unknown as MediaStreamTrack,
+      delayMs: 10,
+      async resume() {},
+      setMuted() {},
+      async start() {},
+      stop() {},
+      beginTurn() {
+        return { stop: nextResult };
+      },
+      close() {
+        outgoing.stop();
+      },
+    };
   };
 }
 
@@ -663,62 +643,64 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 for (const scenario of [
   {
     name: "a silent push-to-talk turn is discarded before upload",
-    level: 0,
-    state: "running",
+    result: { heard: true, voicedMs: 0, audio: new Int16Array(0) },
     uploads: false,
+    expectedError: noSpeechMessage,
   },
   {
     name: "a spoken push-to-talk turn is sent for transcription",
-    level: 0.2,
-    state: "running",
+    result: { heard: true, voicedMs: 320, audio: new Int16Array([1000]) },
     uploads: true,
+    expectedError: undefined,
   },
   {
-    name: "a turn the meter cannot observe is still sent",
-    level: 0,
-    state: "suspended",
-    uploads: true,
+    name: "a turn the detector could not hear is not blindly uploaded",
+    result: { heard: false, voicedMs: 0, audio: new Int16Array(0) },
+    uploads: false,
+    expectedError: cannotHearMessage,
   },
 ] as const) {
   test(scenario.name, async () => {
-    const audioLevel = withAudioLevel(scenario.state);
-    try {
-      await withPeer(async (getPeer) => {
-        const events: { phase: string; text?: string }[] = [];
-        const conversation = await connectVoiceConversation({
-          microphone: new Microphone() as unknown as MediaStreamTrack,
-          offerUrl: "/amarbot/offer",
-          handsFree: true,
-          onTurn: (event) => events.push(event),
-        });
-        audioLevel.audio.level = scenario.level;
-        const turnId = conversation.startSpeaking();
-        await wait(200);
-        conversation.finishSpeaking();
-        await wait(250);
-        const sent = getPeer().channel.sent as Record<string, unknown>[];
-        const ended = sent.some(
-          (message) =>
-            message.type === "speech" &&
-            message.phase === "ended" &&
-            message.turnId === turnId,
-        );
-        expect(ended).toBe(scenario.uploads);
-        if (!scenario.uploads) {
-          expect(sent.at(-1)).toMatchObject({
-            type: "interrupt",
-            targetId: turnId,
-          });
-          expect(events.at(-1)).toMatchObject({
-            phase: "error",
-            text: expect.stringContaining("No speech detected"),
-          });
-        }
-        conversation.close();
+    await withPeer(async (getPeer) => {
+      const events: { phase: string; text?: string }[] = [];
+      const notices: string[] = [];
+      let triggerSilent: (() => void) | undefined;
+      const conversation = await connectVoiceConversation({
+        microphone: new Microphone() as unknown as MediaStreamTrack,
+        offerUrl: "/amarbot/offer",
+        handsFree: true,
+        speechInput: fakeSpeechInput(
+          () => scenario.result,
+          (cb) => (triggerSilent = cb),
+        ),
+        onTurn: (event) => events.push(event),
+        onControlError: (message) => notices.push(message),
       });
-    } finally {
-      audioLevel.restore();
-    }
+      const turnId = conversation.startSpeaking();
+      conversation.finishSpeaking();
+      await wait(30);
+      const sent = getPeer().channel.sent as Record<string, unknown>[];
+      const ended = sent.some(
+        (message) =>
+          message.type === "speech" &&
+          message.phase === "ended" &&
+          message.turnId === turnId,
+      );
+      expect(ended).toBe(scenario.uploads);
+      if (!scenario.uploads) {
+        expect(sent.at(-1)).toMatchObject({
+          type: "interrupt",
+          targetId: turnId,
+        });
+        expect(events.at(-1)).toMatchObject({
+          phase: "error",
+          text: scenario.expectedError,
+        });
+      }
+      triggerSilent?.();
+      expect(notices).toEqual([silentMicrophoneMessage]);
+      conversation.close();
+    });
   });
 }
 

@@ -20,24 +20,43 @@ test("sentence boundaries match the Go peer", () => {
   }
 });
 
-test("silence transcripts match the Go peer", () => {
+test("silence transcripts match the Go peer", async () => {
   for (const text of [
     "",
     ".",
     "...",
-    " Thank you. ",
-    "you",
     "Thanks for watching!",
-    "Bye.",
+    "Thank you for listening.",
+    "Subtitles by the Amara.org community",
+    "Obrigado por assistir.",
   ])
     expect(isSilenceTranscript(text)).toBe(true);
   for (const text of [
+    "Thank you.",
+    "Thanks",
+    "Bye.",
     "Thank you, now run the tests.",
     "Fix the build",
     "Why?",
     "7",
   ])
     expect(isSilenceTranscript(text)).toBe(false);
+
+  const go = await Bun.file(
+    new URL("../pion/voice/transcript.go", import.meta.url),
+  ).text();
+  const ts = await Bun.file(
+    new URL("../src/voice-turn.ts", import.meta.url),
+  ).text();
+  const goBlock = /var silenceTranscripts = map\[string\]bool\{([\s\S]*?)\n\}/.exec(go);
+  const tsBlock = /const silenceTranscripts = new Set\(\[([\s\S]*?)\]\);/.exec(ts);
+  expect(goBlock).not.toBeNull();
+  expect(tsBlock).not.toBeNull();
+  const literals = (block: string) =>
+    [...block.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(([literal]) =>
+      JSON.parse(literal),
+    );
+  expect(literals(goBlock![1]!)).toEqual(literals(tsBlock![1]!));
 });
 
 test("voice context matches the Go peer", async () => {

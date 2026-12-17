@@ -17,6 +17,36 @@ try {
       });
       return;
     }
+    if (path === "/vendor/ten-vad/ten_vad.js") {
+      const file = Bun.file(
+        new URL("../vendor/ten-vad/ten_vad.js", import.meta.url),
+      );
+      await route.fulfill({
+        contentType: "text/javascript",
+        body: await file.text(),
+      });
+      return;
+    }
+    if (path === "/vendor/ten-vad/ten_vad.wasm") {
+      const file = Bun.file(
+        new URL("../vendor/ten-vad/ten_vad.wasm", import.meta.url),
+      );
+      await route.fulfill({
+        contentType: "application/wasm",
+        body: Buffer.from(await file.arrayBuffer()),
+      });
+      return;
+    }
+    if (path === "/tests/fixtures/speech.s16le") {
+      const file = Bun.file(
+        new URL("../tests/fixtures/speech.s16le", import.meta.url),
+      );
+      await route.fulfill({
+        contentType: "application/octet-stream",
+        body: Buffer.from(await file.arrayBuffer()),
+      });
+      return;
+    }
     if (!/^\/src\/[a-z-]+(?:\.ts)?$/u.test(path)) {
       await route.fulfill({ status: 404 });
       return;
@@ -37,12 +67,20 @@ try {
   const result = await page.evaluate(async () => {
     const { connectVoiceConversation } = await import("/src/index.ts");
     const audio = new AudioContext();
+    const raw = await (await fetch("/tests/fixtures/speech.s16le")).arrayBuffer();
+    const pcm = new Int16Array(raw);
+    const speechBuffer = audio.createBuffer(1, pcm.length, 16_000);
+    const channel = speechBuffer.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i]! / 32768;
+
     const microphone = audio.createMediaStreamDestination();
-    const oscillator = audio.createOscillator();
+    const speech = audio.createBufferSource();
+    speech.buffer = speechBuffer;
+    speech.loop = true;
     const level = audio.createGain();
-    oscillator.connect(level).connect(microphone);
+    speech.connect(level).connect(microphone);
     level.gain.value = 0;
-    oscillator.start();
+    speech.start();
 
     const server = new RTCPeerConnection();
     const incoming = audio.createAnalyser();
@@ -67,9 +105,9 @@ try {
       audio.createMediaStreamSource(stream).connect(incoming);
     };
     let control: RTCDataChannel | undefined;
-    server.ondatachannel = ({ channel }) => {
-      control = channel;
-      channel.onmessage = ({ data }) => events.push(JSON.parse(data));
+    server.ondatachannel = ({ channel: dc }) => {
+      control = dc;
+      dc.onmessage = ({ data }) => events.push(JSON.parse(data));
     };
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
@@ -105,7 +143,7 @@ try {
     const nap = (ms: number) =>
       new Promise<void>((resolve) => setTimeout(resolve, ms));
     async function until(predicate: () => boolean, label: string) {
-      const deadline = performance.now() + 4000;
+      const deadline = performance.now() + 5000;
       while (!predicate() && performance.now() < deadline) await nap(20);
       if (!predicate()) throw new Error(`Timed out waiting for ${label}`);
     }
@@ -124,7 +162,7 @@ try {
       const conversation = await connectVoiceConversation({
         offerUrl: "/offer",
         microphone: source,
-        handsFree: true,
+        handsFree: { bargeIn: true },
         signal: abort.signal,
         playback: {
           play,
@@ -139,14 +177,14 @@ try {
       await nap(200);
       const idleEvents = events.length;
 
-      setLevel(0.16);
+      setLevel(1);
       await until(
         () => events.some((event) => event.phase === "started"),
         "hands-free speech start",
       );
       try {
         await until(
-          () => signalLevel() > 0.025,
+          () => signalLevel() > 0.01,
           "audio RTP at the receiving peer",
         );
       } catch (error) {
@@ -182,6 +220,7 @@ try {
       const second = events
         .filter((event) => event.phase === "started")
         .at(-1)?.turnId;
+      await nap(300);
       setLevel(0);
       await until(
         () =>
@@ -206,7 +245,7 @@ try {
       sendReply("I am still working on your request.");
       await until(() => playing, "reply entering playback");
       const beforeBargeIn = events.length;
-      setLevel(0.16);
+      setLevel(1);
       await until(
         () =>
           !playing &&
@@ -223,7 +262,7 @@ try {
       const starts = () =>
         events.filter((event) => event.phase === "started").length;
       const beforeManual = starts();
-      setLevel(0.16);
+      setLevel(1);
       await nap(250);
       if (starts() !== beforeManual || signalLevel() > 0.002) {
         throw new Error("Microphone audio escaped before push-to-talk started");
@@ -233,9 +272,10 @@ try {
         () =>
           events.some(
             (event) => event.phase === "started" && event.turnId === manual,
-          ) && signalLevel() > 0.025,
+          ) && signalLevel() > 0.01,
         "push-to-talk start and audio at the receiving peer",
       );
+      await nap(350);
       conversation.finishSpeaking();
       await until(
         () =>
@@ -259,7 +299,7 @@ try {
       server.close();
       audioSink.pause();
       audioSink.srcObject = null;
-      oscillator.stop();
+      speech.stop();
       await audio.close();
       globalThis.fetch = originalFetch;
     }
@@ -278,12 +318,20 @@ try {
   const recorded = await page.evaluate(async () => {
     const { connectRecordingConversation } = await import("/src/index.ts");
     const audio = new AudioContext();
+    const raw = await (await fetch("/tests/fixtures/speech.s16le")).arrayBuffer();
+    const pcm = new Int16Array(raw);
+    const speechBuffer = audio.createBuffer(1, pcm.length, 16_000);
+    const channel = speechBuffer.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i]! / 32768;
+
     const microphone = audio.createMediaStreamDestination();
-    const oscillator = audio.createOscillator();
+    const speech = audio.createBufferSource();
+    speech.buffer = speechBuffer;
+    speech.loop = true;
     const gain = audio.createGain();
-    oscillator.connect(gain).connect(microphone);
+    speech.connect(gain).connect(microphone);
     gain.gain.value = 0;
-    oscillator.start();
+    speech.start();
     const source = microphone.stream.getAudioTracks()[0];
     if (!source) throw new Error("Missing synthetic microphone");
     const events: { phase: string; turnId: string }[] = [];
@@ -294,7 +342,7 @@ try {
     const nap = (ms: number) =>
       new Promise<void>((resolve) => setTimeout(resolve, ms));
     async function until(check: () => boolean) {
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < 250; i++) {
         if (check()) return;
         await nap(20);
       }
@@ -302,8 +350,9 @@ try {
         `Recording transport timed out: ${JSON.stringify(events)}`,
       );
     }
-    const conversation = connectRecordingConversation({
+    const conversation = await connectRecordingConversation({
       microphone: source,
+      voiceActivity: { bargeIn: true },
       onTurn: (event) => events.push(event),
       playback: {
         play(text) {
@@ -347,12 +396,12 @@ try {
       await audio.resume();
       await conversation.setHandsFreeEnabled(true);
       await nap(250);
-      gain.gain.value = 0.16;
+      gain.gain.value = 1;
       await until(() => events.some(({ phase }) => phase === "listening"));
-      await nap(200);
+      await nap(400);
       gain.gain.value = 0;
       await until(() => playing);
-      gain.gain.value = 0.16;
+      gain.gain.value = 1;
       await until(
         () =>
           cancelled === 1 &&
@@ -363,13 +412,13 @@ try {
     } finally {
       conversation.close();
       source.stop();
-      oscillator.stop();
+      speech.stop();
       await audio.close();
     }
   });
   assert.equal(recorded.uploads.length, 1);
-  assert.match(recorded.uploads[0].type, /^audio\/(webm|ogg|mp4)$/);
-  assert(recorded.uploads[0].bytes > 0);
+  assert.equal(recorded.uploads[0]!.type, "audio/wav");
+  assert(recorded.uploads[0]!.bytes > 44);
   assert.equal(recorded.cancelled, 1);
   assert.deepEqual(recorded.spoken, ["Here is the reply."]);
   assert.equal(recorded.playing, false);
