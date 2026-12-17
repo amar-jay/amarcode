@@ -1,4 +1,8 @@
-import { chatHeaderHostAtom, chatSearchVisibleAtom } from "@/state/chat-header";
+import {
+  voiceHeaderHostAtom,
+  chatHeaderHostAtom,
+  chatSearchVisibleAtom,
+} from "@/state/chat-header";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { isWeb } from "@/lib/platform";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -30,6 +34,7 @@ import {
 } from "@/state";
 
 export function TopBar() {
+  const setVoiceHost = useSetAtom(voiceHeaderHostAtom);
   const setHeaderHost = useSetAtom(chatHeaderHostAtom);
   const { openMobile } = useSidebar();
   const [sheetOpen, setSheetOpen] = useAtom(sidePanelOpenAtom);
@@ -89,6 +94,7 @@ export function TopBar() {
             />
           </div>
         )}
+        <div ref={setVoiceHost} className="relative shrink-0" />
         <div className="flex h-full">
           {workspaceMaximized && !isMobile && (
             <button

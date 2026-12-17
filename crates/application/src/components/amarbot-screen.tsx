@@ -24,7 +24,7 @@ export function AmarbotScreen({
   background = false,
   onOpen,
 }: {
-  /** Shown as a floating dock while the user browses chats. */
+  /** Shown in the title bar while the user browses chats. */
   background?: boolean;
   onOpen?: () => void;
 }) {

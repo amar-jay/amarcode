@@ -1,3 +1,10 @@
+import { createPortal } from "react-dom";
+import { voiceHeaderHostAtom } from "@/state/chat-header";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { AmarbotOrb } from "./amarbot-orb";
 import { useAtomValue } from "jotai";
 import { PendingAgentRequestCard } from "@/components/pending-agent-request";
@@ -193,6 +200,7 @@ export function AmarbotVoicePanel({
   const [answeredRequests, setAnsweredRequests] = useState<ReadonlySet<string>>(
     new Set(),
   );
+  const voiceHost = useAtomValue(voiceHeaderHostAtom);
   const snapshots = useAtomValue(sessionSnapshotsAtom);
   const snapshot = voiceChatId ? snapshots[voiceChatId] : undefined;
   const pendingRequest = snapshot?.pending_requests.find(
@@ -790,6 +798,37 @@ export function AmarbotVoicePanel({
     />
   );
 
+  const inputControls = (
+    <>
+      <TooltipButton
+        type="button"
+        size={background ? "sm" : "icon-lg"}
+        aria-label="Hands-free"
+        aria-pressed={handsFree}
+        title={handsFree ? "Turn off hands-free" : "Turn on hands-free"}
+        variant={handsFree ? "default" : "outline"}
+        disabled={changingMode || recording}
+        onClick={() => void toggleHandsFree()}
+      >
+        <AudioLines />
+        {background && "Hands-free"}
+      </TooltipButton>
+      {!handsFree && (
+        <TooltipButton
+          type="button"
+          size={background ? "sm" : "icon-lg"}
+          aria-label={recording ? "Send recording" : "Listen"}
+          title={recording ? "Send recording" : "Listen"}
+          variant={recording ? "default" : "outline"}
+          disabled={microphoneMuted || changingMode}
+          onClick={toggleRecording}
+        >
+          {recording ? <SendHorizontal /> : <Mic />}
+          {background && (recording ? "Send" : "Listen")}
+        </TooltipButton>
+      )}
+    </>
+  );
   const muteButton = (
     <TooltipButton
       type="button"
@@ -817,51 +856,74 @@ export function AmarbotVoicePanel({
     </TooltipButton>
   );
 
-  // While the user browses chats, keep the session alive in a compact dock.
   if (background) {
-    if (status === "idle") return null;
-    return (
-      <section
-        aria-label="Amarbot voice"
-        className="fixed right-4 bottom-4 z-50 flex items-center gap-2 rounded-full border bg-background/95 py-1 pr-2 pl-1 shadow-lg backdrop-blur"
-      >
-        <button
-          type="button"
-          aria-label="Open Amarbot"
-          title="Open Amarbot"
-          onClick={onOpen}
-          className="flex min-w-0 items-center gap-2 rounded-full text-left"
-        >
-          <span className="grid size-10 shrink-0 place-items-center [&>.amarbot-orb]:w-8">
+    if (status === "idle" || !voiceHost) return null;
+    const label =
+      error || (pendingRequest ? "Needs your response" : description);
+    return createPortal(
+      <Popover>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label={`Amarbot voice controls — ${label}`}
+            title={`Amarbot — ${label}`}
+            className="relative grid h-9 w-10 place-items-center hover:bg-muted data-[state=open]:bg-muted [&>.amarbot-orb]:w-5"
+          >
             <AmarbotOrb state={personaState} />
-          </span>
-          <span className="min-w-0 max-w-48">
-            <span className="block truncate text-xs font-semibold">
-              Amarbot
+            {error || pendingRequest ? (
+              <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive ring-2 ring-sidebar" />
+            ) : (
+              microphoneMuted && (
+                <MicOff className="absolute right-0.5 bottom-0.5 size-3.5 rounded-full bg-sidebar p-px" />
+              )
+            )}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          aria-label="Amarbot voice"
+          className="z-70 w-72 max-w-[95vw] gap-3"
+        >
+          <button
+            type="button"
+            aria-label="Open Amarbot"
+            title="Open Amarbot"
+            onClick={onOpen}
+            className="flex min-w-0 items-center gap-2 rounded-full text-left"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-semibold">
+                Amarbot
+              </span>
+              <span
+                role="status"
+                className={cn(
+                  "block truncate text-xs",
+                  error || pendingRequest
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+                )}
+              >
+                {label}
+              </span>
             </span>
-            <span
-              role="status"
-              className={cn(
-                "block truncate text-xs",
-                error || pendingRequest
-                  ? "text-destructive"
-                  : "text-muted-foreground",
-              )}
+          </button>
+          {connected && (
+            <div
+              role="group"
+              aria-label="Voice controls"
+              className="flex flex-wrap items-center gap-1.5"
             >
-              {error ||
-                (pendingRequest
-                  ? "Needs your response. Open Amarbot."
-                  : description)}
-            </span>
-          </span>
-        </button>
-        {connected && (
-          <ButtonGroup>
-            {muteButton}
-            {endButton}
-          </ButtonGroup>
-        )}
-      </section>
+              {inputControls}
+              <ButtonGroup className="ml-auto">
+                {muteButton}
+                {endButton}
+              </ButtonGroup>
+            </div>
+          )}
+        </PopoverContent>
+      </Popover>,
+      voiceHost,
     );
   }
 
@@ -905,31 +967,7 @@ export function AmarbotVoicePanel({
       >
         {connected ? (
           <>
-            <TooltipButton
-              type="button"
-              size="icon-lg"
-              aria-label="Hands-free"
-              aria-pressed={handsFree}
-              title={handsFree ? "Turn off hands-free" : "Turn on hands-free"}
-              variant={handsFree ? "default" : "outline"}
-              disabled={changingMode || recording}
-              onClick={() => void toggleHandsFree()}
-            >
-              <AudioLines />
-            </TooltipButton>
-            {!handsFree && (
-              <TooltipButton
-                type="button"
-                size="icon-lg"
-                aria-label={recording ? "Send recording" : "Talk"}
-                title={recording ? "Send recording" : "Talk"}
-                variant={recording ? "default" : "outline"}
-                disabled={microphoneMuted}
-                onClick={toggleRecording}
-              >
-                {recording ? <SendHorizontal /> : <Mic />}
-              </TooltipButton>
-            )}
+            {inputControls}
             {muteButton}
             {hasSpeechPlayback && (
               <TooltipButton
