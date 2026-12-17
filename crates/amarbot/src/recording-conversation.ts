@@ -44,6 +44,7 @@ interface RecordingOptions extends Pick<
   | "onTurn"
   | "onControlError"
   | "onHandsFreeError"
+  | "announceRequest"
 > {
   submit(
     id: string,
@@ -260,7 +261,8 @@ export function connectRecordingConversation(
       if (
         audible &&
         (event.phase === "approval_required" ||
-          event.phase === "input_required")
+          event.phase === "input_required") &&
+        options.announceRequest?.(event.phase) !== false
       ) {
         speak(
           event.phase === "approval_required"

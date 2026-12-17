@@ -6,7 +6,11 @@ import {
 } from "@amarcode/amarbot";
 import { daemonApi } from "@/api";
 import { subscribeDaemonEvents } from "@/state/daemon-events";
-import type { ChatDetail, EditorEvent } from "@/generated/protocol";
+import type {
+  ChatDetail,
+  EditorEvent,
+  SessionConfigAssignment,
+} from "@/generated/protocol";
 
 type Emit = (
   event: Omit<VoiceTurnEvent, "type" | "turnId" | "elapsedMs">,
@@ -39,6 +43,8 @@ export async function runBrowserVoiceTurn(options: {
   audio: Blob;
   signal: AbortSignal;
   emit: Emit;
+  /** Session settings for the agent, applied when the prompt starts. */
+  configValues?: SessionConfigAssignment[];
 }): Promise<void> {
   const { chatId, agentId, signal } = options;
   const emit = (phase: VoiceTurnEvent["phase"], text?: string): void => {
@@ -90,7 +96,7 @@ export async function runBrowserVoiceTurn(options: {
         agentId,
         transcript,
         [],
-        [],
+        options.configValues ?? [],
         voiceContext,
       );
     } catch {

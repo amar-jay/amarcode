@@ -1,6 +1,34 @@
 import { useAtomValue } from "jotai";
 import { PendingAgentRequestCard } from "@/components/pending-agent-request";
-import { sessionSnapshotsAtom } from "@/state/daemon-events";
+import {
+  sessionSnapshotsAtom,
+  subscribeDaemonEvents,
+} from "@/state/daemon-events";
+import { AmarbotSessionOptions } from "@/components/amarbot-session-options";
+import {
+  amarbotSessionConfig,
+  loadAmarbotOptions,
+  loadAmarbotOverrides,
+  loadAmarbotPermissionMode,
+  nextAmarbotAssignment,
+  rememberAmarbotOptions,
+  rememberAmarbotOverride,
+  rememberAmarbotPermissionMode,
+} from "@/state/amarbot-config";
+import {
+  automaticApprovalResult,
+  shouldAutoApprove,
+  type PermissionMode,
+} from "@/state/permission-mode";
+import {
+  applyAssignments,
+  assignmentsFromOptions,
+} from "@/state/session-config";
+import type {
+  ChatDetail,
+  SessionConfigOption,
+  SessionConfigValue,
+} from "@/types";
 import { subagentRequester } from "@/state/subagents";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
@@ -172,6 +200,29 @@ export function AmarbotVoicePanel({
       (request.kind === "approval" || request.kind === "input"),
   );
   const stopRequest = useRef<string | undefined>(undefined);
+  // The agent's ACP options as Amarbot wants them. Before a session starts,
+  // they preview the options seen last time.
+  const [sessionConfig, setSessionConfig] = useState<SessionConfigOption[]>(
+    () =>
+      amarbotSessionConfig(
+        loadAmarbotOptions(agentId),
+        loadAmarbotOverrides(agentId),
+      ),
+  );
+  const [permissionMode, setPermissionMode] = useState(
+    loadAmarbotPermissionMode,
+  );
+  // Read by voice callbacks created when the session connects.
+  const sessionConfigRef = useRef(sessionConfig);
+  const permissionModeRef = useRef(permissionMode);
+  useEffect(() => {
+    sessionConfigRef.current = sessionConfig;
+    permissionModeRef.current = permissionMode;
+  }, [sessionConfig, permissionMode]);
+  /** The agent run whose session Amarbot has configured. */
+  const configuredRun = useRef<string | undefined>(undefined);
+  const autoApproved = useRef(new Set<string>());
+  const runId = snapshot?.run_id ?? undefined;
   const [status, setStatus] = useState<"idle" | "connecting" | "connected">(
     "idle",
   );
@@ -206,11 +257,114 @@ export function AmarbotVoicePanel({
     [],
   );
 
+  useEffect(() => {
+    if (!voiceChatId) return;
+    return subscribeDaemonEvents((event) => {
+      if (
+        event.type !== "sessionConfigUpdated" ||
+        event.payload.chat_id !== voiceChatId
+      )
+        return;
+      setSessionConfig(event.payload.options);
+      rememberAmarbotOptions(agentId, event.payload.options);
+    });
+  }, [voiceChatId, agentId]);
+
+  // Configure each agent session for voice when it starts, including one the
+  // daemon restarts mid-conversation.
+  useEffect(() => {
+    if (!voiceChatId || !runId || configuredRun.current === runId) return;
+    configuredRun.current = runId;
+    const chatId = voiceChatId;
+    const current = () =>
+      configuredRun.current === runId && attempt.current !== null;
+    void (async () => {
+      try {
+        const detail = (await daemonApi.getChat(chatId, true, false, {
+          messageLimit: 1,
+        })) as ChatDetail;
+        let options = detail.session_config;
+        const overrides = loadAmarbotOverrides(agentId);
+        // One change at a time: a new model can change its reasoning choices.
+        for (let step = 0; step <= options.length && current(); step++) {
+          const next = nextAmarbotAssignment(options, overrides);
+          if (!next) break;
+          options = (
+            await daemonApi.setSessionConfigOption(
+              chatId,
+              next.config_id,
+              next.value,
+            )
+          ).options;
+        }
+        if (!current()) return;
+        setSessionConfig(options);
+        rememberAmarbotOptions(agentId, options);
+      } catch (cause) {
+        console.warn("Could not apply Amarbot session options", cause);
+      }
+    })();
+  }, [voiceChatId, runId, agentId]);
+
+  // Answer approval requests as the Approvals setting allows.
+  useEffect(() => {
+    if (!voiceChatId || pendingRequest?.kind !== "approval") return;
+    const id = pendingRequest.request_id;
+    if (
+      autoApproved.current.has(id) ||
+      !shouldAutoApprove(permissionMode, pendingRequest.details)
+    )
+      return;
+    autoApproved.current.add(id);
+    const session = attempt.current;
+    void daemonApi
+      .respondPermission(id, {
+        result: automaticApprovalResult(pendingRequest.details),
+      })
+      .then(() => {
+        if (attempt.current === session)
+          setAnsweredRequests((previous) => new Set(previous).add(id));
+      })
+      .catch((cause: unknown) =>
+        console.warn("Amarbot could not approve the request", cause),
+      );
+  }, [voiceChatId, pendingRequest, permissionMode]);
+
+  async function changeSessionConfig(
+    configId: string,
+    value: SessionConfigValue,
+  ) {
+    rememberAmarbotOverride(agentId, configId, value);
+    const chatId = voiceChatId;
+    if (!chatId || !runId) {
+      setSessionConfig((options) =>
+        applyAssignments(options, [{ config_id: configId, value }]),
+      );
+      return;
+    }
+    try {
+      const result = await daemonApi.setSessionConfigOption(
+        chatId,
+        configId,
+        value,
+      );
+      if (configuredRun.current === runId) setSessionConfig(result.options);
+    } catch {
+      setError("Could not change the agent option. Try again.");
+    }
+  }
+
+  function changePermissionMode(mode: PermissionMode) {
+    rememberAmarbotPermissionMode(mode);
+    setPermissionMode(mode);
+  }
+
   function disconnect() {
     const session = attempt.current;
     attempt.current = null;
     dispose(session);
     setVoiceChatId(undefined);
+    configuredRun.current = undefined;
     setAnsweredRequests(new Set());
     setStatus("idle");
     setPhase("ready");
@@ -320,6 +474,8 @@ export function AmarbotVoicePanel({
       const chatId = await createVoiceChat();
       if (attempt.current !== session) return;
       setVoiceChatId(chatId);
+      // Start the agent session now so it is configured before the first turn.
+      void daemonApi.discoverCommands(chatId, agentId).catch(() => {});
       const target = new URLSearchParams({
         chat_id: chatId,
         agent_id: agentId,
@@ -334,6 +490,10 @@ export function AmarbotVoicePanel({
         signal: session.abort.signal,
         handsFree: true,
         playback,
+        // Approvals Amarbot answers itself need no spoken notice.
+        announceRequest: (phase) =>
+          phase !== "approval_required" ||
+          permissionModeRef.current !== "full-agentic",
         onDisconnect() {
           if (attempt.current !== session) return;
           disconnect();
@@ -432,6 +592,9 @@ export function AmarbotVoicePanel({
                   agentId,
                   audio: blob,
                   signal,
+                  configValues: assignmentsFromOptions(
+                    sessionConfigRef.current,
+                  ),
                   emit: (event) =>
                     emit({ ...event, type: "turn", turnId, elapsedMs: 0 }),
                 });
@@ -839,6 +1002,15 @@ export function AmarbotVoicePanel({
           </Tooltip>
         )}
       </ButtonGroup>
+      <AmarbotSessionOptions
+        options={sessionConfig}
+        permissionMode={permissionMode}
+        disabled={status === "connecting"}
+        onConfigChange={(configId, value) =>
+          void changeSessionConfig(configId, value)
+        }
+        onPermissionModeChange={changePermissionMode}
+      />
       {pendingCard && <div className="w-full">{pendingCard}</div>}
     </section>
   );

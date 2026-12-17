@@ -23,6 +23,11 @@ export interface VoiceConversationOptions extends VoicePeerOptions {
   handsFree?: true | VoiceActivityOptions;
   onHandsFreeError?: (error: unknown) => void;
   onTurnTiming?: (timing: VoiceTurnTiming) => void;
+  /**
+   * Whether to speak a notice when the agent needs approval or input. Return
+   * false for requests the host answers itself, such as automatic approvals.
+   */
+  announceRequest?: (phase: "approval_required" | "input_required") => boolean;
   /** Optional playback controlled by the host, such as streaming TTS. */
   playback?: {
     play(text: string, turnId: string, onStarted?: () => void): void;
@@ -120,6 +125,13 @@ export async function connectVoiceConversation(
     else options.playback?.play(text, id);
   }
 
+  function requestNotice(phase: "approval_required" | "input_required") {
+    if (options.announceRequest?.(phase) === false) return;
+    return phase === "approval_required"
+      ? "The agent is waiting for your approval."
+      : "The agent has a question for you.";
+  }
+
   function flushHeld() {
     if (current?.speaking) return;
     const pending = held;
@@ -130,10 +142,8 @@ export async function connectVoiceConversation(
   function onBackgroundTurn(turn: Turn, event: VoiceTurnEvent) {
     if (deliveredPhases.has(event.phase)) turn.delivered = true;
     let text: string | undefined;
-    if (event.phase === "approval_required")
-      text = "The agent is waiting for your approval.";
-    else if (event.phase === "input_required")
-      text = "The agent has a question for you.";
+    if (event.phase === "approval_required" || event.phase === "input_required")
+      text = requestNotice(event.phase);
     else if (
       event.text &&
       options.playback?.enqueue &&
@@ -240,14 +250,11 @@ export async function connectVoiceConversation(
         markTiming(turn, "playback_started");
       }
     };
-    if (
-      !turn.muted &&
-      (event.phase === "approval_required" || event.phase === "input_required")
-    ) {
-      const notice =
-        event.phase === "approval_required"
-          ? "The agent is waiting for your approval."
-          : "The agent has a question for you.";
+    const notice =
+      (event.phase === "approval_required" ||
+        event.phase === "input_required") &&
+      requestNotice(event.phase);
+    if (!turn.muted && notice) {
       turn.spoke = true;
       if (options.playback?.enqueue) options.playback.enqueue(notice, turn.id);
       else options.playback?.play(notice, turn.id);
