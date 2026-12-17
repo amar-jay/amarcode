@@ -1,0 +1,91 @@
+.amarbot-orb {
+  position: relative;
+  isolation: isolate;
+  width: min(58%, clamp(132px, 28dvh, 260px));
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      ellipse at 28% 12%,
+      color-mix(in oklch, var(--primary) 58%, white),
+      transparent 44%
+    ),
+    linear-gradient(
+      145deg,
+      var(--primary) 48%,
+      color-mix(in oklch, var(--primary) 78%, black)
+    );
+  box-shadow:
+    inset 0 0 14px color-mix(in oklch, white 20%, transparent),
+    0 15px 65px -12px color-mix(in oklch, var(--primary) 24%, transparent);
+}
+
+.amarbot-orb::before,
+.amarbot-orb::after {
+  content: "";
+  position: absolute;
+  inset: -5%;
+  border-radius: 44% 56% 50% 50% / 57% 46% 54% 43%;
+  border: 1px solid color-mix(in oklch, var(--primary) 24%, transparent);
+  background: color-mix(in oklch, var(--primary) 5%, transparent);
+  animation: amarbot-orbit 18s linear infinite;
+}
+
+.amarbot-orb::after {
+  inset: -9%;
+  animation-direction: reverse;
+  animation-duration: 26s;
+  opacity: 0.6;
+}
+
+.amarbot-orb[data-state="thinking"]::before {
+  animation-duration: 2s;
+}
+
+.amarbot-wave {
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 40%;
+  height: 46%;
+}
+
+.amarbot-wave span {
+  background: var(--primary-foreground);
+  width: 7%;
+  border-radius: 999px;
+}
+
+.amarbot-orb:is([data-state="listening"], [data-state="speaking"]) span {
+  animation: amarbot-level 0.65s ease-in-out infinite alternate;
+}
+
+.amarbot-orb[data-state="listening"] span {
+  animation-duration: 1.1s;
+}
+
+@keyframes amarbot-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes amarbot-level {
+  from {
+    transform: scaleY(0.4);
+  }
+  to {
+    transform: scaleY(1.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amarbot-orb::before,
+  .amarbot-orb::after,
+  .amarbot-orb[data-state] .amarbot-wave span {
+    animation: none;
+  }
+}

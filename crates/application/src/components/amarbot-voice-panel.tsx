@@ -1,3 +1,4 @@
+import { AmarbotOrb } from "./amarbot-orb";
 import { useAtomValue } from "jotai";
 import { PendingAgentRequestCard } from "@/components/pending-agent-request";
 import {
@@ -60,7 +61,7 @@ import {
 import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
 import { runBrowserVoiceTurn } from "@/lib/amarbot-browser-turn";
 import { daemonApi } from "@/api";
-import { Persona, type PersonaState } from "@/components/ai-elements/persona";
+import type { PersonaState } from "@/components/ai-elements/persona";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { TooltipButton } from "@/components/ui/tooltip-button";
@@ -831,12 +832,8 @@ export function AmarbotVoicePanel({
           onClick={onOpen}
           className="flex min-w-0 items-center gap-2 rounded-full text-left"
         >
-          <span aria-hidden="true" className="size-10 shrink-0">
-            <Persona
-              variant="opal"
-              state={personaState}
-              className="size-full"
-            />
+          <span className="grid size-10 shrink-0 place-items-center [&>.amarbot-orb]:w-8">
+            <AmarbotOrb state={personaState} />
           </span>
           <span className="min-w-0 max-w-48">
             <span className="block truncate text-xs font-semibold">
@@ -875,13 +872,14 @@ export function AmarbotVoicePanel({
   return (
     <section
       aria-label="Amarbot voice"
-      className="flex w-full max-w-2xl flex-col items-center gap-5 px-4"
+      className="my-auto flex w-full max-w-2xl shrink-0 flex-col items-center gap-6 px-4 py-14"
     >
-      <div aria-hidden="true" className="size-56 shrink-0 sm:size-72">
-        <Persona variant="opal" state={personaState} className="size-full" />
-      </div>
-      <div className="flex min-h-12 w-full flex-col items-center gap-1 text-center">
-        <p role="status" className="text-sm font-medium">
+      <AmarbotOrb state={personaState} />
+      <div className="mt-5 flex w-full flex-col items-center gap-2 text-center">
+        <p
+          role="status"
+          className="max-w-full text-balance text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]"
+        >
           {description}
         </p>
         {error ? (
@@ -894,13 +892,17 @@ export function AmarbotVoicePanel({
           </p>
         ) : (
           transcript && (
-            <p className="line-clamp-2 max-w-xl text-xs text-muted-foreground">
+            <p className="line-clamp-2 max-w-xl text-sm text-muted-foreground">
               “{transcript}”
             </p>
           )
         )}
       </div>
-      <ButtonGroup aria-label="Voice controls">
+      <div
+        role="group"
+        aria-label="Voice controls"
+        className="flex max-w-full flex-wrap justify-center gap-2 [&_button]:rounded-full"
+      >
         {connected ? (
           <>
             <TooltipButton
@@ -994,12 +996,13 @@ export function AmarbotVoicePanel({
               <span tabIndex={unsupported ? 0 : undefined}>
                 <Button
                   type="button"
-                  size="icon-lg"
+                  size="lg"
+                  className="h-12 px-7 text-sm shadow-md"
                   aria-label="Start voice"
                   disabled={Boolean(unsupported)}
                   onClick={() => void connect()}
                 >
-                  <Phone />
+                  <Phone /> Start voice
                 </Button>
               </span>
             </TooltipTrigger>
@@ -1008,7 +1011,7 @@ export function AmarbotVoicePanel({
             </TooltipContent>
           </Tooltip>
         )}
-      </ButtonGroup>
+      </div>
       <AmarbotSessionOptions
         options={sessionConfig}
         permissionMode={permissionMode}

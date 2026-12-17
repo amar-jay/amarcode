@@ -1,5 +1,6 @@
 import { useAtomValue, useSetAtom } from "jotai";
-import { FolderOpen } from "lucide-react";
+import { AmarbotOrb } from "./amarbot-orb";
+import { AudioLines, ChevronDown, FolderOpen } from "lucide-react";
 import { useState } from "react";
 import { daemonApi } from "@/api";
 import { AgentSelectionDialog } from "@/components/agent-selection-dialog";
@@ -52,48 +53,61 @@ export function AmarbotScreen({
       className={cn(
         background
           ? "contents"
-          : "flex min-w-0 flex-1 flex-col items-center justify-center gap-6 px-6",
+          : "flex min-h-0 min-w-0 flex-1 flex-col items-center overflow-y-auto",
       )}
     >
       {!background && (
-        <div className="flex w-full max-w-xl flex-wrap items-center justify-center gap-2">
-          {/* Like chats, a voice session's workspace is fixed once it starts. */}
-          <span
-            className="min-w-0 max-w-full"
-            title={
-              session
-                ? `${session.workspace} (fixed for this voice session)`
-                : workspace || undefined
-            }
-          >
-            <Button
-              variant="outline"
-              className="max-w-full min-w-0"
-              disabled={Boolean(session)}
-              onClick={() =>
-                void chooseWorkspace().catch((error: unknown) =>
-                  notify(String(error), "error"),
-                )
+        <header className="flex w-full flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
+          <h1 className="flex items-center gap-2 text-sm font-semibold">
+            <AudioLines className="size-4 text-primary" />
+            Amarbot
+          </h1>
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+            {/* Like chats, a voice session's workspace is fixed once it starts. */}
+            <span
+              className="min-w-0 max-w-full"
+              title={
+                session
+                  ? `${session.workspace} (fixed for this voice session)`
+                  : workspace || undefined
               }
             >
-              <FolderOpen />
-              <span className="min-w-0 truncate text-left [direction:rtl]">
-                {session?.workspace || workspace || "Choose workspace"}
-              </span>
-            </Button>
-          </span>
-          {session ? (
-            <Button variant="outline" disabled>
-              {session.agentName}
-            </Button>
-          ) : (
-            <AgentSelectionDialog
-              agents={agents}
-              selectedAgent={agent?.id ?? ""}
-              setSelectedAgent={selectAgent}
-            />
-          )}
-        </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="max-w-full min-w-0 text-muted-foreground"
+                disabled={Boolean(session)}
+                onClick={() =>
+                  void chooseWorkspace().catch((error: unknown) =>
+                    notify(String(error), "error"),
+                  )
+                }
+              >
+                <FolderOpen />
+                <span className="min-w-0 truncate text-left [direction:rtl]">
+                  {(session?.workspace || workspace)
+                    ?.split(/[\\/]/)
+                    .filter(Boolean)
+                    .pop() ||
+                    workspace ||
+                    "Choose workspace"}
+                </span>
+                {!session && <ChevronDown className="size-3" />}
+              </Button>
+            </span>
+            {session ? (
+              <Button variant="outline" disabled>
+                {session.agentName}
+              </Button>
+            ) : (
+              <AgentSelectionDialog
+                agents={agents}
+                selectedAgent={agent?.id ?? ""}
+                setSelectedAgent={selectAgent}
+              />
+            )}
+          </div>
+        </header>
       )}
       {target ? (
         <AmarbotVoicePanel
@@ -109,8 +123,14 @@ export function AmarbotScreen({
         />
       ) : (
         !background && (
-          <section aria-label="Amarbot voice" className="text-center">
-            <h1 className="text-lg font-semibold">Amarbot</h1>
+          <section
+            aria-label="Amarbot voice"
+            className="my-auto flex w-full max-w-lg flex-col items-center gap-3 px-6 py-16 text-center"
+          >
+            <AmarbotOrb state="idle" />
+            <h2 className="mt-8 text-2xl font-semibold tracking-tight">
+              Start a voice session
+            </h2>
             <p className="text-sm text-muted-foreground">
               Choose a workspace and an available agent to start voice.
             </p>
