@@ -36,7 +36,7 @@ export function AmarbotSessionOptions({
   return (
     <div
       aria-label="Voice session options"
-      className="flex w-full max-w-xl min-w-0 flex-wrap items-center justify-center gap-1"
+      className="flex max-w-full min-w-0 flex-wrap items-center justify-center gap-1"
     >
       <SessionConfigControls
         options={options}

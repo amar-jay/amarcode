@@ -1,5 +1,6 @@
 import { PermissionMode, permissionModeAtom } from "@/state";
 import { SessionConfigOption, SessionConfigValue } from "@/types";
+import { SessionOptionItems } from "./session-option-picker";
 import { Ellipsis, ShieldQuestion, ShieldCheck, Check } from "lucide-react";
 import { PromptInputButton } from "./ai-elements/prompt-input";
 import {
@@ -41,7 +42,10 @@ function NewChatOptionsMenu({
           <Ellipsis className="size-4" />
         </PromptInputButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44">
+      <DropdownMenuContent
+        align="end"
+        className="w-max min-w-[min(11rem,50vw)] max-w-[min(20rem,50vw)] max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))]"
+      >
         {showPermissionFallback && (
           <PermissionFallbackMenuSub visibleOptions={visibleOptions} />
         )}
@@ -58,12 +62,12 @@ function NewChatOptionsMenu({
                 })
               }
             >
-              {option.name}
+              <span className="truncate">{option.name}</span>
             </DropdownMenuCheckboxItem>
           ) : (
             <DropdownMenuSub key={option.id}>
               <DropdownMenuSubTrigger title={option.description ?? undefined}>
-                <span>{option.name}</span>
+                <span className="min-w-0 truncate">{option.name}</span>
                 <span className="ml-auto max-w-20 truncate text-[10px] text-muted-foreground">
                   {
                     (option.options ?? []).find(
@@ -72,22 +76,12 @@ function NewChatOptionsMenu({
                   }
                 </span>
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-36">
-                {(option.options ?? []).map((choice) => (
-                  <DropdownMenuItem
-                    key={choice.value}
-                    title={choice.description ?? undefined}
-                    onSelect={() =>
-                      onConfigChange(option.id, {
-                        type: "id",
-                        value: choice.value,
-                      })
-                    }
-                  >
-                    <span className="min-w-0 flex-1">{choice.name}</span>
-                    {option.current_value === choice.value && <Check />}
-                  </DropdownMenuItem>
-                ))}
+              <DropdownMenuSubContent className="min-w-0 max-w-[min(18rem,var(--radix-dropdown-menu-content-available-width))] max-h-[min(18rem,60dvh)] overflow-y-auto">
+                <SessionOptionItems
+                  option={option}
+                  onChange={onConfigChange}
+                  disabled={disabled}
+                />
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           ),
@@ -140,7 +134,9 @@ function PermissionFallbackMenuSub({
               key={item.value}
               onSelect={() => setPermissionMode(item.value)}
             >
-              <span className="min-w-0 flex-1">{item.label}</span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                {item.label}
+              </span>
               {permissionMode === item.value && <Check />}
             </DropdownMenuItem>
           ))}

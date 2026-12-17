@@ -1,91 +1,152 @@
 .amarbot-orb {
+  --light: var(--primary);
+  --filter: grayscale(1) contrast(1.04) brightness(var(--brightness));
+  --brightness: 0.91;
+  --pace: 6s;
   position: relative;
   isolation: isolate;
-  width: min(58%, clamp(132px, 28dvh, 260px));
+  width: min(66%, clamp(160px, 34dvh, 320px));
   aspect-ratio: 1;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background:
-    radial-gradient(
-      ellipse at 28% 12%,
-      color-mix(in oklch, var(--primary) 58%, white),
-      transparent 44%
-    ),
-    linear-gradient(
-      145deg,
-      var(--primary) 48%,
-      color-mix(in oklch, var(--primary) 78%, black)
-    );
-  box-shadow:
-    inset 0 0 14px color-mix(in oklch, white 20%, transparent),
-    0 15px 65px -12px color-mix(in oklch, var(--primary) 24%, transparent);
+  flex: none;
+  transition:
+    opacity 0.6s,
+    transform 0.6s;
+}
+
+.dark .amarbot-orb {
+  --brightness: 0.81;
+}
+
+[data-style="ember"] .amarbot-orb {
+  --brightness: 0.74;
+  --light: #ed6928;
+}
+
+.dark[data-style="ember"] .amarbot-orb {
+  --brightness: 0.66;
+}
+
+.amarbot-orb > canvas {
+  position: absolute;
+  inset: 0;
+  filter: var(--filter);
+  opacity: 0;
+  transition: opacity 0.45s;
+}
+
+[data-style="ember"] .amarbot-orb > canvas {
+  filter: var(--ember-palette);
+}
+
+.amarbot-orb[data-loaded="true"] > canvas {
+  opacity: 1;
 }
 
 .amarbot-orb::before,
 .amarbot-orb::after {
   content: "";
   position: absolute;
-  inset: -5%;
-  border-radius: 44% 56% 50% 50% / 57% 46% 54% 43%;
-  border: 1px solid color-mix(in oklch, var(--primary) 24%, transparent);
-  background: color-mix(in oklch, var(--primary) 5%, transparent);
-  animation: amarbot-orbit 18s linear infinite;
+  border-radius: 50%;
+  pointer-events: none;
 }
 
+/* Diffuse light behind the transparent Rive artboard. */
+.amarbot-orb::before {
+  inset: -15%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in oklab, var(--light) 20%, transparent),
+    transparent
+  );
+  animation: opal-breathe var(--pace) ease-in-out infinite alternate;
+}
+
+/* Still opal for reduced motion and while the runtime initializes. */
 .amarbot-orb::after {
-  inset: -9%;
-  animation-direction: reverse;
-  animation-duration: 26s;
-  opacity: 0.6;
+  inset: 11%;
+  filter: brightness(var(--brightness));
+  background:
+    radial-gradient(ellipse at 30% 17%, #fff, transparent 32%),
+    radial-gradient(ellipse at 74% 85%, var(--light), transparent 45%),
+    radial-gradient(
+      ellipse at 56% 46%,
+      transparent 42%,
+      #fff9 59%,
+      transparent 68%
+    ),
+    conic-gradient(
+      from 215deg,
+      var(--light),
+      #fff,
+      var(--light),
+      var(--background),
+      var(--light)
+    );
+  box-shadow: inset 0 0 1em #fff6;
+  transition: opacity 0.45s;
 }
-
-.amarbot-orb[data-state="thinking"]::before {
-  animation-duration: 2s;
+.amarbot-orb[data-loaded="true"]::after {
+  opacity: 0;
 }
-
-.amarbot-wave {
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 40%;
-  height: 46%;
+.amarbot-orb:is(
+  [data-motion="asleep"],
+  [data-state="muted"],
+  [data-state="agent_queue_paused"]
+) {
+  opacity: 0.52;
+  transform: scale(0.85);
 }
-
-.amarbot-wave span {
-  background: var(--primary-foreground);
-  width: 7%;
-  border-radius: 999px;
+.amarbot-orb[data-motion="listening"] {
+  --pace: 1.6s;
+  transform: scale(1.06);
 }
-
-.amarbot-orb:is([data-state="listening"], [data-state="speaking"]) span {
-  animation: amarbot-level 0.65s ease-in-out infinite alternate;
+.amarbot-orb[data-motion="thinking"] {
+  --pace: 1.1s;
+  transform: scale(0.94);
 }
-
-.amarbot-orb[data-state="listening"] span {
-  animation-duration: 1.1s;
+.amarbot-orb[data-motion="speaking"] {
+  --pace: 0.52s;
+  transform: scale(1.1);
 }
-
-@keyframes amarbot-orbit {
-  to {
-    transform: rotate(360deg);
-  }
+.amarbot-orb:is(
+  [data-state="connecting"],
+  [data-state="reconnecting"],
+  [data-state="agent_queued"]
+) {
+  opacity: 0.72;
+  --pace: 2s;
 }
-
-@keyframes amarbot-level {
+.amarbot-orb[data-state="transcribing"] {
+  --pace: 0.7s;
+}
+.amarbot-orb[data-state="replying"] {
+  transform: scale(1.02);
+}
+.amarbot-orb:is(
+    [data-state="approval_required"],
+    [data-state="input_required"]
+  )::before {
+  inset: 4%;
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--light) 55%, transparent),
+    0 0 2em color-mix(in oklab, var(--light) 16%, transparent);
+  animation-duration: 1.5s;
+}
+@keyframes opal-breathe {
   from {
-    transform: scaleY(0.4);
+    opacity: 0.42;
+    transform: scale(0.9);
   }
   to {
-    transform: scaleY(1.35);
+    opacity: 1;
+    transform: scale(1.08);
   }
 }
-
 @media (prefers-reduced-motion: reduce) {
+  .amarbot-orb,
   .amarbot-orb::before,
-  .amarbot-orb::after,
-  .amarbot-orb[data-state] .amarbot-wave span {
+  .amarbot-orb::after {
     animation: none;
+    transition: none;
   }
 }

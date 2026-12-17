@@ -5,7 +5,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { AmarbotOrb } from "./amarbot-orb";
+import { AmarbotOrb, type OrbTurn } from "./amarbot-orb";
 import { useAtomValue } from "jotai";
 import { PendingAgentRequestCard } from "@/components/pending-agent-request";
 import {
@@ -69,7 +69,7 @@ import {
 import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
 import { runBrowserVoiceTurn } from "@/lib/amarbot-browser-turn";
 import { daemonApi } from "@/api";
-import type { PersonaState } from "@/components/ai-elements/persona";
+
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { TooltipButton } from "@/components/ui/tooltip-button";
@@ -183,6 +183,7 @@ export function AmarbotVoicePanel({
   createVoiceChat,
   agentId,
   agentName,
+  selectors,
   background = false,
   onOpen,
   onActiveChange,
@@ -190,6 +191,7 @@ export function AmarbotVoicePanel({
   createVoiceChat: () => Promise<string>;
   agentId: string;
   agentName: string;
+  selectors: React.ReactNode;
   /** Render as a compact floating dock while another screen is open. */
   background?: boolean;
   onOpen?: () => void;
@@ -780,25 +782,24 @@ export function AmarbotVoicePanel({
 
   const connected = status === "connected";
   const queued = phase === "agent_queued" || phase === "agent_queue_paused";
-  const personaState: PersonaState =
-    phase === "listening"
+  const personaState: OrbTurn = !connected
+    ? status
+    : phase === "listening" || recording
       ? "listening"
       : playingReply
         ? "speaking"
-        : replyReconnecting ||
-            phase === "transcribing" ||
-            phase === "waiting" ||
-            phase === "replying" ||
-            phase === "agent_queued"
-          ? "thinking"
-          : "idle";
+        : replyReconnecting
+          ? "reconnecting"
+          : phase === "ready" && microphoneMuted
+            ? "muted"
+            : phase;
   const description = connected
     ? replyReconnecting
       ? "Reconnecting to the agent’s reply"
-      : phase === "ready" && microphoneMuted
-        ? "Microphone muted"
-        : phase === "ready" && playingReply
-          ? "Playing reply"
+      : phase === "ready" && playingReply
+        ? "Playing reply"
+        : phase === "ready" && microphoneMuted
+          ? "Microphone muted"
           : phase === "ready" && handsFree
             ? "Speak to start a turn"
             : phaseLabels[phase]
@@ -967,13 +968,13 @@ export function AmarbotVoicePanel({
   return (
     <section
       aria-label="Amarbot voice"
-      className="my-auto flex w-full max-w-2xl shrink-0 flex-col items-center gap-6 px-4 py-14"
+      className="my-auto flex w-full max-w-2xl shrink-0 flex-col items-center gap-3 px-4 py-8"
     >
       <AmarbotOrb state={personaState} />
-      <div className="mt-5 flex w-full flex-col items-center gap-2 text-center">
+      <div className="mt-3 flex w-full flex-col items-center gap-2 text-center">
         <p
           role="status"
-          className="max-w-full text-balance text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]"
+          className="max-w-full text-balance text-base font-medium [overflow-wrap:anywhere]"
         >
           {description}
         </p>
@@ -1015,105 +1016,112 @@ export function AmarbotVoicePanel({
           )
         )}
       </div>
-      <div
-        role="group"
-        aria-label="Voice controls"
-        className="flex max-w-full flex-wrap justify-center gap-2 [&_button]:rounded-full"
-      >
-        {connected ? (
-          <>
-            {inputControls}
-            {muteButton}
-            {hasSpeechPlayback && (
-              <TooltipButton
-                type="button"
-                variant="outline"
-                size="icon-lg"
-                aria-label="Silence reply"
-                title="Silence reply"
-                disabled={!playingReply}
-                onClick={() => attempt.current?.conversation?.stopPlayback()}
-              >
-                <VolumeX />
-              </TooltipButton>
-            )}
-            {phase !== "ready" && (
-              <TooltipButton
-                type="button"
-                variant="outline"
-                size="icon-lg"
-                aria-label="Stop voice turn"
-                title="Stop voice turn"
-                onClick={stopVoiceTurn}
-              >
-                <Square />
-              </TooltipButton>
-            )}
-            {agentCanStop && (
-              <TooltipButton
-                type="button"
-                variant="outline"
-                size="icon-lg"
-                className="text-destructive hover:text-destructive"
-                aria-label={queued ? "Cancel prompt" : "Stop agent"}
-                title={
-                  stoppingAgent
-                    ? "Sending stop…"
-                    : queued
-                      ? "Cancel prompt"
-                      : "Stop agent"
-                }
-                disabled={stoppingAgent}
-                onClick={stopAgent}
-              >
-                <OctagonX />
-              </TooltipButton>
-            )}
-            {endButton}
-          </>
-        ) : status === "connecting" ? (
-          <TooltipButton
-            type="button"
-            variant="outline"
-            size="icon-lg"
-            aria-label="Cancel"
-            title="Cancel"
-            onClick={disconnect}
+      <div className="flex max-w-full flex-col items-center gap-1 rounded-lg border bg-input/20 p-1.5 dark:bg-input/30">
+        {selectors}
+        <div className="flex w-full min-w-0 items-center justify-between gap-2 border-t pt-1.5">
+          <AmarbotSessionOptions
+            options={sessionConfig}
+            permissionMode={permissionMode}
+            disabled={status === "connecting"}
+            onConfigChange={(configId, value) =>
+              void changeSessionConfig(configId, value)
+            }
+            onPermissionModeChange={changePermissionMode}
+          />
+          <div
+            role="group"
+            aria-label="Voice controls"
+            className="flex max-w-full flex-wrap items-center justify-center gap-1.5"
           >
-            <X />
-          </TooltipButton>
-        ) : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              {/* Disabled buttons swallow hover, so the span carries the tooltip. */}
-              <span tabIndex={unsupported ? 0 : undefined}>
-                <Button
-                  type="button"
-                  size="lg"
-                  className="h-12 px-7 text-sm shadow-md"
-                  aria-label="Start voice"
-                  disabled={Boolean(unsupported)}
-                  onClick={() => void connect()}
-                >
-                  <Phone /> Start voice
-                </Button>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" className="max-w-64">
-              {unavailableReason}
-            </TooltipContent>
-          </Tooltip>
-        )}
+            {connected ? (
+              <>
+                {inputControls}
+                {muteButton}
+                {hasSpeechPlayback && (
+                  <TooltipButton
+                    type="button"
+                    variant="outline"
+                    size="icon-lg"
+                    aria-label="Silence reply"
+                    title="Silence reply"
+                    disabled={!playingReply}
+                    onClick={() =>
+                      attempt.current?.conversation?.stopPlayback()
+                    }
+                  >
+                    <VolumeX />
+                  </TooltipButton>
+                )}
+                {phase !== "ready" && (
+                  <TooltipButton
+                    type="button"
+                    variant="outline"
+                    size="icon-lg"
+                    aria-label="Stop voice turn"
+                    title="Stop voice turn"
+                    onClick={stopVoiceTurn}
+                  >
+                    <Square />
+                  </TooltipButton>
+                )}
+                {agentCanStop && (
+                  <TooltipButton
+                    type="button"
+                    variant="outline"
+                    size="icon-lg"
+                    className="text-destructive hover:text-destructive"
+                    aria-label={queued ? "Cancel prompt" : "Stop agent"}
+                    title={
+                      stoppingAgent
+                        ? "Sending stop…"
+                        : queued
+                          ? "Cancel prompt"
+                          : "Stop agent"
+                    }
+                    disabled={stoppingAgent}
+                    onClick={stopAgent}
+                  >
+                    <OctagonX />
+                  </TooltipButton>
+                )}
+                {endButton}
+              </>
+            ) : status === "connecting" ? (
+              <TooltipButton
+                type="button"
+                variant="outline"
+                size="icon-lg"
+                aria-label="Cancel"
+                title="Cancel"
+                onClick={disconnect}
+              >
+                <X />
+              </TooltipButton>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  {/* Disabled buttons swallow hover, so the span carries the tooltip. */}
+                  <span tabIndex={unsupported ? 0 : undefined}>
+                    <Button
+                      type="button"
+                      size="icon-lg"
+                      className="size-10 [&_svg]:size-5"
+                      aria-label="Start voice"
+                      disabled={Boolean(unsupported)}
+                      onClick={() => void connect()}
+                    >
+                      <Phone />
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-64">
+                  {unavailableReason}
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        </div>
       </div>
-      <AmarbotSessionOptions
-        options={sessionConfig}
-        permissionMode={permissionMode}
-        disabled={status === "connecting"}
-        onConfigChange={(configId, value) =>
-          void changeSessionConfig(configId, value)
-        }
-        onPermissionModeChange={changePermissionMode}
-      />
       {pendingCard && <div className="w-full">{pendingCard}</div>}
     </section>
   );

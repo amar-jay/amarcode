@@ -1,8 +1,11 @@
 "use client";
 
 import { cn } from "@/lib/utils";
+import wasm from "@rive-app/webgl2/rive.wasm?url";
+import fallback from "@rive-app/webgl2/rive_fallback.wasm?url";
 import type { RiveParameters } from "@rive-app/react-webgl2";
 import {
+  RuntimeLoader,
   useRive,
   useStateMachineInput,
   useViewModel,
@@ -12,8 +15,11 @@ import {
 import type { FC, ReactNode } from "react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 
+RuntimeLoader.setWasmUrl(wasm);
+RuntimeLoader.setWasmFallbackUrl(fallback);
+
 // Delays Rive initialization by one frame so that React Strict Mode's
-// immediate unmount cycle never creates a WebGL2 context. Only the
+// immediate unmount cycle never creates a Rive instance. Only the
 // second (real) mount will initialise, avoiding context exhaustion.
 const useStrictModeSafeInit = () => {
   const [ready, setReady] = useState(false);
@@ -47,7 +53,7 @@ interface PersonaProps {
 // The state machine name is always 'default' for Elements AI visuals
 const stateMachine = "default";
 
-const sources = {
+export const sources = {
   command: {
     dynamicColor: true,
     hasModel: true,
@@ -81,8 +87,8 @@ const sources = {
   opal: {
     dynamicColor: false,
     hasModel: false,
-    source:
-      "https://ejiidnob33g9ap1r.public.blob.vercel-storage.com/orb-1.2.riv",
+    // AI Elements Opal, orb-1.2.riv, bundled for offline voice sessions.
+    source: "/opal.riv",
   },
 };
 
@@ -244,7 +250,7 @@ export const Persona: FC<PersonaProps> = memo(
     );
 
     // Delay initialisation by one frame to avoid creating (and leaking)
-    // a WebGL2 context during React Strict Mode's first throw-away mount.
+    // a Rive instance during React Strict Mode's first throw-away mount.
     const ready = useStrictModeSafeInit();
 
     const { rive, RiveComponent } = useRive(

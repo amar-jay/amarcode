@@ -2,11 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import NewChatOptionsMenu from "./new-chat-options-menu";
-import { Check } from "lucide-react";
+import { SessionOptionItems } from "./session-option-picker";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { PromptInputButton } from "@/components/ai-elements/prompt-input";
@@ -97,7 +96,7 @@ export function SessionConfigControls({
                 >
                   <span className="block size-3 rounded-full bg-background transition-transform group-data-[state=checked]/switch:translate-x-[calc(100%-2px)] dark:bg-foreground dark:group-data-[state=checked]/switch:bg-primary-foreground" />
                 </span>
-                <span>{option.name}</span>
+                <span className="max-w-36 truncate">{option.name}</span>
               </PromptInputButton>
             ) : (
               <DropdownMenu key={option.id}>
@@ -107,28 +106,22 @@ export function SessionConfigControls({
                     disabled={disabled}
                     tooltip={option.description ?? option.name}
                   >
-                    <span>
+                    <span className="max-w-40 truncate">
                       {(option.options ?? []).find(
                         (choice) => choice.value === option.current_value,
                       )?.name ?? option.name}
                     </span>
                   </PromptInputButton>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-36">
-                  {(option.options ?? []).map((choice) => (
-                    <DropdownMenuItem
-                      key={choice.value}
-                      title={choice.description ?? undefined}
-                      onSelect={() =>
-                        onChange(option.id, { type: "id", value: choice.value })
-                      }
-                    >
-                      <span className="min-w-0 flex-1">{choice.name}</span>
-                      {option.current_value === choice.value && (
-                        <Check className="ml-auto size-3.5" />
-                      )}
-                    </DropdownMenuItem>
-                  ))}
+                <DropdownMenuContent
+                  align="start"
+                  className="w-max min-w-36 max-w-[min(18rem,85vw)]"
+                >
+                  <SessionOptionItems
+                    option={option}
+                    onChange={onChange}
+                    disabled={disabled}
+                  />
                 </DropdownMenuContent>
               </DropdownMenu>
             ),
