@@ -13,14 +13,14 @@ cp .dev.vars.example .dev.vars
 
 Set your model IDs and OpenRouter token in `.dev.vars` (ignored by Git). Start locally with `bun run dev`.
 
-For production, set `OPENROUTER_MODEL`, `OPENROUTER_TRANSCRIPTION_MODEL`, and `OPENROUTER_SPEECH_MODEL` in `wrangler.jsonc`, then configure secrets and deploy:
+For production, set `OPENROUTER_MODELS`, `OPENROUTER_TRANSCRIPTION_MODELS`, and `OPENROUTER_SPEECH_MODEL` in `wrangler.jsonc`, then configure secrets and deploy:
 
 ```sh
 bunx wrangler secret put OPENROUTER_API_KEY
 bun run deploy
 ```
 
-`OPENROUTER_MODEL` controls the existing inference routes. `OPENROUTER_TRANSCRIPTION_MODEL` controls `/audio/transcriptions` and is set to `openai/whisper-large-v3-turbo`. The proxy overrides client model selections and removes fallback `models` fields. Each inference route requires its corresponding model variable. Never put real secrets in `wrangler.jsonc` or commit `.dev.vars`.
+`OPENROUTER_MODELS` is a comma-separated list of the chat models clients may request; the first is the default, used when a request names no model or one not on the list. `OPENROUTER_TRANSCRIPTION_MODELS` does the same for `/audio/transcriptions` and defaults to `openai/whisper-large-v3-turbo`. The proxy removes fallback `models` fields. Each inference route requires its corresponding model variable. Never put real secrets in `wrangler.jsonc` or commit `.dev.vars`.
 
 ## Clients
 
@@ -40,7 +40,7 @@ const client = new OpenAI({
   apiKey: 'unused', // SDK placeholder; the proxy does not require authentication.
 });
 const result = await client.chat.completions.create({
-  model: 'worker-configured-model', // Overridden by OPENROUTER_MODEL.
+  model: 'worker-configured-model', // Replaced by the first OPENROUTER_MODELS entry unless listed there.
   messages: [{ role: 'user', content: 'Hello' }],
 });
 ```
@@ -56,7 +56,7 @@ curl http://localhost:8787/v1/audio/transcriptions \
   -F 'language=en'
 ```
 
-The response contains `text` and upstream usage data. Omit `language` for automatic detection. JSON requests can instead provide `input_audio: { "data": "<base64>", "format": "wav" }` alongside `model`. The proxy forwards transcription parameters and upstream errors unchanged. The proxy assigns `OPENROUTER_TRANSCRIPTION_MODEL` regardless of the client’s model field. If that model fails with a network error, 408, 429, or 5xx, the proxy retries the same audio once with `OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL` (`assemblyai/universal-3-6-pro`). Other errors, such as invalid audio, are returned without a retry.
+The response contains `text` and upstream usage data. Omit `language` for automatic detection. JSON requests can instead provide `input_audio: { "data": "<base64>", "format": "wav" }` alongside `model`. The proxy forwards transcription parameters and upstream errors unchanged. The proxy uses the requested model if `OPENROUTER_TRANSCRIPTION_MODELS` lists it, or else the first listed model. If that model fails with a network error, 408, 429, or 5xx, the proxy retries the same audio once with `OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL` (`assemblyai/universal-3-6-pro`). Other errors, such as invalid audio, are returned without a retry.
 
 ## Speech
 
@@ -89,7 +89,7 @@ Both `/v1` and `/api/v1` support:
 
 The proxy does not require client authentication. Upstream requests use the server’s `OPENROUTER_API_KEY`. Browser OPTIONS preflights are unauthenticated, and CORS permits any origin.
 
-Inference requests accept JSON objects with `Content-Type: application/json`. Transcriptions also accept `multipart/form-data`. The Worker assigns `OPENROUTER_TRANSCRIPTION_MODEL` for transcription and `OPENROUTER_MODEL` for the other inference routes, overriding `model` and removing `models`. Other fields, including tools, multimodal content, provider options, and streaming options, pass through. The chosen model must support the requested capability. Catalog responses describe OpenRouter’s catalog.
+Inference requests accept JSON objects with `Content-Type: application/json`. Transcriptions also accept `multipart/form-data`. For chat and transcription routes, the Worker uses the requested `model` if `OPENROUTER_MODELS` or `OPENROUTER_TRANSCRIPTION_MODELS` lists it, or else the first listed model, and removes `models`. Other fields, including tools, multimodal content, provider options, and streaming options, pass through. The chosen model must support the requested capability. Catalog responses describe OpenRouter’s catalog.
 
 Account, credits, key administration, and unlisted routes are blocked. Only Accept, HTTP-Referer, and X-Title client headers pass upstream, alongside the Worker’s authorization and the appropriate request content type. Upstream JSON errors and SSE bodies pass through unchanged. Network failures and redirects return generic 502 errors. Only transcription is retried, once, on its fallback model. Requests are not cached. No per-user quotas or rate limiting are implemented; any caller who can reach this handler can consume upstream credits.
 

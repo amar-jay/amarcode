@@ -3,8 +3,8 @@ import { handleRequest, type ProxyEnv } from '../src/index';
 
 const env: ProxyEnv = {
 	OPENROUTER_API_KEY: 'key',
-	OPENROUTER_MODEL: 'chat/model',
-	OPENROUTER_TRANSCRIPTION_MODEL: 'openai/whisper-large-v3-turbo',
+	OPENROUTER_MODELS: 'chat/model',
+	OPENROUTER_TRANSCRIPTION_MODELS: 'openai/whisper-large-v3-turbo',
 	OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL: 'assemblyai/universal-3-6-pro',
 	OPENROUTER_SPEECH_MODEL: 'qwen/qwen-audio-3.1-tts-flash',
 };

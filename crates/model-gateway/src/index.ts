@@ -1,6 +1,6 @@
 export interface ProxyEnv {
-	OPENROUTER_MODEL: string;
-	OPENROUTER_TRANSCRIPTION_MODEL: string;
+	OPENROUTER_MODELS: string;
+	OPENROUTER_TRANSCRIPTION_MODELS: string;
 	/** Tried once when the transcription model is unavailable. */
 	OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL?: string;
 	OPENROUTER_SPEECH_MODEL: string;
@@ -33,6 +33,11 @@ function withModel(body: string | FormData, model: string): string | FormData {
 	return copy;
 }
 
+function listedModel(models: string | undefined, requested: unknown): string | undefined {
+	const allowed = (models ?? '').split(',').map((model) => model.trim()).filter(Boolean);
+	return typeof requested === 'string' && allowed.includes(requested.trim()) ? requested.trim() : allowed[0];
+}
+
 function error(status: number, message: string, type: string): Response {
 	return Response.json({ error: { message, type, code: status } }, {
 		status, headers: { ...corsHeaders, 'Cache-Control': 'no-store' },
@@ -61,9 +66,8 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 
 	let body: string | FormData | undefined;
 	if (inference) {
-		const model = path === '/audio/transcriptions'
-			? env.OPENROUTER_TRANSCRIPTION_MODEL
-			: path === '/audio/speech' ? env.OPENROUTER_SPEECH_MODEL : env.OPENROUTER_MODEL;
+		const models = path === '/audio/transcriptions' ? env.OPENROUTER_TRANSCRIPTION_MODELS : env.OPENROUTER_MODELS;
+		let model = path === '/audio/speech' ? env.OPENROUTER_SPEECH_MODEL : listedModel(models, undefined);
 		if (typeof model !== 'string' || !model.trim()) {
 			return error(503, 'Model configuration is incomplete for this route.', 'configuration_error');
 		}
@@ -71,6 +75,7 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 		if (path === '/audio/transcriptions' && contentType === 'multipart/form-data') {
 			try { body = await request.formData(); }
 			catch { return error(400, 'Invalid multipart body.', 'invalid_request_error'); }
+			model = listedModel(models, body.get('model')) ?? model;
 			body.set('model', model);
 			body.delete('models');
 		} else {
@@ -86,6 +91,7 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 				return error(400, 'Expected a JSON object.', 'invalid_request_error');
 			}
 			const data = payload as Record<string, unknown>;
+			if (path !== '/audio/speech') model = listedModel(models, data.model) ?? model;
 			data.model = model;
 			delete data.models;
 			if (path === '/audio/speech') {
