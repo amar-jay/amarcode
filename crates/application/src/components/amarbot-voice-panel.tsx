@@ -45,6 +45,7 @@ import {
   createBrowserSpeechPlayback,
   createStreamingSpeechPlayback,
   speechCaptureSupported,
+  voiceContext,
   VoiceOfferError,
   type VoiceConversation,
   type VoiceOfferExchange,
@@ -246,6 +247,8 @@ export function AmarbotVoicePanel({
   const [hasSpeechPlayback, setHasSpeechPlayback] = useState(true);
   const [playingReply, setPlayingReply] = useState(false);
   const [transcript, setTranscript] = useState("");
+  /** Hands-free speech judged not meant for the agent, which can still be sent. */
+  const [ignoredSpeech, setIgnoredSpeech] = useState<string>();
   const [error, setError] = useState("");
   const [unsupported] = useState(voiceUnsupportedReason);
   const active = status !== "idle";
@@ -374,6 +377,7 @@ export function AmarbotVoicePanel({
     dispose(session);
     setVoiceChatId(undefined);
     configuredRun.current = undefined;
+    setIgnoredSpeech(undefined);
     setAnsweredRequests(new Set());
     setStatus("idle");
     setPhase("ready");
@@ -535,6 +539,7 @@ export function AmarbotVoicePanel({
           switch (event.phase) {
             case "listening":
               setError("");
+              setIgnoredSpeech(undefined);
               setPhase("listening");
               setAgentCanStop(false);
               setStoppingAgent(false);
@@ -582,8 +587,12 @@ export function AmarbotVoicePanel({
             case "error":
             case "reply":
             case "interrupted":
+            case "ignored":
               if (event.phase === "error") {
                 setError(event.text ?? "The voice turn could not finish.");
+              }
+              if (event.phase === "ignored") {
+                setIgnoredSpeech(event.text ?? "");
               }
               setPhase("ready");
               setRecording(false);
@@ -598,13 +607,14 @@ export function AmarbotVoicePanel({
       const conversation = useRecording
         ? await connectRecordingConversation({
             ...options,
-            async submit(turnId, blob, signal, emit) {
+            async submit(turnId, blob, signal, emit, source) {
               if (browserTurns) {
                 return runBrowserVoiceTurn({
                   chatId,
                   agentId,
                   audio: blob,
                   signal,
+                  checkIntent: source === "voice_activity",
                   configValues: assignmentsFromOptions(
                     sessionConfigRef.current,
                   ),
@@ -632,6 +642,7 @@ export function AmarbotVoicePanel({
                     "amarbot-chat-id": encodeURIComponent(chatId),
                     "amarbot-agent-id": encodeURIComponent(agentId),
                     "amarbot-turn-id": encodeURIComponent(turnId),
+                    "amarbot-source": source,
                     "amarbot-media-type": encodeURIComponent(blob.type),
                     "amarbot-channel": encodeURIComponent(onEvent.toJSON()),
                   },
@@ -726,6 +737,28 @@ export function AmarbotVoicePanel({
       conversation.interruptResponse();
     } catch {
       setError("Could not notify the peer that the voice turn stopped.");
+    }
+  }
+
+  /** Send speech the intent check held back as an ordinary prompt. */
+  async function sendIgnoredSpeech() {
+    const text = ignoredSpeech;
+    const chatId = voiceChatId;
+    if (!text || !chatId) return;
+    setIgnoredSpeech(undefined);
+    try {
+      await daemonApi.enqueuePrompt(
+        crypto.randomUUID(),
+        chatId,
+        agentId,
+        text,
+        [],
+        assignmentsFromOptions(sessionConfigRef.current),
+        voiceContext,
+      );
+      setTranscript(text);
+    } catch {
+      setError("Could not send that to the agent. Check the chat.");
     }
   }
 
@@ -952,6 +985,28 @@ export function AmarbotVoicePanel({
           <p className="text-xs text-muted-foreground">
             Spoken replies are unavailable here. Read replies in the chat.
           </p>
+        ) : ignoredSpeech !== undefined ? (
+          <div className="flex max-w-xl flex-col items-center gap-1">
+            <p className="text-xs text-muted-foreground">
+              Not sent: this didn’t sound addressed to the agent.
+            </p>
+            {ignoredSpeech && (
+              <p className="line-clamp-2 text-xs text-muted-foreground">
+                “{ignoredSpeech}”
+              </p>
+            )}
+            {ignoredSpeech && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto p-0 text-xs"
+                onClick={() => void sendIgnoredSpeech()}
+              >
+                Send anyway
+              </Button>
+            )}
+          </div>
         ) : (
           transcript && (
             <p className="line-clamp-2 max-w-xl text-sm text-muted-foreground">

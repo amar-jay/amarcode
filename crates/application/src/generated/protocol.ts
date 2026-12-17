@@ -256,8 +256,27 @@ export type RespondAgentParams = { request_id: string, result: JsonValue | null,
 
 export type RespondAgentResult = { ok: boolean, request_id: string, };
 
-export type TranscribeAudioParams = { audio_base64: string, mime_type: string, language: string | null, };
+export type TranscribeAudioParams = { audio_base64: string, mime_type: string, language: string | null,
+/**
+ * Also judge whether the speech is meant for the agent in this chat,
+ * using its recent messages, and report it as `intent`.
+ */
+intent_chat_id?: string, };
 
-export type TranscribeAudioResult = { text: string, };
+export type TranscribeAudioResult = { text: string,
+/**
+ * Present when `intent_chat_id` was given. Older daemons omit it.
+ */
+intent?: VoiceIntent, };
+
+export type VoiceIntent = {
+/**
+ * False only when the speech was judged not meant for the agent.
+ */
+addressed: boolean,
+/**
+ * False when the check failed or timed out, so the speech was let through unjudged.
+ */
+checked: boolean, };
 
 export type EditorEvent = { "type": "sessionStateUpdated", "payload": { snapshot: ChatSessionSnapshot, } } | { "type": "chatUpdated", "payload": { chat_id: string, } } | { "type": "runUpdated", "payload": { run_id: string, status: RunStatus, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "turnUpdated", "payload": { chat_id: string, run_id: string, user_message_id: string, request_id?: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "contextRestoration", "payload": { chat_id: string, run_id: string, source: string, } } | { "type": "contextUsageUpdated", "payload": { chat_id: string, run_id: string, usage: ContextUsage, } } | { "type": "messageUpdated", "payload": { message_id: string, status: MessageStatus, } } | { "type": "messagePartAdded", "payload": { message_id: string, ordinal: number, kind: MessagePartKind, } } | { "type": "approvalRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "questionRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "workspaceFilesChanged", "payload": { workspace_path: string, paths: Array<string>, } } | { "type": "agentConnectionChanged", "payload": { agent_id: string, connected: boolean, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "agentAuthRequired", "payload": { agent_id: string, run_id: string | null, methods: JsonValue, } } | { "type": "sessionCommandsUpdated", "payload": { chat_id: string, catalog: SessionCommands, } } | { "type": "sessionConfigUpdated", "payload": { chat_id: string, options: Array<SessionConfigOption>, } } | { "type": "subagentUpdated", "payload": { chat_id: string, run_id: string, subagent: SubagentSession, } } | { "type": "subagentSessionUpdate", "payload": { chat_id: string, run_id: string, session_id: string, update: JsonValue, } };

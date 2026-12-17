@@ -45,6 +45,8 @@ export async function runBrowserVoiceTurn(options: {
   emit: Emit;
   /** Session settings for the agent, applied when the prompt starts. */
   configValues?: SessionConfigAssignment[];
+  /** Check hands-free speech is meant for the agent before sending it. */
+  checkIntent?: boolean;
 }): Promise<void> {
   const { chatId, agentId, signal } = options;
   const emit = (phase: VoiceTurnEvent["phase"], text?: string): void => {
@@ -52,12 +54,18 @@ export async function runBrowserVoiceTurn(options: {
   };
 
   let transcript: string;
+  let addressed: boolean;
   try {
+    // The daemon judges intent beside transcription: one round trip.
     const result = await daemonApi.transcribeAudio(
       await blobBase64(options.audio),
       options.audio.type,
+      undefined,
+      options.checkIntent ? chatId : undefined,
     );
     transcript = result.text.trim();
+    // A daemon without the check omits intent; the speech goes through.
+    addressed = result.intent?.addressed ?? true;
   } catch (error) {
     if (signal.aborted) return;
     const message = errorMessage(error);
@@ -75,6 +83,7 @@ export async function runBrowserVoiceTurn(options: {
     return emit("error", "No speech was recognized.");
   }
   emit("transcript", transcript);
+  if (options.checkIntent && !addressed) return emit("ignored", transcript);
 
   // Listen before submitting so no update can slip between the two.
   let wake: (() => void) | undefined;

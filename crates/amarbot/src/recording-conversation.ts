@@ -25,6 +25,7 @@ const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
   "reply",
   "error",
   "interrupted",
+  "ignored",
 ]);
 /** Phases showing the turn's prompt reached the daemon, which keeps it if the voice turn is cancelled. */
 const deliveredPhases = new Set<VoiceTurnEvent["phase"]>([
@@ -56,12 +57,16 @@ interface RecordingOptions extends Pick<
     microphone: MediaStreamTrack,
     options: SpeechInputOptions,
   ) => Promise<SpeechInput>;
-  /** Receives each turn's speech as 16 kHz mono WAV. */
+  /**
+   * Receives each turn's speech as 16 kHz mono WAV. Hands-free turns
+   * (`voice_activity`) should be checked for whether they address the agent.
+   */
   submit(
     id: string,
     audio: Blob,
     signal: AbortSignal,
     emit: (event: VoiceTurnEvent) => void,
+    source: SpeechSource,
   ): Promise<void>;
 }
 
@@ -324,7 +329,7 @@ export async function connectRecordingConversation(
       void (previous ?? Promise.resolve())
         .then(() => {
           turn.cancel.signal.throwIfAborted();
-          return options.submit(id, audio, turn.cancel.signal, emit);
+          return options.submit(id, audio, turn.cancel.signal, emit, source);
         })
         .catch((error: unknown) => {
           if (turn.cancel.signal.aborted) return;

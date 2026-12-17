@@ -86,6 +86,7 @@ const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
   "reply",
   "error",
   "interrupted",
+  "ignored",
 ]);
 /** Phases showing the turn's prompt reached the daemon. */
 const deliveredPhases = new Set<VoiceTurnEvent["phase"]>([
@@ -295,7 +296,8 @@ export async function connectVoiceConversation(
     if (
       event.phase === "reply" ||
       event.phase === "error" ||
-      event.phase === "interrupted"
+      event.phase === "interrupted" ||
+      event.phase === "ignored"
     ) {
       clearTimeout(endTimer);
       pendingEnd = undefined;

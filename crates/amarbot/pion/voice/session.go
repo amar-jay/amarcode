@@ -58,7 +58,9 @@ type session struct {
 }
 
 type turn struct {
-	id              string
+	id string
+	// "manual" or "voice_activity"; hands-free speech is checked for intent.
+	source          string
 	ctx             context.Context
 	cancel          context.CancelFunc
 	timer           *time.Timer
@@ -115,6 +117,7 @@ func (s *session) speech(event pion.SpeechEvent) {
 		}
 		ctx, cancel := context.WithCancel(s.ctx)
 		current := newTurn(ctx, cancel, event.TurnID)
+		current.source = event.Source
 		current.after = after
 		s.turn = current
 		current.timer = time.AfterFunc(maxTurnDuration, func() { s.finishCapture(current, true) })
@@ -256,10 +259,11 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 
 // RunRecording processes one completed recording and emits its turn events.
 // Canceling ctx stops delivery and any RPCs still in flight.
-func (chat Chat) RunRecording(ctx context.Context, id string, audio []byte, mimeType string, emit func(pion.TurnEvent)) {
+func (chat Chat) RunRecording(ctx context.Context, id, source string, audio []byte, mimeType string, emit func(pion.TurnEvent)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	current := newTurn(ctx, cancel, id)
+	current.source = source
 	current.endedAt = time.Now()
 	s := &session{ctx: ctx, chat: chat, turn: current, emit: emit}
 	s.publish(current, "transcribing", "")
@@ -268,7 +272,13 @@ func (chat Chat) RunRecording(ctx context.Context, id string, audio []byte, mime
 
 func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 	defer current.markDelivered()
-	text, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType)
+	// Hands-free speech is judged for intent beside transcription.
+	var intentChat string
+	if current.source == "voice_activity" {
+		intentChat = s.chat.ChatID
+	}
+	transcription, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType, intentChat)
+	text := transcription.Text
 	if err != nil {
 		var rpcError *daemon.RPCError
 		message := "Could not contact the Amarcode daemon to transcribe this turn."
@@ -302,6 +312,11 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 		s.publish(current, "transcript", limitText(text, "…"))
 	}
 	s.mu.Unlock()
+	// A daemon without the check leaves Intent nil, and the speech goes through.
+	if intent := transcription.Intent; intentChat != "" && intent != nil && !intent.Addressed {
+		s.finish(current, "ignored", limitText(text, "…"))
+		return
+	}
 	if current.after != nil {
 		select {
 		case <-current.after:

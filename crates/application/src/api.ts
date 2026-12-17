@@ -330,12 +330,15 @@ export const daemonApi = {
     audioBase64: string,
     mimeType: string,
     language?: string,
+    /** Also judge whether the speech is meant for the agent in this chat. */
+    intentChatId?: string,
   ): Promise<TranscribeAudioResult> =>
     invoke("transcribe_audio", {
       params: {
         audio_base64: audioBase64,
         mime_type: mimeType,
         language: language ?? null,
+        ...(intentChatId ? { intent_chat_id: intentChatId } : {}),
       },
     }),
   deleteChat: (chatId: string): Promise<DeleteChatResult> =>

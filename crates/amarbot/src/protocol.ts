@@ -41,6 +41,8 @@ const turnPhases = [
   "reply",
   "interrupted",
   "error",
+  // Hands-free speech judged not meant for the agent; text is the transcript.
+  "ignored",
 ] as const;
 
 export type VoiceTurnEvent = {

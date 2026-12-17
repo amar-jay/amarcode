@@ -22,6 +22,15 @@ func serveRecording(w http.ResponseWriter, r *http.Request, chat voice.Chat, med
 		http.Error(w, "Unsupported recording format", http.StatusUnsupportedMediaType)
 		return
 	}
+	source := r.URL.Query().Get("source")
+	switch source {
+	case "":
+		source = "manual"
+	case "manual", "voice_activity":
+	default:
+		http.Error(w, "Invalid turn source", http.StatusBadRequest)
+		return
+	}
 	id := r.URL.Query().Get("turn_id")
 	if id == "" || len(id) > 128 {
 		http.Error(w, "Invalid turn ID", http.StatusBadRequest)
@@ -48,7 +57,7 @@ func serveRecording(w http.ResponseWriter, r *http.Request, chat voice.Chat, med
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	out := json.NewEncoder(w)
-	chat.RunRecording(ctx, id, audio, mediaType, func(event pion.TurnEvent) {
+	chat.RunRecording(ctx, id, source, audio, mediaType, func(event pion.TurnEvent) {
 		if ctx.Err() != nil {
 			return
 		}

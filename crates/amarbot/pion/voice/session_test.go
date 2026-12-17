@@ -53,7 +53,7 @@ func TestRunRecordingStreamsReply(t *testing.T) {
 	chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
 	var phases []string
 	var reply string
-	chat.RunRecording(ctx, "recording-1", []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+	chat.RunRecording(ctx, "recording-1", "manual", []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
 		phases = append(phases, event.Phase)
 		if event.Phase == "reply_delta" {
 			fixture.complete()
@@ -64,6 +64,44 @@ func TestRunRecordingStreamsReply(t *testing.T) {
 	})
 	if reply != "First sentence. Second sentence. Final sentence." || fixture.submissions.Load() != 1 {
 		t.Fatalf("unexpected recording reply %q with events %v", reply, phases)
+	}
+}
+
+func TestHandsFreeSpeechIsCheckedForIntent(t *testing.T) {
+	for _, test := range []struct {
+		name, source              string
+		notAddressed, unsupported bool
+		checks, submissions       int32
+		last                      string
+	}{
+		{name: "addressed hands-free speech is sent", source: "voice_activity", checks: 1, submissions: 1, last: "reply"},
+		{name: "speech for someone else is not sent", source: "voice_activity", notAddressed: true, checks: 1, last: "ignored"},
+		{name: "an older daemon lets speech through", source: "voice_activity", unsupported: true, checks: 1, submissions: 1, last: "reply"},
+		{name: "push-to-talk speech is not checked", source: "manual", notAddressed: true, submissions: 1, last: "reply"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			fixture := newVoiceFixture(t, ctx, "direct recording")
+			fixture.notAddressed = test.notAddressed
+			fixture.intentUnsupported = test.unsupported
+			chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
+			var last pion.TurnEvent
+			chat.RunRecording(ctx, "recording-1", test.source, []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+				last = event
+				if event.Phase == "reply_delta" {
+					fixture.complete()
+				}
+			})
+			if last.Phase != test.last || fixture.intentChecks.Load() != test.checks ||
+				fixture.submissions.Load() != test.submissions {
+				t.Fatalf("ended with %q after %d checks and %d submissions",
+					last.Phase, fixture.intentChecks.Load(), fixture.submissions.Load())
+			}
+			if test.last == "ignored" && last.Text != "Describe the change." {
+				t.Fatalf("ignored turn did not carry its transcript: %q", last.Text)
+			}
+		})
 	}
 }
 
@@ -367,6 +405,9 @@ type voiceFixture struct {
 	secondReady        atomic.Bool
 	finished           atomic.Bool
 	submissions        atomic.Int32
+	intentChecks       atomic.Int32
+	notAddressed       bool
+	intentUnsupported  bool
 	paused             bool
 	queued             atomic.Value
 	failRemoval        chan struct{}
@@ -450,22 +491,33 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 	switch request.Method {
 	case "transcribe_audio":
 		var audio struct {
-			AudioBase64 string `json:"audio_base64"`
-			MimeType    string `json:"mime_type"`
+			AudioBase64  string `json:"audio_base64"`
+			MimeType     string `json:"mime_type"`
+			IntentChatID string `json:"intent_chat_id"`
 		}
 		if err := json.Unmarshal(request.Params, &audio); err != nil {
 			return err
 		}
+		reply := map[string]any{"text": "Describe the change."}
+		if audio.IntentChatID != "" {
+			f.intentChecks.Add(1)
+			if audio.IntentChatID != fixtureChat {
+				return fmt.Errorf("intent judged for the wrong chat: %q", audio.IntentChatID)
+			}
+			if !f.intentUnsupported {
+				reply["intent"] = map[string]bool{"addressed": !f.notAddressed, "checked": true}
+			}
+		}
 		data, err := base64.StdEncoding.DecodeString(audio.AudioBase64)
 		if err == nil && audio.MimeType == "audio/webm" && string(data) == "webm fixture" {
-			return result(map[string]string{"text": "Describe the change."})
+			return result(reply)
 		}
 		if err != nil || audio.MimeType != "audio/ogg" ||
 			!bytes.HasPrefix(data, []byte("OggS")) || !bytes.Contains(data, []byte("OpusHead")) ||
 			!bytes.Contains(data, []byte{0xf8, 0xff, 0xfe}) {
 			return fmt.Errorf("not the expected Ogg/Opus audio")
 		}
-		return result(map[string]string{"text": "Describe the change."})
+		return result(reply)
 	case "subscribe_events":
 		if err := result(map[string]bool{"subscribed": true, "prompt_request_ids": true}); err != nil {
 			return err

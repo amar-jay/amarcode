@@ -538,11 +538,29 @@ pub struct TranscribeAudioParams {
     pub mime_type: String,
     #[serde(default)]
     pub language: Option<String>,
+    /// Also judge whether the speech is meant for the agent in this chat,
+    /// using its recent messages, and report it as `intent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub intent_chat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct TranscribeAudioResult {
     pub text: String,
+    /// Present when `intent_chat_id` was given. Older daemons omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub intent: Option<VoiceIntent>,
+}
+
+/// Whether transcribed speech is meant for the agent.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct VoiceIntent {
+    /// False only when the speech was judged not meant for the agent.
+    pub addressed: bool,
+    /// False when the check failed or timed out, so the speech was let through unjudged.
+    pub checked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]

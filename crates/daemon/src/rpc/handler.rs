@@ -624,10 +624,33 @@ async fn cancel_subagent(app: &App, params: Value) -> Result<Value> {
     })
 }
 
-async fn transcribe_audio_rpc(_app: &App, params: Value) -> Result<Value> {
+async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
     let p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
+    let intent_chat_id = p.intent_chat_id.clone();
     let text = tokio::task::block_in_place(|| crate::service::transcribe_audio(p))?;
-    to_value(crate::protocol::rpc::TranscribeAudioResult { text })
+    // Judge intent here, beside transcription, so a remote client makes one
+    // round trip. Without readable chat history, judge the speech alone.
+    let intent = intent_chat_id.map(|chat_id| {
+        tokio::task::block_in_place(|| {
+            let recent: Vec<crate::protocol::Message> = app
+                .chats
+                .get_with_message_page(
+                    &chat_id,
+                    crate::service::voice_intent::VOICE_INTENT_CONTEXT_MESSAGES,
+                    None,
+                )
+                .map(|detail| {
+                    detail
+                        .messages
+                        .into_iter()
+                        .map(|item| item.message)
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::service::classify_voice_intent(&recent, &text)
+        })
+    });
+    to_value(crate::protocol::rpc::TranscribeAudioResult { text, intent })
 }
 
 async fn respond_agent(app: &App, params: Value) -> Result<Value> {

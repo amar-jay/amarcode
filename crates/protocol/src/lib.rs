@@ -127,6 +127,7 @@ pub fn typescript_bindings() -> String {
         rpc::RespondAgentResult::decl(&config),
         rpc::TranscribeAudioParams::decl(&config),
         rpc::TranscribeAudioResult::decl(&config),
+        rpc::VoiceIntent::decl(&config),
         EditorEvent::decl(&config),
     ];
 

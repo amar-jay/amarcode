@@ -25,9 +25,11 @@ pub mod chat_manager;
 pub mod prompt_queue;
 pub mod session;
 pub mod transcription;
+pub mod voice_intent;
 pub mod workspace;
 
 pub use agent_manager::{AgentManager, ResolvedAgent};
 pub use chat_manager::{ChatDetail, ChatManager, MessageDetail};
 pub use session::{ClassifiedFailure, PendingAgentRequest, PromptResult, SessionManager};
 pub use transcription::transcribe_audio;
+pub use voice_intent::classify_voice_intent;

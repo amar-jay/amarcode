@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { VoiceTurnEvent } from "../src/protocol";
+import type { SpeechSource, VoiceTurnEvent } from "../src/protocol";
 import { connectRecordingConversation } from "../src/recording-conversation";
 import type {
   SpeechInput,
@@ -25,6 +25,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Submission {
   id: string;
+  source: SpeechSource;
   audio: Blob;
   signal: AbortSignal;
   emit(event: VoiceTurnEvent): void;
@@ -90,9 +91,9 @@ async function recordingHarness(
     },
     onTurn: (event) => turns.push(event),
     onControlError: (message) => notices.push(message),
-    submit: (id, audio, signal, emit) =>
+    submit: (id, audio, signal, emit, source) =>
       new Promise<void>((finish) =>
-        submissions.push({ id, audio, signal, emit, finish }),
+        submissions.push({ id, source, audio, signal, emit, finish }),
       ),
   });
   /** Start a manual turn. */
@@ -234,14 +235,55 @@ test("closing voice cancels a detached turn", async () => {
   expect(submissions[0]!.signal.aborted).toBe(true);
 });
 
+test("tells submit whether a turn was hands-free, and ends ignored turns silently", async () => {
+  const { conversation, submissions, turns, spoken, speak, triggerBoundary } =
+    await recordingHarness();
+  await speak();
+  const manual = submissions[0]!;
+  expect(manual.source).toBe("manual");
+  // Delivered, so the next turn need not wait behind it.
+  manual.emit({
+    type: "turn",
+    turnId: manual.id,
+    phase: "reply",
+    elapsedMs: 0,
+  });
+
+  await conversation.setHandsFreeEnabled(true);
+  triggerBoundary("started");
+  triggerBoundary("ended");
+  await wait(20);
+  const handsFree = submissions[1]!;
+  expect(handsFree.source).toBe("voice_activity");
+  handsFree.emit({
+    type: "turn",
+    turnId: handsFree.id,
+    phase: "ignored",
+    elapsedMs: 0,
+    text: "Honey, did you feed the cat?",
+  });
+  expect(turns.at(-1)).toMatchObject({ phase: "ignored" });
+  expect(spoken).toEqual([]);
+  // The ignored turn ended, so new speech starts a fresh turn.
+  triggerBoundary("started");
+  expect(turns.at(-1)).toMatchObject({ phase: "listening" });
+  conversation.close();
+});
+
 test("never uploads a turn with no speech or an unheard microphone", async () => {
   let result: SpeechTurnResult = {
     heard: true,
     voicedMs: 0,
     audio: new Int16Array(0),
   };
-  const { conversation, submissions, turns, notices, speak, triggerSilentInput } =
-    await recordingHarness(() => result);
+  const {
+    conversation,
+    submissions,
+    turns,
+    notices,
+    speak,
+    triggerSilentInput,
+  } = await recordingHarness(() => result);
 
   await speak();
   expect(submissions).toHaveLength(0);

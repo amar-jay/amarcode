@@ -91,7 +91,7 @@ function scriptDaemon(transcript: string, steps: Step[]) {
 const requestId = () =>
   vi.mocked(daemonApi.enqueuePrompt).mock.calls[0]?.[0] as string;
 
-async function run(signal = new AbortController().signal) {
+async function run(signal = new AbortController().signal, checkIntent = false) {
   const events: { phase: string; text?: string }[] = [];
   await runBrowserVoiceTurn({
     chatId: "chat-1",
@@ -99,6 +99,7 @@ async function run(signal = new AbortController().signal) {
     audio: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }),
     signal,
     emit: (event) => events.push(event),
+    checkIntent,
   });
   return events;
 }
@@ -119,6 +120,8 @@ describe("runBrowserVoiceTurn", () => {
     expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
       "AQID",
       "audio/webm",
+      undefined,
+      undefined,
     );
     expect(daemonApi.enqueuePrompt).toHaveBeenCalledWith(
       expect.any(String),
@@ -137,6 +140,54 @@ describe("runBrowserVoiceTurn", () => {
       { phase: "reply_delta", text: " Fixed it." },
       { phase: "reply", text: "Looking now. The tests fail. Fixed it." },
     ]);
+  });
+
+  it("does not send hands-free speech meant for someone else", async () => {
+    scriptDaemon("Honey, did you feed the cat?", []);
+    vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+      text: "Honey, did you feed the cat?",
+      intent: { addressed: false, checked: true },
+    });
+    const events = await run(undefined, true);
+    expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
+      "AQID",
+      "audio/webm",
+      undefined,
+      "chat-1",
+    );
+    expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      { phase: "transcript", text: "Honey, did you feed the cat?" },
+      { phase: "ignored", text: "Honey, did you feed the cat?" },
+    ]);
+  });
+
+  it("sends addressed speech, and speech an older daemon did not judge", async () => {
+    for (const intent of [{ addressed: true, checked: true }, undefined]) {
+      vi.clearAllMocks();
+      scriptDaemon("Fix the build", [
+        { status: "completed", reply: "Fixed it." },
+      ]);
+      vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+        text: "Fix the build",
+        ...(intent ? { intent } : {}),
+      });
+      const events = await run(undefined, true);
+      expect(daemonApi.enqueuePrompt).toHaveBeenCalledOnce();
+      expect(events.at(-1)).toEqual({ phase: "reply", text: "Fixed it." });
+    }
+  });
+
+  it("does not ask push-to-talk turns to be judged", async () => {
+    scriptDaemon("Fix the build", [{ status: "completed", reply: "Done." }]);
+    await run();
+    expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
+      "AQID",
+      "audio/webm",
+      undefined,
+      undefined,
+    );
+    expect(daemonApi.enqueuePrompt).toHaveBeenCalledOnce();
   });
 
   it("never prompts the agent with Whisper's silence filler", async () => {

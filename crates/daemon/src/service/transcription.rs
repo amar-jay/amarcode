@@ -262,6 +262,7 @@ mod tests {
             audio_base64: audio.into(),
             mime_type: mime.into(),
             language: None,
+            intent_chat_id: None,
         };
         assert!(transcribe_audio(params("", "audio/webm"))
             .unwrap_err()
