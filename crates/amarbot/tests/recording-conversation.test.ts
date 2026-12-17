@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { VoiceTurnEvent } from "../src/protocol";
+import { connectRecordingConversation } from "../src/recording-conversation";
+import { maxTurnMs } from "../src/voice-activity";
+
+/** Browser audio stand-ins: a speaking microphone and an instant recorder. */
+const globals = ["AudioContext", "MediaStream", "MediaRecorder"] as const;
+const prior = new Map<string, PropertyDescriptor | undefined>();
+const node = () => ({ connect: (next: unknown) => next, disconnect() {} });
+const microphone = {
+  enabled: true,
+  muted: false,
+  readyState: "live",
+  stop() {},
+} as unknown as MediaStreamTrack;
+
+beforeEach(() => {
+  for (const name of globals)
+    prior.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+  const define = (name: string, value: unknown) =>
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  define(
+    "MediaStream",
+    class {
+      constructor(readonly tracks: unknown[] = []) {}
+    },
+  );
+  define(
+    "AudioContext",
+    class {
+      state = "running";
+      currentTime = 0;
+      async resume() {}
+      async close() {}
+      createMediaStreamSource = node;
+      createGain = () => ({ ...node(), gain: { setValueAtTime() {} } });
+      createDelay = () => ({ ...node(), delayTime: { value: 0 } });
+      createMediaStreamDestination = () => ({
+        ...node(),
+        stream: { getAudioTracks: () => [microphone] },
+      });
+      createAnalyser = () => ({
+        ...node(),
+        fftSize: 32,
+        getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0.05),
+      });
+    },
+  );
+  define(
+    "MediaRecorder",
+    class {
+      static isTypeSupported = (type: string) =>
+        type === "audio/webm;codecs=opus";
+      state: RecordingState = "inactive";
+      mimeType = "audio/webm;codecs=opus";
+      ondataavailable?: (event: { data: Blob }) => void;
+      onstop?: () => void;
+      onerror?: () => void;
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["audio"]) });
+        this.onstop?.();
+      }
+    },
+  );
+});
+
+afterEach(() => {
+  for (const name of globals) {
+    const descriptor = prior.get(name);
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
+});
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface Submission {
+  id: string;
+  signal: AbortSignal;
+  emit(event: VoiceTurnEvent): void;
+  finish(): void;
+}
+
+function recordingHarness() {
+  const submissions: Submission[] = [];
+  const turns: VoiceTurnEvent[] = [];
+  const notices: string[] = [];
+  const conversation = connectRecordingConversation({
+    microphone,
+    onTurn: (event) => turns.push(event),
+    onControlError: (message) => notices.push(message),
+    submit: (id, _audio, signal, emit) =>
+      new Promise<void>((finish) =>
+        submissions.push({ id, signal, emit, finish }),
+      ),
+  });
+  /** Speak long enough to pass the speech meter, then release Talk. */
+  async function speak() {
+    const id = conversation.startSpeaking();
+    await wait(200);
+    conversation.finishSpeaking();
+    // The recorder stops after the 160 ms pre-roll delay.
+    await wait(220);
+    return id;
+  }
+  const phase = (event: Partial<VoiceTurnEvent> & { turnId: string }) => ({
+    type: "turn" as const,
+    elapsedMs: 0,
+    phase: "agent_queued" as const,
+    ...event,
+  });
+  return { conversation, submissions, turns, notices, speak, phase };
+}
+
+test("new speech keeps a turn that has not reached the daemon and orders the prompts", async () => {
+  const { conversation, submissions, turns, speak, phase } = recordingHarness();
+  const first = await speak();
+  expect(submissions.map((s) => s.id)).toEqual([first]);
+
+  const second = await speak();
+  const [earlier] = submissions;
+  expect(earlier!.signal.aborted).toBe(false);
+  // The second prompt waits until the first reaches the daemon.
+  expect(submissions).toHaveLength(1);
+
+  earlier!.emit(phase({ turnId: first, phase: "agent_queued" }));
+  await wait(0);
+  expect(earlier!.signal.aborted).toBe(true);
+  expect(submissions.map((s) => s.id)).toEqual([first, second]);
+  // The detached turn is silent: neither interrupted nor queued in the UI.
+  expect(turns.filter((t) => t.turnId === first).map((t) => t.phase)).toEqual([
+    "listening",
+    "transcribing",
+  ]);
+  conversation.close();
+});
+
+test("new speech still interrupts a turn whose prompt already reached the daemon", async () => {
+  const { conversation, submissions, turns, speak, phase } = recordingHarness();
+  const first = await speak();
+  submissions[0]!.emit(phase({ turnId: first, phase: "agent_started" }));
+
+  const second = conversation.startSpeaking();
+  expect(submissions[0]!.signal.aborted).toBe(true);
+  expect(
+    turns.some((t) => t.turnId === first && t.phase === "interrupted"),
+  ).toBe(true);
+  expect(second).not.toBe(first);
+  conversation.close();
+});
+
+test("closing voice cancels a detached turn", async () => {
+  const { conversation, submissions, speak } = recordingHarness();
+  await speak();
+  conversation.startSpeaking();
+  expect(submissions[0]!.signal.aborted).toBe(false);
+  conversation.close();
+  expect(submissions[0]!.signal.aborted).toBe(true);
+});
+
+test("sends a turn and explains when it reaches the time limit", async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  let limit: (() => void) | undefined;
+  globalThis.setTimeout = ((handler: () => void, ms?: number) => {
+    if (ms === maxTurnMs) {
+      limit = handler;
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }
+    return realSetTimeout(handler, ms);
+  }) as typeof setTimeout;
+  try {
+    const { conversation, submissions, notices } = recordingHarness();
+    const id = conversation.startSpeaking();
+    await wait(200);
+    expect(limit).toBeDefined();
+    limit!();
+    await wait(220);
+    expect(submissions.map((s) => s.id)).toEqual([id]);
+    expect(notices).toEqual([
+      "Amarbot sent this turn when it reached the 2-minute limit. Start a new turn to keep talking.",
+    ]);
+    conversation.close();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});

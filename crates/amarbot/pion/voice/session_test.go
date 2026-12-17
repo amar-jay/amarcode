@@ -29,7 +29,9 @@ const (
 func TestCaptureLimitDoesNotCutOffAudioTail(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	current := &turn{ctx: ctx, cancel: cancel, endedAt: time.Now(), timer: time.NewTimer(time.Hour)}
+	current := newTurn(ctx, cancel, "")
+	current.endedAt = time.Now()
+	current.timer = time.NewTimer(time.Hour)
 	defer current.timer.Stop()
 	s := &session{turn: current}
 
@@ -668,4 +670,55 @@ func (f *voiceFixture) pendingRequest(userMessageID, kind string) {
 
 func (f *voiceFixture) event(name string, payload map[string]string) {
 	f.events <- map[string]any{"type": name, "payload": payload}
+}
+
+func TestNewSpeechDetachesAnUndeliveredTurn(t *testing.T) {
+	s := &session{ctx: context.Background()}
+	ctx, cancel := context.WithCancel(s.ctx)
+	previous := newTurn(ctx, cancel, "voice-1")
+	previous.endedAt = time.Now()
+	previous.captured = true
+	s.turn = previous
+
+	s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started"})
+	next := s.turn
+	defer next.timer.Stop()
+	if next == nil || next.id != "voice-2" || !previous.detached || next.after == nil {
+		t.Fatal("new speech did not detach the transcribing turn")
+	}
+	if previous.ctx.Err() != nil {
+		t.Fatal("detaching canceled the turn before its prompt reached the daemon")
+	}
+	previous.markDelivered()
+	select {
+	case <-next.after:
+	default:
+		t.Fatal("the next turn is not ordered after the detached turn")
+	}
+	select {
+	case <-previous.ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the detached turn was not released after delivery")
+	}
+}
+
+func TestNewSpeechInterruptsADeliveredOrUnfinishedTurn(t *testing.T) {
+	for name, prepare := range map[string]func(*turn){
+		"delivered":      func(current *turn) { current.endedAt = time.Now(); current.markDelivered() },
+		"still speaking": func(*turn) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &session{ctx: context.Background()}
+			ctx, cancel := context.WithCancel(s.ctx)
+			previous := newTurn(ctx, cancel, "voice-1")
+			prepare(previous)
+			s.turn = previous
+
+			s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started"})
+			defer s.turn.timer.Stop()
+			if previous.detached || previous.ctx.Err() == nil || s.turn.after != nil {
+				t.Fatal("new speech should interrupt this turn")
+			}
+		})
+	}
 }

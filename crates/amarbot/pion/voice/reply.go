@@ -34,6 +34,7 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 	if !stream.SupportsPromptRequestIDs() {
 		_ = stream.Close()
 		result, err := client.Prompt(ctx, prompt)
+		current.markDelivered()
 		if err != nil {
 			return "", errors.New("The daemon could not complete this turn. Check the chat for details.")
 		}
@@ -50,6 +51,8 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 		current.queuedRequestID = requestID
 	}
 	s.mu.Unlock()
+	// The daemon keeps a queued prompt even if this turn is cancelled.
+	current.markDelivered()
 	var queuePhase string
 	observeQueue := func(queue *daemon.PromptQueue) error {
 		phase, err := voiceQueuePhase(queue, requestID)

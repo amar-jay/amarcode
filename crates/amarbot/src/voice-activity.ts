@@ -7,6 +7,10 @@ export interface VoiceActivityOptions {
 
 const frameMs = 20;
 const leadInMs = 160;
+/** Hands-free waits this long in silence before ending a turn, so a pause to think does not split it. */
+export const defaultSilenceMs = 1_200;
+/** Longest single voice turn; the Go peer's maxTurnDuration matches it. */
+export const maxTurnMs = 120_000;
 export const noSpeechMessage =
   "No speech detected. Hold Talk while you speak, then send.";
 /** A turn needs this much audio at speech level to be worth transcribing. */
@@ -29,7 +33,7 @@ export function createVoiceActivityDetector(
 ) {
   const minimumRms = options.minimumRms ?? 0.015;
   const attackMs = options.attackMs ?? 60;
-  const silenceMs = options.silenceMs ?? 400;
+  const silenceMs = options.silenceMs ?? defaultSilenceMs;
   if (
     !Number.isFinite(minimumRms) ||
     minimumRms <= 0 ||

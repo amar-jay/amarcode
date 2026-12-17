@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { createVoiceActivityDetector } from "../src/voice-activity";
+import {
+  createVoiceActivityDetector,
+  defaultSilenceMs,
+} from "../src/voice-activity";
+
+/** Silent 20 ms frames that keep a turn open before the one that ends it. */
+const silenceFrames = defaultSilenceMs / 20 - 1;
 
 test("calibrates above the minimum RMS without treating steady room noise as speech", () => {
   const detector = createVoiceActivityDetector();
@@ -10,7 +16,7 @@ test("calibrates above the minimum RMS without treating steady room noise as spe
   expect(detector.observe(0.065, 20, false)).toBeUndefined();
   expect(detector.observe(0.065, 20, false)).toBeUndefined();
   expect(detector.observe(0.065, 20, false)).toBe("started");
-  for (let frame = 0; frame < 19; frame++) {
+  for (let frame = 0; frame < silenceFrames; frame++) {
     expect(detector.observe(0.035, 20, false)).toBeUndefined();
   }
   expect(detector.observe(0.035, 20, false)).toBe("ended");
@@ -59,7 +65,7 @@ test("waits for playback to end before calibrating instead of running uncalibrat
   expect(detector.observe(0.065, 20, false)).toBe("started");
 });
 
-test("rejects short sounds and keeps a turn open through brief pauses", () => {
+test("rejects short sounds and keeps a turn open through a pause to think", () => {
   const detector = createVoiceActivityDetector();
   expect(detector.observe(0.05, 20, false)).toBeUndefined();
   expect(detector.observe(0, 20, false)).toBeUndefined();
@@ -67,11 +73,12 @@ test("rejects short sounds and keeps a turn open through brief pauses", () => {
   expect(detector.observe(0.05, 20, false)).toBeUndefined();
   expect(detector.observe(0.05, 20, false)).toBe("started");
 
-  for (let frame = 0; frame < 15; frame++) {
+  // A one-second pause mid-sentence does not end the turn.
+  for (let frame = 0; frame < 50; frame++) {
     expect(detector.observe(0, 20, false)).toBeUndefined();
   }
   expect(detector.observe(0.05, 20, false)).toBeUndefined();
-  for (let frame = 0; frame < 19; frame++) {
+  for (let frame = 0; frame < silenceFrames; frame++) {
     expect(detector.observe(0, 20, false)).toBeUndefined();
   }
   expect(detector.observe(0, 20, false)).toBe("ended");

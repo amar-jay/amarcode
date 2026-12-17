@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	maxTurnDuration = 30 * time.Second
+	// Matches maxTurnMs in the TypeScript client.
+	maxTurnDuration = 2 * time.Minute
 	audioTail       = 150 * time.Millisecond
 	maxAudioBytes   = 2 << 20
 )
@@ -66,6 +67,32 @@ type turn struct {
 	captured        bool
 	agentTurn       daemon.PromptResult
 	queuedRequestID string
+
+	// Newer speech replaced this turn before its prompt reached the daemon.
+	// It still delivers the prompt, silently, and is then released.
+	detached bool
+	// Closed once the prompt reaches the daemon or the turn ends.
+	delivered     chan struct{}
+	deliveredOnce sync.Once
+	// The previous turn's delivered channel, to keep prompts in spoken order.
+	after <-chan struct{}
+}
+
+func newTurn(ctx context.Context, cancel context.CancelFunc, id string) *turn {
+	return &turn{id: id, ctx: ctx, cancel: cancel, delivered: make(chan struct{})}
+}
+
+func (t *turn) markDelivered() {
+	t.deliveredOnce.Do(func() { close(t.delivered) })
+}
+
+func (t *turn) isDelivered() bool {
+	select {
+	case <-t.delivered:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *session) speech(event pion.SpeechEvent) {
@@ -78,9 +105,13 @@ func (s *session) speech(event pion.SpeechEvent) {
 		if s.turn != nil && s.turn.id == event.TurnID {
 			return
 		}
-		s.discardTurn("interrupted")
+		after := s.detachUndeliveredTurn()
+		if after == nil {
+			s.discardTurn("interrupted")
+		}
 		ctx, cancel := context.WithCancel(s.ctx)
-		current := &turn{id: event.TurnID, ctx: ctx, cancel: cancel}
+		current := newTurn(ctx, cancel, event.TurnID)
+		current.after = after
 		s.turn = current
 		current.timer = time.AfterFunc(maxTurnDuration, func() { s.finishCapture(current, true) })
 		s.publish(current, "listening", "")
@@ -141,9 +172,43 @@ func (s *session) readAudio(track *webrtc.TrackRemote) {
 	}
 }
 
+// detachUndeliveredTurn lets a turn whose speech has ended keep going when
+// new speech starts, so the daemon still receives what the user said. It
+// returns the detached turn's delivery signal, or nil if there was none.
+// Called while mu is held.
+func (s *session) detachUndeliveredTurn() <-chan struct{} {
+	previous := s.turn
+	if previous == nil || previous.endedAt.IsZero() || previous.isDelivered() {
+		return nil
+	}
+	s.turn = nil
+	previous.detached = true
+	go func() {
+		select {
+		case <-previous.delivered:
+		case <-previous.ctx.Done():
+		}
+		previous.cancel()
+	}()
+	return previous.delivered
+}
+
+// endTurn releases current, which may already be detached. Called while mu is held.
+func (s *session) endTurn(current *turn) {
+	if s.turn == current {
+		s.discardTurn("")
+		return
+	}
+	current.cancel()
+	current.markDelivered()
+	if current.writer != nil {
+		_ = current.writer.Close()
+	}
+}
+
 func (s *session) finishCapture(current *turn, reachedLimit bool) {
 	s.mu.Lock()
-	if s.turn != current || current.captured || current.ctx.Err() != nil {
+	if (s.turn != current && !current.detached) || current.captured || current.ctx.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
@@ -158,14 +223,18 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 		current.endedAt = time.Now()
 	}
 	if current.writer == nil || current.writer.Close() != nil {
-		s.publish(current, "error", "No usable speech audio was captured.")
-		s.discardTurn("")
+		if s.turn == current {
+			s.publish(current, "error", "No usable speech audio was captured.")
+		}
+		s.endTurn(current)
 		s.mu.Unlock()
 		return
 	}
 	current.writer = nil
 	audio := current.audio.Bytes()
-	s.publish(current, "transcribing", "")
+	if s.turn == current {
+		s.publish(current, "transcribing", "")
+	}
 	s.mu.Unlock()
 	s.processAudio(current, audio, "audio/ogg")
 }
@@ -175,13 +244,15 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 func (chat Chat) RunRecording(ctx context.Context, id string, audio []byte, mimeType string, emit func(pion.TurnEvent)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	current := &turn{id: id, ctx: ctx, cancel: cancel, endedAt: time.Now()}
+	current := newTurn(ctx, cancel, id)
+	current.endedAt = time.Now()
 	s := &session{ctx: ctx, chat: chat, turn: current, emit: emit}
 	s.publish(current, "transcribing", "")
 	s.processAudio(current, audio, mimeType)
 }
 
 func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
+	defer current.markDelivered()
 	text, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType)
 	if err != nil {
 		var rpcError *daemon.RPCError
@@ -208,12 +279,21 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 		return
 	}
 	s.mu.Lock()
-	if s.turn != current || current.ctx.Err() != nil {
+	if (s.turn != current && !current.detached) || current.ctx.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
-	s.publish(current, "transcript", limitText(text, "…"))
+	if s.turn == current {
+		s.publish(current, "transcript", limitText(text, "…"))
+	}
 	s.mu.Unlock()
+	if current.after != nil {
+		select {
+		case <-current.after:
+		case <-current.ctx.Done():
+			return
+		}
+	}
 
 	reply, err := s.agentReply(current, text)
 	if errors.Is(err, errAgentStopped) {
@@ -344,6 +424,7 @@ func (s *session) discardTurn(phase string) {
 	}
 	s.turn = nil
 	current.cancel()
+	current.markDelivered()
 	if current.timer != nil {
 		current.timer.Stop()
 	}
