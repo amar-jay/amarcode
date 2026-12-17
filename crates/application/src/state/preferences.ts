@@ -5,7 +5,7 @@ import type { PermissionMode } from "./permission-mode";
 export type Theme = "light" | "dark" | "system";
 export type Palette = "monochrome" | "ember";
 
-function readTheme(): Theme {
+export function readTheme(): Theme {
   const stored = localStorage.getItem("amarcode-theme");
   return stored === "light" || stored === "dark" || stored === "system"
     ? stored

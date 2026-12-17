@@ -1,3 +1,4 @@
+import { readTheme, readPalette } from "@/state/preferences";
 import { StrictMode, Suspense, lazy, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -7,7 +8,6 @@ import {
 import {
   activeSession,
   launchLink,
-  openSession,
   savedConnections,
 } from "@/lib/web-connections";
 import {
@@ -17,7 +17,13 @@ import {
 import "./index.css";
 
 const WebApp = lazy(() => import("./web-app"));
-document.documentElement.dataset.style = "ember";
+document.documentElement.dataset.style = readPalette();
+const theme = readTheme();
+document.documentElement.classList.toggle(
+  "dark",
+  theme === "dark" ||
+    (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches),
+);
 
 /**
  * What to connect to on load: a launch link first (removed from the address
@@ -38,7 +44,7 @@ function initialTarget(): WebConnectTarget {
       }
     return {
       url: link.url,
-      connecting: token ? openSession(link.url, token, true) : undefined,
+      token,
     };
   }
   const session = activeSession();
@@ -48,7 +54,8 @@ function initialTarget(): WebConnectTarget {
   );
   return {
     url: session.url,
-    connecting: openSession(session.url, session.token, keep),
+    token: session.token,
+    keep,
   };
 }
 const initial = initialTarget();
