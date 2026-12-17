@@ -1,0 +1,185 @@
+import type { VoiceTurnEvent } from "@amarcode/amarbot";
+import type { ChatDetail } from "@/generated/protocol";
+
+type Playback = {
+  play(text: string, id: string, started?: () => void): void;
+  enqueue(text: string, id: string, started?: () => void): void;
+  isPlaying(): boolean;
+  stop(): void;
+};
+
+export function progress(detail: ChatDetail) {
+  const turn = detail.session_state.turn;
+  if (!turn) return;
+  const index = detail.messages.findIndex(
+    (m) => m.message.id === turn.user_message_id,
+  );
+  if (index < 0) return;
+  const seen = new Set<string>();
+  for (const message of detail.messages.slice(index + 1).reverse()) {
+    if (message.message.role === "user") return;
+    for (const part of [...message.parts].reverse()) {
+      if (part.kind !== "tool_call") continue;
+      try {
+        const tool = JSON.parse(part.content_json);
+        const id = tool.toolCallId ?? tool.tool_call_id;
+        if (!id || seen.has(id) || !tool.status) continue;
+        seen.add(id);
+        if (tool.status !== "in_progress") continue;
+        switch (tool.kind) {
+          case "read":
+            return "I'm reading through the files.";
+          case "search":
+            return "I'm searching the workspace.";
+          case "edit":
+            return "I'm making changes to the files.";
+          case "execute":
+            return /\b(test|tests|pytest|vitest|jest)\b/i.test(tool.title ?? "")
+              ? "I'm running tests."
+              : "I'm running a command.";
+          case "fetch":
+            return "I'm fetching information.";
+        }
+      } catch {
+        /* Ignore incomplete tool metadata. */
+      }
+    }
+  }
+}
+
+// A quiet major chord with a slow swell, generated locally.
+function ambience(context: AudioContext) {
+  const volume = context.createGain();
+  volume.gain.value = 0;
+  volume.connect(context.destination);
+  const notes = [196, 246.94, 293.66].map((frequency) => {
+    const note = context.createOscillator();
+    note.frequency.value = frequency;
+    note.connect(volume);
+    note.start();
+    return note;
+  });
+  volume.gain.linearRampToValueAtTime(0.009, context.currentTime + 1.5);
+  return () => {
+    const now = context.currentTime;
+    volume.gain.cancelScheduledValues(now);
+    volume.gain.setTargetAtTime(0, now, 0.025);
+    notes.forEach((note) => note.stop(now + 0.15));
+    notes[0].onended = () => volume.disconnect();
+  };
+}
+
+export function voicePresence(
+  engine: Playback | undefined,
+  audio: AudioContext | undefined,
+  activity: () => Promise<string | undefined>,
+  status: (text: string) => void,
+) {
+  let current = "";
+  let transcript = "";
+  let waiting = false;
+  let enabled = false;
+  let quiet = false;
+  let cue = false;
+  let last = "";
+  let generation = 0;
+  let ambientReady = false;
+  let fade: (() => void) | undefined;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  function later(ms: number, callback: () => void) {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      callback();
+    }, ms);
+    timers.add(timer);
+  }
+  function sync() {
+    if (enabled && waiting && ambientReady && audio && !engine?.isPlaying()) {
+      fade ??= ambience(audio);
+    } else {
+      fade?.();
+      fade = undefined;
+    }
+  }
+  function cancel() {
+    generation++;
+    waiting = ambientReady = false;
+    timers.forEach(clearTimeout);
+    timers.clear();
+    if (cue) engine?.stop();
+    cue = false;
+    sync();
+    status("");
+  }
+  function say(text: string) {
+    if (!waiting || engine?.isPlaying() || text === last) return;
+    last = text;
+    status(text);
+    cue = Boolean(engine);
+    engine?.play(text, "presence-" + current);
+    later(4500, () => status(""));
+  }
+  function start() {
+    if (waiting || quiet) return;
+    waiting = true;
+    const token = generation;
+    if (!last)
+      later(2000, () =>
+        say(
+          /\b(check|review|inspect|look)\b/i.test(transcript)
+            ? "Let me take a look."
+            : /\b(why|how|what)\b/i.test(transcript)
+              ? "Let me think about that."
+              : "Give me a moment.",
+        ),
+      );
+    later(5000, () => {
+      ambientReady = true;
+      sync();
+    });
+    async function check() {
+      const text = await activity().catch(() => undefined);
+      if (token !== generation) return;
+      if (text) say(text);
+      later(18000, check);
+    }
+    later(15000, check);
+  }
+  return {
+    sync,
+    ambient(value: boolean) {
+      enabled = value;
+      sync();
+    },
+    silence() {
+      quiet = true;
+      cancel();
+    },
+    cancel,
+    turn(event: VoiceTurnEvent) {
+      if (event.phase === "listening" || !current) {
+        cancel();
+        current = event.turnId;
+        quiet = false;
+        last = "";
+        transcript = "";
+      }
+      if (event.turnId !== current) return;
+      if (event.phase === "transcript") transcript = event.text ?? "";
+      if (event.phase === "agent_started" || event.phase === "agent_resumed")
+        start();
+      else if (event.phase !== "reply_reconnected") cancel();
+    },
+    playback: engine && {
+      ...engine,
+      play(text: string, id: string, started?: () => void) {
+        cancel();
+        engine.play(text, id, started);
+      },
+      enqueue(text: string, id: string, started?: () => void) {
+        cancel();
+        engine.enqueue(text, id, started);
+      },
+    },
+  };
+}

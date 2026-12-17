@@ -1,3 +1,4 @@
+import { ambientVoiceAtom } from "@/state/preferences";
 import { AgentSetupButton } from "@/components/agent-setup-button";
 import { isWeb } from "@/lib/platform";
 import { daemonConnectionGenerationAtom } from "@/state/daemon-events";
@@ -1107,6 +1108,7 @@ function GeneralPanel({
   verboseReasoning: boolean;
   setVerboseReasoning: (value: boolean) => void;
 }) {
+  const [ambient, setAmbient] = useAtom(ambientVoiceAtom);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [cleanupStatus, setCleanupStatus] =
@@ -1169,6 +1171,12 @@ function GeneralPanel({
           checked={verboseReasoning}
           onCheckedChange={setVerboseReasoning}
         />
+        <PreferenceRow
+          title="AmarBot ambient audio"
+          description="Play soft tones after five seconds while waiting for a voice reply."
+          checked={ambient}
+          onCheckedChange={setAmbient}
+        />
         {isWeb && <WebNotificationsRow />}
       </div>
       <div className="mt-4 flex items-center justify-between border-y border-border py-1 mb-4">
@@ -1182,6 +1190,7 @@ function GeneralPanel({
             setRestoreWorkspace(true);
             setTimestamps(false);
             setVerboseReasoning(false);
+            setAmbient(true);
           }}
         >
           <RotateCcw data-icon="inline-start" />

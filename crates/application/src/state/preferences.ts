@@ -79,3 +79,10 @@ export const pinnedChatIdsAtom = atomWithStorage<string[]>(
   undefined,
   { getOnInit: true },
 );
+
+export const ambientVoiceAtom = atomWithStorage<boolean>(
+  "amarcode-ambient-voice",
+  true,
+  undefined,
+  { getOnInit: true },
+);

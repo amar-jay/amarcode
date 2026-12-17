@@ -1,3 +1,5 @@
+import { ambientVoiceAtom } from "@/state/preferences";
+import { voicePresence, progress } from "@/lib/voice-presence";
 import { createPortal } from "react-dom";
 import { voiceHeaderHostAtom } from "@/state/chat-header";
 import {
@@ -84,6 +86,7 @@ import { cn } from "@/lib/utils";
 const SPEECH_ENDPOINT = "https://free.amarcode.amarjay.com/v1/audio/speech";
 
 type VoiceAttempt = {
+  presence?: ReturnType<typeof voicePresence>;
   abort: AbortController;
   stream?: MediaStream;
   conversation?: VoiceConversation;
@@ -92,6 +95,7 @@ type VoiceAttempt = {
 };
 
 function dispose(attempt: VoiceAttempt | null) {
+  attempt?.presence?.cancel();
   attempt?.abort.abort();
   attempt?.conversation?.close();
   attempt?.speech?.close();
@@ -199,7 +203,12 @@ export function AmarbotVoicePanel({
   onActiveChange?: (active: boolean) => void;
 }) {
   const attempt = useRef<VoiceAttempt | null>(null);
+  const ambient = useAtomValue(ambientVoiceAtom);
+  const [notice, setNotice] = useState("");
   const [voiceChatId, setVoiceChatId] = useState<string>();
+  useEffect(() => {
+    attempt.current?.presence?.ambient(ambient);
+  }, [ambient, voiceChatId]);
   const [answeredRequests, setAnsweredRequests] = useState<ReadonlySet<string>>(
     new Set(),
   );
@@ -405,6 +414,7 @@ export function AmarbotVoicePanel({
       // Streaming and fallback engines share one playing state.
       const syncPlaying = () => {
         if (attempt.current !== session) return;
+        session.presence?.sync();
         setPlayingReply(
           session.speech?.isPlaying() ?? fallbackPlayback?.isPlaying() ?? false,
         );
@@ -438,17 +448,19 @@ export function AmarbotVoicePanel({
         : session.desktopPlayback;
       // Prefer streamed Qwen speech from the gateway. Local engines take over
       // whenever the service is unreachable or fails.
-      const playback =
-        typeof AudioContext === "function"
-          ? createStreamingSpeechPlayback({
-              endpoint: SPEECH_ENDPOINT,
-              fallback: fallbackPlayback,
-              onPlayingChange: syncPlaying,
-              onError(message) {
-                console.warn(`Streaming speech unavailable: ${message}`);
-              },
-            })
-          : fallbackPlayback;
+      const audio =
+        typeof AudioContext === "function" ? new AudioContext() : undefined;
+      const playback = audio
+        ? createStreamingSpeechPlayback({
+            audioContext: audio,
+            endpoint: SPEECH_ENDPOINT,
+            fallback: fallbackPlayback,
+            onPlayingChange: syncPlaying,
+            onError(message) {
+              console.warn(`Streaming speech unavailable: ${message}`);
+            },
+          })
+        : fallbackPlayback;
       if (playback && playback !== fallbackPlayback) {
         session.speech = playback as ReturnType<
           typeof createStreamingSpeechPlayback
@@ -492,6 +504,18 @@ export function AmarbotVoicePanel({
 
       const chatId = await createVoiceChat();
       if (attempt.current !== session) return;
+      session.presence = voicePresence(
+        playback,
+        audio,
+        async () =>
+          progress(
+            (await daemonApi.getChat(chatId, true, true, {
+              messageLimit: 8,
+            })) as ChatDetail,
+          ),
+        setNotice,
+      );
+      session.presence.ambient(ambient);
       setVoiceChatId(chatId);
       // Start the agent session now so it is configured before the first turn.
       void daemonApi.discoverCommands(chatId, agentId).catch(() => {});
@@ -508,7 +532,7 @@ export function AmarbotVoicePanel({
         microphone,
         signal: session.abort.signal,
         handsFree: true,
-        playback,
+        playback: session.presence.playback,
         // Approvals Amarbot answers itself need no spoken notice.
         announceRequest: (phase) =>
           phase !== "approval_required" ||
@@ -538,6 +562,7 @@ export function AmarbotVoicePanel({
         },
         onTurn(event) {
           if (attempt.current !== session) return;
+          session.presence?.turn(event);
           switch (event.phase) {
             case "listening":
               setError("");
@@ -736,6 +761,7 @@ export function AmarbotVoicePanel({
     setReplyReconnecting(false);
     stopRequest.current = undefined;
     try {
+      attempt.current?.presence?.silence();
       conversation.interruptResponse();
     } catch {
       setError("Could not notify the peer that the voice turn stopped.");
@@ -767,6 +793,7 @@ export function AmarbotVoicePanel({
   function stopAgent() {
     if (stopRequest.current) return;
     try {
+      attempt.current?.presence?.silence();
       const id = attempt.current?.conversation?.stopAgent();
       if (!id) {
         setAgentCanStop(false);
@@ -802,7 +829,7 @@ export function AmarbotVoicePanel({
           ? "Microphone muted"
           : phase === "ready" && handsFree
             ? "Speak to start a turn"
-            : phaseLabels[phase]
+            : notice || phaseLabels[phase]
     : status === "connecting"
       ? "Connecting…"
       : `Talk to ${agentName}`;
@@ -1044,10 +1071,11 @@ export function AmarbotVoicePanel({
                     size="icon-lg"
                     aria-label="Silence reply"
                     title="Silence reply"
-                    disabled={!playingReply}
-                    onClick={() =>
-                      attempt.current?.conversation?.stopPlayback()
-                    }
+                    disabled={!playingReply && phase !== "waiting"}
+                    onClick={() => {
+                      attempt.current?.presence?.silence();
+                      attempt.current?.conversation?.stopPlayback();
+                    }}
                   >
                     <VolumeX />
                   </TooltipButton>
