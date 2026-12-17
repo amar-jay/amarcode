@@ -28,6 +28,8 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const OFFER_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ANSWER_BYTES: u64 = 1 << 20;
 const READY_PREFIX: &str = "AMARBOT_LISTENING ";
+/// A two-minute turn of 16 kHz mono WAV is about 3.8 MiB; the peer accepts the same.
+const MAX_RECORDING_BYTES: usize = 4 << 20;
 
 #[derive(Default)]
 pub struct AmarbotPeer {
@@ -116,7 +118,7 @@ pub async fn amarbot_recording(
         media_type.as_str(),
         "audio/webm" | "audio/ogg" | "audio/mp4" | "audio/wav"
     ) || audio.is_empty()
-        || audio.len() > 2 << 20
+        || audio.len() > MAX_RECORDING_BYTES
         || turn_id.is_empty()
         || turn_id.len() > 128
     {

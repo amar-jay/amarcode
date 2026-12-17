@@ -12,6 +12,9 @@ import (
 	"github.com/amar-jay/amarcode/crates/amarbot/pion/voice"
 )
 
+// A two-minute turn of 16 kHz mono WAV is about 3.8 MiB.
+const maxRecordingBytes = 4 << 20
+
 func serveRecording(w http.ResponseWriter, r *http.Request, chat voice.Chat, mediaType string) {
 	switch mediaType {
 	case "audio/webm", "audio/ogg", "audio/mp4", "audio/wav":
@@ -24,11 +27,11 @@ func serveRecording(w http.ResponseWriter, r *http.Request, chat voice.Chat, med
 		http.Error(w, "Invalid turn ID", http.StatusBadRequest)
 		return
 	}
-	audio, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2<<20))
+	audio, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRecordingBytes))
 	var oversized *http.MaxBytesError
 	switch {
 	case errors.As(err, &oversized):
-		http.Error(w, "Recording exceeds 2 MiB", http.StatusRequestEntityTooLarge)
+		http.Error(w, "Recording exceeds 4 MiB", http.StatusRequestEntityTooLarge)
 		return
 	case err != nil || len(audio) == 0:
 		http.Error(w, "Could not read recording", http.StatusBadRequest)
