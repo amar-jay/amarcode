@@ -93,3 +93,30 @@ it("ignores completed tools even when an earlier event says running", () => {
   detail.messages[1].parts.pop();
   expect(progress(detail)).toContain("reading");
 });
+
+it("cancels slow cues on fresh speech and distinguishes repeated failures", async () => {
+  vi.useFakeTimers();
+  const status = vi.fn();
+  const controller = voicePresence(
+    undefined,
+    undefined,
+    async () => undefined,
+    status,
+  );
+  function turn(phase: VoiceTurnEvent["phase"], turnId = "a") {
+    controller.turn({ type: "turn", turnId, phase, elapsedMs: 0 });
+  }
+  turn("transcribing");
+  vi.advanceTimersByTime(2200);
+  expect(status).toHaveBeenLastCalledWith("One second, please.");
+  turn("listening", "b");
+  turn("error");
+  expect(status).toHaveBeenLastCalledWith("");
+  turn("transcribing", "b");
+  turn("error", "b");
+  expect(status).toHaveBeenLastCalledWith(expect.stringContaining("missed"));
+  turn("listening", "c");
+  turn("transcribing", "c");
+  turn("error", "c");
+  expect(status).toHaveBeenLastCalledWith(expect.stringContaining("trouble"));
+});

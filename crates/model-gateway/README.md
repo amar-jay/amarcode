@@ -56,7 +56,7 @@ curl http://localhost:8787/v1/audio/transcriptions \
   -F 'language=en'
 ```
 
-The response contains `text` and upstream usage data. Omit `language` for automatic detection. JSON requests can instead provide `input_audio: { "data": "<base64>", "format": "wav" }` alongside `model`. The proxy forwards transcription parameters and upstream errors unchanged. The proxy uses the requested model if `OPENROUTER_TRANSCRIPTION_MODELS` lists it, or else the first listed model. If that model fails with a network error, 408, 429, or 5xx, the proxy retries the same audio once with `OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL` (`assemblyai/universal-3-6-pro`). Other errors, such as invalid audio, are returned without a retry.
+The response contains `text` and upstream usage data. Omit `language` for automatic detection. JSON requests can instead provide `input_audio: { "data": "<base64>", "format": "wav" }` alongside `model`. The proxy forwards transcription parameters and upstream errors unchanged. The proxy uses the requested model if `OPENROUTER_TRANSCRIPTION_MODELS` lists it, or else the first listed model. If that model fails with a network error, 408, 429, or 5xx, the proxy retries the same audio once with `OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL` (`assemblyai/universal-3-6-pro`). The first complete nonempty transcript wins. Both attempts share a 15-second deadline. Immediate client errors such as invalid audio do not trigger a fallback.
 
 ## Speech
 

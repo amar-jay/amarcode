@@ -1,3 +1,6 @@
+import slow from "./recovery-slow.wav?inline";
+import missed from "./recovery-missed.wav?inline";
+import again from "./recovery-again.wav?inline";
 import type { VoiceTurnEvent } from "@amarcode/amarbot";
 import type { ChatDetail } from "@/generated/protocol";
 
@@ -74,7 +77,45 @@ export function voicePresence(
   audio: AudioContext | undefined,
   activity: () => Promise<string | undefined>,
   status: (text: string) => void,
+  playingChanged: () => void = () => {},
 ) {
+  let recovering: AudioBufferSourceNode | undefined;
+  let transcribing = false;
+  let failures = 0;
+  const clips = new Map<string, Promise<AudioBuffer | undefined>>();
+  if (audio?.decodeAudioData) {
+    for (const url of [slow, missed, again]) {
+      clips.set(
+        url,
+        fetch(url)
+          .then((r) => r.arrayBuffer())
+          .then((bytes) => audio.decodeAudioData(bytes))
+          .catch(() => undefined),
+      );
+    }
+  }
+  async function recover(url: string, label: string) {
+    if (quiet || engine?.isPlaying()) return;
+    const token = generation;
+    status(label);
+    later(4500, () => status(""));
+    const buffer = await clips.get(url);
+    if (!audio || !buffer || token !== generation || engine?.isPlaying())
+      return;
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    source.onended = () => {
+      source.disconnect();
+      if (recovering === source) {
+        recovering = undefined;
+        playingChanged();
+      }
+    };
+    recovering = source;
+    source.start();
+    playingChanged();
+  }
   let current = "";
   let transcript = "";
   let waiting = false;
@@ -103,6 +144,12 @@ export function voicePresence(
   }
   function cancel() {
     generation++;
+    transcribing = false;
+    if (recovering) {
+      recovering.stop();
+      recovering = undefined;
+      playingChanged();
+    }
     waiting = ambientReady = false;
     timers.forEach(clearTimeout);
     timers.clear();
@@ -147,6 +194,7 @@ export function voicePresence(
   }
   return {
     sync,
+    recovering: () => Boolean(recovering),
     ambient(value: boolean) {
       enabled = value;
       sync();
@@ -165,13 +213,39 @@ export function voicePresence(
         transcript = "";
       }
       if (event.turnId !== current) return;
-      if (event.phase === "transcript") transcript = event.text ?? "";
+      if (event.phase === "transcribing") {
+        if (transcribing) return;
+        cancel();
+        transcribing = true;
+        later(2200, () => void recover(slow, "One second, please."));
+        return;
+      }
+      if (event.phase === "error" && transcribing) {
+        cancel();
+        failures++;
+        if (failures > 1)
+          void recover(
+            again,
+            "I'm having trouble transcribing. Please try again in a moment.",
+          );
+        else void recover(missed, "I missed that. Could you say it again?");
+        return;
+      }
+      if (event.phase === "transcript") {
+        failures = 0;
+        transcript = event.text ?? "";
+      }
       if (event.phase === "agent_started" || event.phase === "agent_resumed")
         start();
       else if (event.phase !== "reply_reconnected") cancel();
     },
     playback: engine && {
       ...engine,
+      isPlaying: () => Boolean(recovering) || engine.isPlaying(),
+      stop() {
+        cancel();
+        engine.stop();
+      },
       play(text: string, id: string, started?: () => void) {
         cancel();
         engine.play(text, id, started);

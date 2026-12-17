@@ -11,7 +11,7 @@ export interface ProxyEnv {
 
 const inferencePaths = new Set(['/chat/completions', '/completions', '/responses', '/embeddings', '/audio/transcriptions', '/audio/speech']);
 const catalogPaths = new Set(['/models', '/embeddings/models', '/providers']);
-const responseHeaders = ['content-type', 'retry-after', 'x-request-id', 'x-generation-id', 'openrouter-processing-ms'];
+const responseHeaders = ['content-type', 'retry-after', 'x-request-id', 'x-generation-id', 'openrouter-processing-ms', 'x-transcription-route'];
 const corsHeaders = {
 	'Access-Control-Allow-Origin': '*',
 	'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -117,21 +117,16 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 	// Fetch generates the multipart boundary when sending FormData.
 	if (typeof body === 'string') headers.set('Content-Type', 'application/json');
 	const fallbackModel = path === '/audio/transcriptions' ? env.OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL?.trim() : undefined;
-	const send = (payload: typeof body) => upstreamFetch(`https://openrouter.ai/api/v1${path}${url.search}`, {
-		method: request.method, headers, body: payload, signal: request.signal, redirect: 'manual',
+	const send = (payload: typeof body, signal = request.signal) => upstreamFetch(`https://openrouter.ai/api/v1${path}${url.search}`, {
+		method: request.method, headers, body: payload, signal, redirect: 'manual',
 	});
 	try {
-		let upstream: Response;
-		try {
-			upstream = await send(body);
-		} catch (cause) {
-			if (!fallbackModel || !body || request.signal.aborted) throw cause;
-			upstream = await send(withModel(body, fallbackModel));
-		}
-		if (fallbackModel && body && shouldFallBack(upstream.status) && !request.signal.aborted) {
-			await upstream.body?.cancel();
-			upstream = await send(withModel(body, fallbackModel));
-		}
+		const format = path === '/audio/transcriptions' && body
+			? (typeof body === 'string' ? JSON.parse(body).response_format : body.get('response_format')) : undefined;
+		const upstream = fallbackModel && body && (!format || format === 'json' || format === 'verbose_json')
+			? await transcribeWithFallback(request.signal, signal => send(body, signal),
+				signal => send(withModel(body!, fallbackModel), signal))
+			: await send(body);
 		if (upstream.status >= 300 && upstream.status < 400) {
 			await upstream.body?.cancel();
 			return error(502, 'Unexpected upstream redirect.', 'upstream_error');
@@ -140,8 +135,7 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 		for (const [name, value] of upstream.headers) {
 			if (responseHeaders.includes(name.toLowerCase()) || name.toLowerCase().startsWith('x-ratelimit-')) outgoing.set(name, value);
 		}
-		// Keep the original stream: no buffering or SSE parsing. Only transcription
-		// retries, once, on a configured fallback model.
+		// Other routes, including speech and chat, stream unchanged.
 		return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers: outgoing });
 	} catch {
 		return error(502, 'Unable to connect to OpenRouter.', 'upstream_error');
@@ -149,3 +143,66 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 }
 
 export default { fetch: (request: Request, env: ProxyEnv) => handleRequest(request, env) } satisfies ExportedHandler<ProxyEnv>;
+
+// Only a complete transcript wins. Slow headers and stalled response bodies
+// share the same deadline. A turn can use at most one secondary request.
+export async function transcribeWithFallback(
+	signal: AbortSignal, primary: (signal: AbortSignal) => Promise<Response>,
+	fallback: (signal: AbortSignal) => Promise<Response>, delay = 2000, deadline = 15000,
+): Promise<Response> {
+	const controller = new AbortController();
+	const started = Date.now();
+	let second = false;
+	let failures = 0;
+	let timer: ReturnType<typeof setTimeout>;
+	let limit: ReturnType<typeof setTimeout>;
+	let abort: () => void;
+	try {
+		return await new Promise<Response>(resolve => {
+			abort = () => resolve(error(499, 'Transcription cancelled.', 'cancelled'));
+			if (signal.aborted) return abort();
+			signal.addEventListener('abort', abort, { once: true });
+			function launch() {
+				if (second || controller.signal.aborted) return;
+				second = true;
+				void run('fallback', fallback);
+			}
+			async function run(route: string, fetchAudio: typeof primary) {
+				let response: Response;
+				let reason = 'network';
+				try {
+					const raw = await fetchAudio(controller.signal);
+					const body = await raw.text();
+					response = new Response(body, { status: raw.status, headers: raw.headers });
+					response.headers.set('x-transcription-route', route);
+					if (raw.ok) {
+						reason = 'invalid JSON';
+						const data = JSON.parse(body);
+						if (typeof data?.text === 'string' && data.text.trim()) return resolve(response);
+						reason = 'empty transcript';
+					} else {
+						reason = 'HTTP';
+						if (!second && !shouldFallBack(raw.status)) {
+							console.warn('Transcription rejected', { route, status: raw.status });
+							return resolve(response);
+						}
+					}
+				} catch {
+					response = error(502, 'Transcription provider unavailable.', 'upstream_error');
+				}
+				if (controller.signal.aborted) return;
+				console.warn('Transcription attempt failed', { route, reason, status: response.status, elapsedMs: Date.now()-started });
+				if (++failures === 2) return resolve(response);
+				launch();
+			}
+			timer = setTimeout(launch, delay);
+			limit = setTimeout(() => resolve(error(504, 'Transcription timed out.', 'timeout')), deadline);
+			void run('primary', primary);
+		});
+	} finally {
+		clearTimeout(timer!);
+		clearTimeout(limit!);
+		signal.removeEventListener('abort', abort!);
+		controller.abort();
+	}
+}

@@ -667,6 +667,9 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
             crate::service::classify_voice_intent(&recent, &text)
         })
     });
+    if intent.as_ref().is_some_and(|i| !i.addressed) {
+        tracing::info!("hands-free transcript withheld by intent check");
+    }
     to_value(crate::protocol::rpc::TranscribeAudioResult { text, intent })
 }
 

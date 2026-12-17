@@ -82,26 +82,55 @@ fn request_transcription(
     language: Option<&str>,
     vocabulary: &str,
 ) -> Result<String> {
+    let started = std::time::Instant::now();
+    let transport_error = |stage: &str, err: reqwest::Error| {
+        let reason = if err.is_timeout() {
+            "timeout"
+        } else if err.is_connect() {
+            "connection"
+        } else if err.is_decode() {
+            "decode"
+        } else {
+            "transport"
+        };
+        tracing::warn!(stage, reason, elapsed_ms = started.elapsed().as_millis() as u64, error = %err.without_url(), "transcription failed");
+        Error::msg(format!("Transcription {stage} failed ({reason})"))
+    };
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
-        .map_err(|error| Error::msg(error.to_string()))?;
+        .map_err(|e| transport_error("setup", e))?;
     let response =
         transcription_request(&client, audio, mime_type, extension, language, vocabulary)?
             .send()
-            .map_err(|error| {
-                Error::msg(format!(
-                    "Could not reach the transcription provider: {error}"
-                ))
-            })?;
+            .map_err(|e| transport_error("upload", e))?;
     let status = response.status();
+    let provider = response
+        .headers()
+        .get("x-transcription-route")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown")
+        .to_owned();
     let body = response
         .text()
-        .map_err(|error| Error::msg(error.to_string()))?;
+        .map_err(|e| transport_error("response", e))?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     if !status.is_success() {
+        tracing::warn!(%status, %provider, elapsed_ms, "transcription HTTP failure");
         return Err(Error::msg(provider_error_message(status.as_u16(), &body)));
     }
-    parse_transcript(&body)
+    let result = parse_transcript(&body);
+    if result.is_err() {
+        let reason = match serde_json::from_str::<serde_json::Value>(&body) {
+            Err(_) => "invalid JSON",
+            Ok(v) if v["text"].is_string() => "empty transcript",
+            _ => "missing text field",
+        };
+        tracing::warn!(reason, %provider, elapsed_ms, "transcription response unusable");
+    } else if elapsed_ms >= 2000 || provider == "fallback" {
+        tracing::info!(%provider, elapsed_ms, "transcription recovered or slow");
+    }
+    result
 }
 
 fn extension_for_mime(mime_type: &str) -> Result<&'static str> {

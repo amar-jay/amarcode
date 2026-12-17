@@ -416,7 +416,10 @@ export function AmarbotVoicePanel({
         if (attempt.current !== session) return;
         session.presence?.sync();
         setPlayingReply(
-          session.speech?.isPlaying() ?? fallbackPlayback?.isPlaying() ?? false,
+          session.presence?.recovering() ||
+            (session.speech?.isPlaying() ??
+              fallbackPlayback?.isPlaying() ??
+              false),
         );
       };
       const playbackOptions: SpeechPlaybackOptions = {
@@ -514,6 +517,7 @@ export function AmarbotVoicePanel({
             })) as ChatDetail,
           ),
         setNotice,
+        syncPlaying,
       );
       session.presence.ambient(ambient);
       setVoiceChatId(chatId);

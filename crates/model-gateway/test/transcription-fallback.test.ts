@@ -67,3 +67,30 @@ test('does not retry other routes', async () => {
 	expect((await handleRequest(request, env, fetcher)).status).toBe(503);
 	expect(calls).toBe(1);
 });
+
+import { transcribeWithFallback } from '../src/index';
+
+test('a stalled body loses to a complete fallback transcript', async () => {
+	let aborted = false;
+	const response = await transcribeWithFallback(new AbortController().signal, async signal => {
+		signal.addEventListener('abort', () => { aborted = true; });
+		return new Response(new ReadableStream());
+	}, async () => Response.json({ text: 'recovered' }), 5, 500);
+	expect(await response.json()).toEqual({ text: 'recovered' });
+	expect(aborted).toBe(true);
+});
+
+test('a failed secondary cannot beat a later valid primary', async () => {
+	const result = await transcribeWithFallback(new AbortController().signal, async () => {
+		await Bun.sleep(20);
+		return Response.json({ text: 'primary' });
+	}, async () => Response.json({text: ''}), 1, 500);
+	expect(await result.json()).toEqual({ text: 'primary' });
+});
+
+test('limits stalled transcription to two requests and one deadline', async () => {
+	let calls = 0;
+	const stall = () => { calls++; return new Promise<Response>(() => {}); };
+	expect((await transcribeWithFallback(new AbortController().signal, stall, stall, 1, 25)).status).toBe(504);
+	expect(calls).toBe(2);
+});
