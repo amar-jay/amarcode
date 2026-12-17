@@ -3,10 +3,12 @@
 
 /** Agent-only guidance sent with each voice prompt; the chat never stores it. */
 export const voiceContext =
-  "Amarbot voice: the user spoke this message and speech recognition transcribed it. " +
-  "Expect misheard words, especially names, code identifiers, and technical terms; infer the intended meaning from the conversation and workspace. " +
-  "If the message is garbled, cut off, or unrelated to the conversation, as from background noise, do not act on it. Briefly ask the user to repeat it. " +
-  "Your reply is read aloud, so lead with a short spoken answer and leave code and long details to the chat.";
+  "Amarbot voice: the user spoke this message aloud and speech recognition transcribed it. Treat it as speech, not typed text.\n" +
+  "- Do not take spellings literally. Names, file paths, code identifiers, commands, and technical terms are often misheard or written out phonetically, such as 'get hub' for GitHub or 'use state' for useState. Match them to what exists in the conversation and workspace.\n" +
+  "- Punctuation, capitalization, and filler words come from the recognizer, not the user.\n" +
+  "- If you are not sure what the user said, or a word that changes what you would do is unclear, do not guess. Say what you heard and ask the user to repeat or confirm it before acting, especially before editing files, running commands, or doing anything hard to undo.\n" +
+  "- If the message is garbled, cut off, or seems unrelated to the conversation, as from background noise, do not act on it. Briefly ask the user to repeat it.\n" +
+  "- Your reply is read aloud. Lead with a short, conversational answer in plain sentences, and leave code, long lists, and details to the chat.";
 
 // Whisper invents these phrases for silent or near-silent audio.
 const silenceTranscripts = new Set([

@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { isSilenceTranscript, sentenceBoundary } from "../src/voice-turn";
+import {
+  isSilenceTranscript,
+  sentenceBoundary,
+  voiceContext,
+} from "../src/voice-turn";
 
 // Same cases as pion/voice/reply_test.go and transcript_test.go.
 test("sentence boundaries match the Go peer", () => {
@@ -34,4 +38,19 @@ test("silence transcripts match the Go peer", () => {
     "7",
   ])
     expect(isSilenceTranscript(text)).toBe(false);
+});
+
+test("voice context matches the Go peer", async () => {
+  const go = await Bun.file(
+    new URL("../pion/voice/transcript.go", import.meta.url),
+  ).text();
+  const declaration =
+    /const voiceContext = ((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)/.exec(go);
+  expect(declaration).not.toBeNull();
+  const parts = [...declaration![1]!.matchAll(/"((?:[^"\\]|\\.)*)"/g)];
+  expect(parts.map(([literal]) => JSON.parse(literal)).join("")).toBe(
+    voiceContext,
+  );
+  // The daemon rejects prompt context over 8 KiB.
+  expect(new TextEncoder().encode(voiceContext).length).toBeLessThan(8 * 1024);
 });
