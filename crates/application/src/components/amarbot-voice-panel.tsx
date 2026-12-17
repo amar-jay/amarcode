@@ -436,9 +436,7 @@ export function AmarbotVoicePanel({
                     emit({ ...event, type: "turn", turnId, elapsedMs: 0 }),
                 });
               }
-              const audio = Array.from(
-                new Uint8Array(await blob.arrayBuffer()),
-              );
+              const audio = new Uint8Array(await blob.arrayBuffer());
               signal.throwIfAborted();
               const onEvent = new Channel<Omit<VoiceTurnEvent, "type">>();
               onEvent.onmessage = (event) => {
@@ -451,13 +449,16 @@ export function AmarbotVoicePanel({
               };
               signal.addEventListener("abort", cancel, { once: true });
               try {
-                await invoke("amarbot_recording", {
-                  chatId,
-                  agentId,
-                  turnId,
-                  audio,
-                  onEvent,
-                  mediaType: blob.type,
+                // Send the bytes as the raw IPC body; identifiers travel
+                // as percent-encoded headers beside them.
+                await invoke("amarbot_recording", audio, {
+                  headers: {
+                    "amarbot-chat-id": encodeURIComponent(chatId),
+                    "amarbot-agent-id": encodeURIComponent(agentId),
+                    "amarbot-turn-id": encodeURIComponent(turnId),
+                    "amarbot-media-type": encodeURIComponent(blob.type),
+                    "amarbot-channel": encodeURIComponent(onEvent.toJSON()),
+                  },
                 });
               } catch (error) {
                 throw new Error(

@@ -8,7 +8,11 @@
 use std::{collections::HashMap, net::SocketAddr, path::PathBuf, process::Stdio, time::Duration};
 
 use serde::Serialize;
-use tauri::{ipc::Channel, State};
+use tauri::{
+    http::HeaderMap,
+    ipc::{Channel, InvokeBody, JavaScriptChannelId, Request},
+    State, Webview,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -85,14 +89,29 @@ pub async fn amarbot_offer(
 
 #[tauri::command]
 pub async fn amarbot_recording(
+    webview: Webview,
     peer: State<'_, AmarbotPeer>,
-    chat_id: String,
-    agent_id: String,
-    turn_id: String,
-    media_type: String,
-    audio: Vec<u8>,
-    on_event: Channel<serde_json::Value>,
+    request: Request<'_>,
 ) -> Result<(), OfferError> {
+    // The recording arrives as the raw invoke body; a JSON argument would
+    // spell every byte as a decimal number and inflate the IPC message ~4x.
+    let InvokeBody::Raw(audio) = request.body() else {
+        return Err(OfferError::local("Invalid Amarbot recording."));
+    };
+    let header = |name: &str| recording_header(request.headers(), name);
+    let (Some(chat_id), Some(agent_id), Some(turn_id), Some(media_type), Some(on_event)) = (
+        header("amarbot-chat-id"),
+        header("amarbot-agent-id"),
+        header("amarbot-turn-id"),
+        header("amarbot-media-type"),
+        header("amarbot-channel"),
+    ) else {
+        return Err(OfferError::local("Invalid Amarbot recording."));
+    };
+    let on_event: Channel<serde_json::Value> = on_event
+        .parse::<JavaScriptChannelId>()
+        .map_err(|_| OfferError::local("Invalid Amarbot recording."))?
+        .channel_on(webview);
     if !matches!(
         media_type.as_str(),
         "audio/webm" | "audio/ogg" | "audio/mp4" | "audio/wav"
@@ -299,6 +318,25 @@ fn random_token() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// Reads a percent-encoded recording header; the webview encodes each value
+/// with `encodeURIComponent` so any ID survives as a header.
+fn recording_header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?.as_bytes();
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut index = 0;
+    while index < value.len() {
+        if value[index] == b'%' {
+            let hex = std::str::from_utf8(value.get(index + 1..index + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(value[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
 fn encode_query(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -365,6 +403,21 @@ fn parse_response(response: &[u8]) -> std::io::Result<(u16, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_headers_are_percent_decoded() {
+        let mut headers = HeaderMap::new();
+        headers.insert("amarbot-chat-id", "chat%20%C3%A9%2F1".parse().unwrap());
+        headers.insert("amarbot-bad", "%G1".parse().unwrap());
+        headers.insert("amarbot-short", "abc%2".parse().unwrap());
+        assert_eq!(
+            recording_header(&headers, "amarbot-chat-id").as_deref(),
+            Some("chat é/1")
+        );
+        assert_eq!(recording_header(&headers, "amarbot-bad"), None);
+        assert_eq!(recording_header(&headers, "amarbot-short"), None);
+        assert_eq!(recording_header(&headers, "amarbot-missing"), None);
+    }
 
     #[tokio::test]
     async fn recording_relay_delivers_events_before_the_reply_finishes() {
