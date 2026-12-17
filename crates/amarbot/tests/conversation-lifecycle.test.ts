@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { connectVoiceConversation } from "../src/conversation";
 import type { VoiceTurnTiming } from "../src/conversation";
 import { VoiceOfferError } from "../src/peer";
+import { turnLimitMessage } from "../src/voice-activity";
 
 class Microphone {
   readonly kind = "audio";
@@ -337,11 +338,13 @@ test("reports transcript, reply, and actual playback timing once per turn", asyn
   });
 });
 
-test("the peer can end capture before the client releases the microphone button", async () => {
+test("when the peer ends a long capture mid-speech, a new turn keeps listening", async () => {
   await withPeer(async (getPeer) => {
+    const notices: string[] = [];
     const conversation = await connectVoiceConversation({
       offerUrl: "/offer",
       microphone: new Microphone() as unknown as MediaStreamTrack,
+      onControlError: (message) => notices.push(message),
     });
     const turnId = conversation.startSpeaking();
     const peer = getPeer();
@@ -356,9 +359,19 @@ test("the peer can end capture before the client releases the microphone button"
         }),
       }),
     );
-    expect(peer.outgoing?.enabled).toBe(false);
+    const next = peer.channel.sent.at(-1) as { turnId: string };
+    expect(next).toMatchObject({ type: "speech", phase: "started" });
+    expect(next.turnId).not.toBe(turnId);
+    expect(peer.outgoing?.enabled).toBe(true);
+    expect(notices).toEqual([turnLimitMessage]);
+
     conversation.finishSpeaking();
-    expect(peer.channel.sent).toHaveLength(1);
+    expect(peer.channel.sent.at(-1)).toMatchObject({
+      type: "speech",
+      turnId: next.turnId,
+      phase: "ended",
+    });
+    expect(peer.channel.sent).toHaveLength(3);
     conversation.close();
   });
 });

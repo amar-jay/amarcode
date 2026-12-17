@@ -6,6 +6,7 @@ import {
   createVoiceActivityInput,
   noSpeechMessage,
   turnHasSpeech,
+  turnLimitMessage,
 } from "./voice-activity";
 import type { VoiceActivityOptions } from "./voice-activity";
 
@@ -207,11 +208,22 @@ export async function connectVoiceConversation(
     }
     if (event.phase === "transcribing") turn.meter?.stop();
     if (event.phase === "transcribing" && !turn.captureEnded) {
-      // The peer can end an overlong capture before the client does.
+      // The peer ends a capture that reaches its time limit.
+      const stillSpeaking = turn.speaking;
       clearTimeout(endTimer);
       outgoing.enabled = false;
       turn.speaking = false;
       turn.captureEnded = true;
+      if (stillSpeaking && !microphoneMuted) {
+        // Keep listening in a new turn; the peer delivers this part first.
+        try {
+          startSpeaking(turn.source);
+          options.onControlError?.(turnLimitMessage);
+        } catch (error) {
+          options.onControlError?.(String(error));
+        }
+        return;
+      }
     }
     if (event.phase === "transcript" && event.text)
       markTiming(turn, "transcript_ready");

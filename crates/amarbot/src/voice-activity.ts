@@ -11,6 +11,8 @@ const leadInMs = 160;
 export const defaultSilenceMs = 1_200;
 /** Longest single voice turn; the Go peer's maxTurnDuration matches it. */
 export const maxTurnMs = 120_000;
+/** Shown when a turn reaches maxTurnMs while the user is still speaking. */
+export const turnLimitMessage = `Amarbot sent the first ${maxTurnMs / 60_000} minutes of this turn and kept listening.`;
 export const noSpeechMessage =
   "No speech detected. Hold Talk while you speak, then send.";
 /** A turn needs this much audio at speech level to be worth transcribing. */

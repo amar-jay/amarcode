@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { VoiceTurnEvent } from "../src/protocol";
 import { connectRecordingConversation } from "../src/recording-conversation";
-import { maxTurnMs } from "../src/voice-activity";
+import { maxTurnMs, turnLimitMessage } from "../src/voice-activity";
 
 /** Browser audio stand-ins: a speaking microphone and an instant recorder. */
 const globals = ["AudioContext", "MediaStream", "MediaRecorder"] as const;
@@ -240,7 +240,7 @@ test("closing voice cancels a detached turn", async () => {
   expect(submissions[0]!.signal.aborted).toBe(true);
 });
 
-test("sends a turn and explains when it reaches the time limit", async () => {
+test("at the time limit, sends the turn so far and keeps listening in a new one", async () => {
   const realSetTimeout = globalThis.setTimeout;
   let limit: (() => void) | undefined;
   globalThis.setTimeout = ((handler: () => void, ms?: number) => {
@@ -251,16 +251,26 @@ test("sends a turn and explains when it reaches the time limit", async () => {
     return realSetTimeout(handler, ms);
   }) as typeof setTimeout;
   try {
-    const { conversation, submissions, notices } = recordingHarness();
-    const id = conversation.startSpeaking();
+    const { conversation, submissions, notices, turns, phase } =
+      recordingHarness();
+    const first = conversation.startSpeaking();
     await wait(200);
-    expect(limit).toBeDefined();
     limit!();
+    const second = turns.at(-1)!.turnId;
+    expect(second).not.toBe(first);
+    expect(turns.at(-1)!.phase).toBe("listening");
+    expect(notices).toEqual([turnLimitMessage]);
     await wait(220);
-    expect(submissions.map((s) => s.id)).toEqual([id]);
-    expect(notices).toEqual([
-      "Amarbot sent this turn when it reached the 2-minute limit. Start a new turn to keep talking.",
-    ]);
+    expect(submissions.map((s) => s.id)).toEqual([first]);
+
+    // The user keeps talking, then stops; the continuation follows the first part.
+    await wait(200);
+    conversation.finishSpeaking();
+    await wait(220);
+    expect(submissions).toHaveLength(1);
+    submissions[0]!.emit(phase({ turnId: first, phase: "agent_queued" }));
+    await wait(0);
+    expect(submissions.map((s) => s.id)).toEqual([first, second]);
     conversation.close();
   } finally {
     globalThis.setTimeout = realSetTimeout;

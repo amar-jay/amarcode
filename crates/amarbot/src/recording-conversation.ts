@@ -9,6 +9,7 @@ import {
   maxTurnMs,
   noSpeechMessage,
   turnHasSpeech,
+  turnLimitMessage,
 } from "./voice-activity";
 
 const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
@@ -328,10 +329,15 @@ export function connectRecordingConversation(
     playbackMuted = false;
     turn.timer = setTimeout(() => {
       if (active !== turn || turn.finishing) return;
+      // The user is still speaking: send this part and keep recording in a
+      // new turn, which the detached part precedes.
       finishSpeaking();
-      options.onControlError?.(
-        `Amarbot sent this turn when it reached the ${maxTurnMs / 60_000}-minute limit. Start a new turn to keep talking.`,
-      );
+      try {
+        startSpeaking();
+        options.onControlError?.(turnLimitMessage);
+      } catch (error) {
+        options.onControlError?.(String(error));
+      }
     }, maxTurnMs);
     emit({ type: "turn", turnId: id, phase: "listening", elapsedMs: 0 });
     return id;
