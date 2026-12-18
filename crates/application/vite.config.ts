@@ -27,6 +27,10 @@ export default defineConfig(({ mode }) => ({
   build: {
     target: "es2022",
     sourcemap: mode !== "web",
+    // A strict CSP (`script-src 'self'`) rejects data: URLs, so the AmarBot
+    // capture worklet must stay a real file rather than be inlined.
+    assetsInlineLimit: (file: string) =>
+      file.endsWith("-worklet.js") ? false : undefined,
     ...(mode === "web"
       ? {
           outDir: "dist-web",
