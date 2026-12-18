@@ -64,53 +64,11 @@ const idleRetentionMs = 1_000;
 /** Digital silence for this long while listening means a dead microphone. */
 const silentInputMs = 1_500;
 
-const captureProcessor = `
-class AmarbotSpeechCapture extends AudioWorkletProcessor {
-  constructor(options) {
-    super();
-    const { targetRate, frameSamples } = options.processorOptions;
-    this.ratio = sampleRate / targetRate;
-    this.frameSamples = frameSamples;
-    this.pending = new Float32Array(0);
-    this.position = 0;
-    this.frame = new Int16Array(frameSamples);
-    this.filled = 0;
-  }
-  process(inputs) {
-    const channels = inputs[0];
-    if (!channels || channels.length === 0) return true;
-    const length = channels[0].length;
-    const offset = this.pending.length;
-    const mixed = new Float32Array(offset + length);
-    mixed.set(this.pending);
-    for (const data of channels)
-      for (let i = 0; i < length; i++) mixed[offset + i] += data[i] / channels.length;
-    const ratio = this.ratio;
-    let position = this.position;
-    // Average each output sample's span of input: a box filter that keeps
-    // speech intelligible without aliasing from the downsampling.
-    while (position + ratio <= mixed.length) {
-      const from = Math.floor(position);
-      const to = Math.max(from + 1, Math.floor(position + ratio));
-      let sum = 0;
-      for (let i = from; i < to; i++) sum += mixed[i];
-      const value = Math.max(-1, Math.min(1, sum / (to - from)));
-      this.frame[this.filled++] = value < 0 ? value * 32768 : value * 32767;
-      if (this.filled === this.frameSamples) {
-        this.port.postMessage(this.frame.buffer, [this.frame.buffer]);
-        this.frame = new Int16Array(this.frameSamples);
-        this.filled = 0;
-      }
-      position += ratio;
-    }
-    const consumed = Math.floor(position);
-    this.pending = mixed.slice(consumed);
-    this.position = position - consumed;
-    return true;
-  }
-}
-registerProcessor("amarbot-speech-capture", AmarbotSpeechCapture);
-`;
+/**
+ * The capture worklet, emitted by the bundler as a same-origin file. Loading
+ * it from a URL rather than a blob keeps it within `script-src 'self'`.
+ */
+const captureModule = new URL("./speech-capture-worklet.js", import.meta.url);
 
 /** Whether this window can run Amarbot's speech capture. */
 export function speechCaptureSupported(): boolean {
@@ -319,14 +277,7 @@ export async function createSpeechInput(
     const input = context.createGain();
     source.connect(input);
 
-    const moduleUrl = URL.createObjectURL(
-      new Blob([captureProcessor], { type: "text/javascript" }),
-    );
-    try {
-      await context.audioWorklet.addModule(moduleUrl);
-    } finally {
-      URL.revokeObjectURL(moduleUrl);
-    }
+    await context.audioWorklet.addModule(captureModule.href);
     model = await modelLoading;
     const capture = new AudioWorkletNode(context, "amarbot-speech-capture", {
       numberOfInputs: 1,

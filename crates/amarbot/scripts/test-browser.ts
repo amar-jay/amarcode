@@ -2,6 +2,21 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
 const origin = "http://127.0.0.1:8788";
+// Playwright cannot intercept AudioWorklet module loads, so plain JavaScript
+// modules (the capture worklet) come from a real same-origin server.
+const modules = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 8788,
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    const file = /^\/src\/[a-z-]+\.js$/u.test(path)
+      ? Bun.file(new URL(`..${path}`, import.meta.url))
+      : undefined;
+    return file && (await file.exists())
+      ? new Response(file, { headers: { "content-type": "text/javascript" } })
+      : new Response(null, { status: 404 });
+  },
+});
 const browser = await chromium.launch({
   args: ["--autoplay-policy=no-user-gesture-required"],
 });
@@ -425,4 +440,5 @@ try {
   console.log("Amarbot recording transport and barge-in test passed");
 } finally {
   await browser.close();
+  modules.stop(true);
 }
