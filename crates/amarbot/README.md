@@ -109,6 +109,14 @@ For a voice session attached to a chat:
 
 Commands and subscriptions use separate connections. Closing a subscription or canceling a Go context releases the connection. An explicit daemon stop is a separate RPC. Bind the chat and agent to the Go session when integrating with Pion. Keep playback and voice-response interruptions local to their respective handlers, since daemon cancellation is chat-wide.
 
+When speech overlaps work or narration, AmarBot holds earlier replies during
+recognition. Acknowledgments and follow-ups resume narration. “Wait” pauses
+it and “stop” silences it. Progress questions use a session snapshot without
+enqueuing another task. Explicit work cancellation and replacement target only
+the run and user message observed before transcription. If cancellation cannot
+be confirmed, the replacement is withheld and the client reports the failure.
+Other queued tasks remain in place.
+
 Streaming playback follows the queued request ID advertised by the daemon. Silencing a reply clears queued speech for the current turn, and a new utterance interrupts playback. The agent can still complete its work in the chat.
 
 If the daemon event connection drops after the agent starts work, Amarbot resubscribes and checks that the daemon still reports the same turn. It resumes without resending chunks already queued for playback. If the daemon restarted or the turn can no longer be identified, the panel directs you to the chat. Reconnecting does not resubmit prompts.

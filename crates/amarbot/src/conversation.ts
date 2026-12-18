@@ -1,4 +1,5 @@
 import { connectVoicePeer } from "./peer";
+import { createSpeechHold } from "./speech-hold";
 import { createSpokenReplyFormatter } from "./spoken-reply";
 import type { VoicePeer, VoicePeerOptions } from "./peer";
 import type { InterruptReason, SpeechSource, VoiceTurnEvent } from "./protocol";
@@ -75,6 +76,12 @@ type Turn = {
   spoke: boolean;
   /** The prompt reached the daemon, as far as this client has heard. */
   delivered: boolean;
+  /**
+   * The speech began over agent work or a playing reply. Earlier replies
+   * are held until it is `resolved`: classified, delivered, or ended.
+   */
+  interrupting: boolean;
+  resolved: boolean;
   endedAt?: number;
   reportedTiming: Set<VoiceTurnTiming["phase"]>;
   speakable: ReturnType<typeof createSpokenReplyFormatter>;
@@ -136,17 +143,17 @@ export async function connectVoiceConversation(
   let pendingEnd: (() => void) | undefined;
   let transport: VoicePeer | undefined;
   /**
-   * Turns replaced by newer speech before their prompt reached the daemon.
-   * The peer still delivers them; their replies are spoken here, held while
-   * the user is speaking so neither talks over the other.
+   * Turns replaced by newer speech once their capture ended. The peer keeps
+   * them working; their replies are held until the newer speech is
+   * understood, so neither talks over the other and nothing is lost.
    */
   const background = new Map<string, Turn>();
-  let held: { text: string; id: string }[] = [];
-
-  function say(text: string, id: string) {
-    if (options.playback?.enqueue) options.playback.enqueue(text, id);
-    else options.playback?.play(text, id);
-  }
+  const hold = createSpeechHold(
+    options.playback,
+    () =>
+      current !== undefined &&
+      (current.speaking || (current.interrupting && !current.resolved)),
+  );
 
   function requestNotice(phase: "approval_required" | "input_required") {
     if (options.announceRequest?.(phase) === false) return;
@@ -155,15 +162,31 @@ export async function connectVoiceConversation(
       : "The agent has a question for you.";
   }
 
-  function flushHeld() {
-    if (current?.speaking) return;
-    const pending = held;
-    held = [];
-    for (const { text, id } of pending) say(text, id);
+  /** Act on what interrupting speech asked for, once. */
+  function resolve(turn: Turn, event: VoiceTurnEvent) {
+    if (!turn.interrupting || turn.resolved) return;
+    if (
+      !event.action &&
+      !deliveredPhases.has(event.phase) &&
+      event.phase !== "transcript"
+    )
+      return;
+    turn.resolved = true;
+    if (hold.apply(event.action)) {
+      // "Stop talking", "stop", or "do this instead": earlier replies end.
+      for (const detached of background.values()) detached.muted = true;
+      if (playbackTurn && playbackTurn !== turn) playbackTurn.muted = true;
+    }
   }
 
   function onBackgroundTurn(turn: Turn, event: VoiceTurnEvent) {
     if (deliveredPhases.has(event.phase)) turn.delivered = true;
+    if (
+      event.phase === "agent_started" ||
+      event.phase === "agent_queued" ||
+      event.phase === "agent_queue_paused"
+    )
+      turn.canStopAgent = true;
     let text: string | undefined;
     if (event.phase === "approval_required" || event.phase === "input_required")
       text = requestNotice(event.phase);
@@ -176,10 +199,7 @@ export async function connectVoiceConversation(
       text = turn.speakable(event.text);
     } else if (event.text && event.phase === "reply" && !turn.streamed)
       text = turn.speakable(event.text);
-    if (text && !turn.muted) {
-      if (current?.speaking) held.push({ text, id: turn.id });
-      else say(text, turn.id);
-    }
+    if (text && !turn.muted) hold.say(text, turn.id);
     if (terminalPhases.has(event.phase)) background.delete(turn.id);
   }
 
@@ -192,13 +212,12 @@ export async function connectVoiceConversation(
     current = undefined;
     playbackTurn = undefined;
     background.clear();
-    held = [];
     handsFreeEnabled = false;
     outgoing.enabled = false;
     if (activity) activity.close();
     else outgoing.stop();
     transport?.close();
-    options.playback?.stop();
+    hold.clear();
   }
 
   function markTiming(turn: Turn, phase: VoiceTurnTiming["phase"]) {
@@ -212,11 +231,10 @@ export async function connectVoiceConversation(
     });
   }
 
-  /** Stop speech now and mute the turn that owned it, unless it is `except`. */
-  function haltPlayback(except?: Turn) {
-    if (playbackTurn && playbackTurn !== except) playbackTurn.muted = true;
-    held = [];
-    options.playback?.stop();
+  /** Stop speech now and mute the turn that owned it. */
+  function haltPlayback() {
+    if (playbackTurn) playbackTurn.muted = true;
+    hold.clear();
   }
 
   function stopPlayback() {
@@ -232,6 +250,7 @@ export async function connectVoiceConversation(
     const turn = current;
     if (event.turnId !== turn?.id) return;
     if (deliveredPhases.has(event.phase)) turn.delivered = true;
+    resolve(turn, event);
     if (
       event.phase === "agent_started" ||
       event.phase === "agent_queued" ||
@@ -279,8 +298,7 @@ export async function connectVoiceConversation(
       requestNotice(event.phase);
     if (!turn.muted && notice) {
       turn.spoke = true;
-      if (options.playback?.enqueue) options.playback.enqueue(notice, turn.id);
-      else options.playback?.play(notice, turn.id);
+      hold.speak(notice, turn.id);
     }
     if (
       event.phase === "reply_delta" &&
@@ -291,7 +309,7 @@ export async function connectVoiceConversation(
       turn.streamed = true;
       turn.spoke = true;
       const spoken = turn.speakable(event.text);
-      if (spoken) options.playback.enqueue(spoken, turn.id, onReplyStarted);
+      if (spoken) hold.speak(spoken, turn.id, onReplyStarted);
     }
     if (
       event.phase === "reply" ||
@@ -303,7 +321,7 @@ export async function connectVoiceConversation(
       pendingEnd = undefined;
       outgoing.enabled = false;
       current = undefined;
-      flushHeld();
+      hold.flush();
     }
     if (
       event.phase === "reply" &&
@@ -312,13 +330,7 @@ export async function connectVoiceConversation(
       !turn.muted
     ) {
       const spoken = turn.speakable(event.text);
-      if (spoken) {
-        if (options.playback?.enqueue) {
-          options.playback.enqueue(spoken, turn.id, onReplyStarted);
-        } else {
-          options.playback?.play(spoken, turn.id, onReplyStarted);
-        }
-      }
+      if (spoken) hold.speak(spoken, turn.id, onReplyStarted);
     } else if (
       (event.phase === "interrupted" || event.phase === "error") &&
       turn.spoke
@@ -353,6 +365,8 @@ export async function connectVoiceConversation(
     clearTimeout(endTimer);
     outgoing.enabled = false;
     current = undefined;
+    // A cough or noise resumes the reply it cut.
+    hold.flush();
     try {
       peer.send({
         type: "interrupt",
@@ -425,7 +439,7 @@ export async function connectVoiceConversation(
     } else {
       end();
     }
-    flushHeld();
+    hold.flush();
   }
 
   function startSpeaking(source: SpeechSource = "manual") {
@@ -441,19 +455,26 @@ export async function connectVoiceConversation(
     pendingEnd?.();
     clearTimeout(endTimer);
     outgoing.enabled = false;
-    // New speech interrupts replies already under way, including detached
-    // ones, but a turn whose prompt has yet to reach the daemon is detached
-    // and keeps its reply. The peer applies the same rule.
-    for (const [id, turn] of background) {
-      if (turn.delivered) background.delete(id);
-    }
+    // New speech pauses replies under way but stops nothing yet: the
+    // previous turn keeps working in the background, and what happens to
+    // its work and reply waits until this speech is understood. The peer
+    // applies the same rule.
     const previous = current;
-    const detaching =
-      previous?.captureEnded && !previous.delivered ? previous : undefined;
-    if (detaching) background.set(detaching.id, detaching);
-    haltPlayback(detaching);
+    const interrupting =
+      previous !== undefined ||
+      background.size > 0 ||
+      hold.pending() ||
+      (options.playback?.isPlaying?.() ?? false);
+    if (previous?.captureEnded) background.set(previous.id, previous);
+    hold.suspend();
     const id = crypto.randomUUID();
-    peer.send({ type: "speech", turnId: id, phase: "started", source });
+    peer.send({
+      type: "speech",
+      turnId: id,
+      phase: "started",
+      source,
+      ...(interrupting ? { interrupting } : {}),
+    });
     current = {
       id,
       source,
@@ -463,6 +484,8 @@ export async function connectVoiceConversation(
       muted: false,
       canStopAgent: false,
       delivered: false,
+      interrupting,
+      resolved: !interrupting,
       spoke: false,
       reportedTiming: new Set(),
       speakable: createSpokenReplyFormatter(),
@@ -547,12 +570,16 @@ export async function connectVoiceConversation(
     },
     stopPlayback,
     stopAgent() {
-      if (!current?.canStopAgent) return;
+      // The work may belong to a turn the user has since talked over.
+      const target = current?.canStopAgent
+        ? current
+        : [...background.values()].reverse().find((turn) => turn.canStopAgent);
+      if (!target) return;
       const id = crypto.randomUUID();
       peer.send({
         type: "interrupt",
         id,
-        targetId: current.id,
+        targetId: target.id,
         scope: "agent",
         reason: "user_stop",
       });

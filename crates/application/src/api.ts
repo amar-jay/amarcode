@@ -333,6 +333,8 @@ export const daemonApi = {
     /** Also judge whether the speech is meant for the agent in this chat. */
     intentChatId?: string,
     contextChatId?: string,
+    /** The speech began over agent work or a reply; classify its action. */
+    interrupting?: boolean,
   ): Promise<TranscribeAudioResult> =>
     invoke("transcribe_audio", {
       params: {
@@ -341,6 +343,7 @@ export const daemonApi = {
         language: language ?? null,
         ...(intentChatId ? { intent_chat_id: intentChatId } : {}),
         ...(contextChatId ? { context_chat_id: contextChatId } : {}),
+        ...(interrupting ? { interrupting: true } : {}),
       },
     }),
   deleteChat: (chatId: string): Promise<DeleteChatResult> =>
@@ -394,6 +397,19 @@ export const daemonApi = {
     invoke("set_session_config_option", { chatId, configId, value }),
   cancel: (chatId: string): Promise<CancelResult> =>
     invoke("cancel", { chatId }),
+  /** Cancel one exact turn; unlike `cancel`, the prompt queue keeps running. */
+  cancelTurn: (
+    chatId: string,
+    runId: string,
+    userMessageId: string,
+  ): Promise<CancelResult> =>
+    invoke("cancel_turn", {
+      params: {
+        chat_id: chatId,
+        run_id: runId,
+        user_message_id: userMessageId,
+      },
+    }),
   /** Stop one ACP subagent's work; the chat's own turn continues. */
   cancelSubagent: (chatId: string, sessionId: string): Promise<CancelResult> =>
     invoke("cancel_subagent", { chatId, sessionId }),

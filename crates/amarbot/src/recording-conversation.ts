@@ -3,6 +3,7 @@ import type {
   VoiceConversationOptions,
 } from "./conversation";
 import type { SpeechSource, VoiceTurnEvent } from "./protocol";
+import { createSpeechHold } from "./speech-hold";
 import { createSpokenReplyFormatter } from "./spoken-reply";
 import {
   createSpeechInput,
@@ -60,6 +61,8 @@ interface RecordingOptions extends Pick<
   /**
    * Receives each turn's speech as 16 kHz mono WAV. Hands-free turns
    * (`voice_activity`) should be checked for whether they address the agent.
+   * `interrupting` speech began over agent work or a playing reply; its
+   * events should carry the classified `action`.
    */
   submit(
     id: string,
@@ -67,6 +70,7 @@ interface RecordingOptions extends Pick<
     signal: AbortSignal,
     emit: (event: VoiceTurnEvent) => void,
     source: SpeechSource,
+    interrupting: boolean,
   ): Promise<void>;
 }
 
@@ -108,32 +112,28 @@ export async function connectRecordingConversation(
     settled: boolean;
     settle(): void;
     /**
-     * Replaced by newer speech before its prompt reached the daemon. It
-     * still delivers the prompt and speaks the reply, after the newer
-     * speech is captured.
+     * Replaced by newer speech after its capture ended. It still delivers
+     * the prompt and speaks the reply once the newer speech is understood.
      */
     detached: boolean;
+    /**
+     * The speech began over agent work or a playing reply. Earlier replies
+     * are held until it is `resolved`: classified, delivered, or ended.
+     */
+    interrupting: boolean;
+    resolved: boolean;
     /** A detached turn whose reply the user silenced. */
     speechMuted: boolean;
   };
   /** Detached turns still delivering their prompt or speaking their reply. */
   const background = new Set<Turn>();
-  /** Detached replies held while the user is speaking, so neither talks over the other. */
-  let held: { text: string; id: string }[] = [];
-
-  const capturing = () => active !== undefined && !active.captured;
-
-  function say(text: string, id: string) {
-    if (options.playback?.enqueue) options.playback.enqueue(text, id);
-    else options.playback?.play(text, id);
-  }
-
-  function flushHeld() {
-    if (capturing()) return;
-    const pending = held;
-    held = [];
-    for (const { text, id } of pending) say(text, id);
-  }
+  /** Replies held while the user speaks and until their speech is understood. */
+  const hold = createSpeechHold(
+    options.playback,
+    () =>
+      active !== undefined &&
+      (!active.captured || (active.interrupting && !active.resolved)),
+  );
 
   function release(turn: Turn) {
     background.delete(turn);
@@ -153,8 +153,7 @@ export async function connectRecordingConversation(
 
   function haltPlayback() {
     playbackMuted = true;
-    held = [];
-    options.playback?.stop();
+    hold.clear();
   }
 
   function stopPlayback() {
@@ -167,8 +166,8 @@ export async function connectRecordingConversation(
     interruptActive();
   }
 
-  function interruptActive() {
-    haltPlayback();
+  function interruptActive(silence = true) {
+    if (silence) haltPlayback();
     const turn = active;
     active = undefined;
     if (!turn) return;
@@ -184,17 +183,18 @@ export async function connectRecordingConversation(
   }
 
   /**
-   * New speech arrived while the previous turn was still on its way to the
-   * daemon. Interrupting it would drop what the user just said, so it moves
-   * to the background, where it delivers its prompt and speaks its reply.
+   * New speech arrived after the previous turn's capture ended. It moves to
+   * the background, where it keeps delivering its prompt and its reply
+   * until the new speech says otherwise. Returns its delivery signal while
+   * its prompt is still on the way, to keep prompts in spoken order.
    */
-  function detachUndeliveredTurn() {
+  function detachPreviousTurn() {
     const turn = active;
-    if (!turn?.captured || turn.settled) return;
+    if (!turn?.captured) return;
     active = undefined;
     turn.detached = true;
     background.add(turn);
-    return turn.delivered;
+    return turn.settled ? undefined : turn.delivered;
   }
 
   function close() {
@@ -212,7 +212,7 @@ export async function connectRecordingConversation(
     if (!turn || turn.finishing) return;
     turn.finishing = true;
     turn.captured = true;
-    flushHeld();
+    hold.flush();
     clearTimeout(turn.timer);
     // Hands-free turns end after trailing silence; push-to-talk turns wait
     // briefly for the last words to arrive from the microphone.
@@ -227,11 +227,16 @@ export async function connectRecordingConversation(
   function startSpeaking(source: SpeechSource = "manual") {
     if (closed || muted) throw new Error("Amarbot cannot open the microphone.");
     if (active && !active.finishing) return active.id;
-    // New speech interrupts replies already under way, but not prompts that
-    // have yet to reach the daemon; those keep their spoken order.
-    silenceBackground(false);
-    const previous = detachUndeliveredTurn();
-    interruptActive();
+    // New speech pauses replies under way but stops nothing yet: what
+    // happens to earlier work waits until this speech is understood.
+    const interrupting =
+      active !== undefined ||
+      background.size > 0 ||
+      hold.pending() ||
+      (options.playback?.isPlaying?.() ?? false);
+    const previous = detachPreviousTurn();
+    hold.suspend();
+    interruptActive(false);
     void activity
       .resume()
       .catch((error: unknown) => options.onControlError?.(String(error)));
@@ -256,6 +261,8 @@ export async function connectRecordingConversation(
       settle,
       detached: false,
       speechMuted: false,
+      interrupting,
+      resolved: !interrupting,
     };
     turn.cancel.signal.addEventListener("abort", settle, { once: true });
     const speakable = createSpokenReplyFormatter();
@@ -266,13 +273,26 @@ export async function connectRecordingConversation(
       if (event.turnId !== id) return;
       if (deliveredPhases.has(event.phase)) turn.settle();
       const foreground = active === turn;
+      if (
+        foreground &&
+        turn.interrupting &&
+        !turn.resolved &&
+        (event.action ||
+          event.phase === "transcript" ||
+          deliveredPhases.has(event.phase))
+      ) {
+        turn.resolved = true;
+        // "Stop talking", "stop", or "do this instead": earlier replies end.
+        if (hold.apply(event.action)) silenceBackground(true);
+      }
       // Detached turns only speak; the screen follows the newest turn.
       if (!foreground && !background.has(turn)) return;
       const audible = foreground ? !playbackMuted : !turn.speechMuted;
       const speak = (text: string) => {
         spoke = true;
-        if (foreground || !capturing()) say(text, id);
-        else held.push({ text, id });
+        // A turn's own words are never held behind itself.
+        if (foreground) hold.speak(text, id);
+        else hold.say(text, id);
       };
       if (
         audible &&
@@ -310,7 +330,7 @@ export async function connectRecordingConversation(
         active = undefined;
         // Cut this turn's partial reply; a detached turn's reply may be playing.
         if (event.phase !== "reply" && spoke) haltPlayback();
-        flushHeld();
+        hold.flush();
       }
       options.onTurn?.(event);
     };
@@ -329,7 +349,14 @@ export async function connectRecordingConversation(
       void (previous ?? Promise.resolve())
         .then(() => {
           turn.cancel.signal.throwIfAborted();
-          return options.submit(id, audio, turn.cancel.signal, emit, source);
+          return options.submit(
+            id,
+            audio,
+            turn.cancel.signal,
+            emit,
+            source,
+            interrupting,
+          );
         })
         .catch((error: unknown) => {
           if (turn.cancel.signal.aborted) return;

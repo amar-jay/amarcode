@@ -622,7 +622,11 @@ export function AmarbotVoicePanel({
               if (event.phase === "error") {
                 setError(event.text ?? "The voice turn could not finish.");
               }
-              if (event.phase === "ignored") {
+              // Control speech such as "stop talking" was acted on, not withheld.
+              if (
+                event.phase === "ignored" &&
+                (!event.action || event.action === "prompt")
+              ) {
                 setIgnoredSpeech(event.text ?? "");
               }
               setPhase("ready");
@@ -638,7 +642,7 @@ export function AmarbotVoicePanel({
       const conversation = useRecording
         ? await connectRecordingConversation({
             ...options,
-            async submit(turnId, blob, signal, emit, source) {
+            async submit(turnId, blob, signal, emit, source, interrupting) {
               if (browserTurns) {
                 return runBrowserVoiceTurn({
                   chatId,
@@ -646,6 +650,7 @@ export function AmarbotVoicePanel({
                   audio: blob,
                   signal,
                   checkIntent: source === "voice_activity",
+                  interrupting,
                   configValues: assignmentsFromOptions(
                     sessionConfigRef.current,
                   ),
@@ -674,6 +679,7 @@ export function AmarbotVoicePanel({
                     "amarbot-agent-id": encodeURIComponent(agentId),
                     "amarbot-turn-id": encodeURIComponent(turnId),
                     "amarbot-source": source,
+                    ...(interrupting ? { "amarbot-interrupting": "1" } : {}),
                     "amarbot-media-type": encodeURIComponent(blob.type),
                     "amarbot-channel": encodeURIComponent(onEvent.toJSON()),
                   },

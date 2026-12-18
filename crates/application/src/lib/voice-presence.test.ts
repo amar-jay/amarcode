@@ -120,3 +120,17 @@ it("cancels slow cues on fresh speech and distinguishes repeated failures", asyn
   turn("error", "c");
   expect(status).toHaveBeenLastCalledWith(expect.stringContaining("trouble"));
 });
+
+it("keeps resumed narration ahead of the next turn until explicit interruption", () => {
+  const { controller, engine } = setup();
+  const playback = controller.playback!;
+  playback.enqueue("First answer.", "first");
+  playback.enqueue("Second answer.", "second");
+  expect(engine.enqueue.mock.calls.map(([text, id]) => [text, id])).toEqual([
+    ["First answer.", "first"],
+    ["Second answer.", "first"],
+  ]);
+  playback.stop();
+  playback.enqueue("New answer.", "third");
+  expect(engine.enqueue.mock.calls.at(-1)?.[1]).toBe("third");
+});

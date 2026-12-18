@@ -222,6 +222,13 @@ impl DaemonClient {
         self.call(methods::CANCEL, params).await
     }
 
+    pub async fn cancel_turn(
+        &self,
+        params: amarcode_protocol::rpc::CancelTurnParams,
+    ) -> Result<CancelResult, String> {
+        self.call(methods::CANCEL_TURN, params).await
+    }
+
     pub async fn cancel_subagent(
         &self,
         params: CancelSubagentParams,

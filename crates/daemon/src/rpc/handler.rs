@@ -627,6 +627,13 @@ async fn cancel_subagent(app: &App, params: Value) -> Result<Value> {
 async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
     let p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
     let intent_chat_id = p.intent_chat_id.clone();
+    // Speech over busy work or a spoken reply is classified for what to do
+    // with that work, push-to-talk included; only hands-free speech is screened.
+    let interrupting = p.interrupting;
+    let screen = intent_chat_id.is_some();
+    let judged_chat_id = intent_chat_id
+        .clone()
+        .or_else(|| interrupting.then(|| p.context_chat_id.clone()).flatten());
     let text = tokio::task::block_in_place(|| {
         let context = p.context_chat_id.as_ref().or(p.intent_chat_id.as_ref());
         let detail = context.and_then(|id| app.chats.get_with_message_page(id, 6, None).ok());
@@ -647,7 +654,7 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
     })?;
     // Judge intent here, beside transcription, so a remote client makes one
     // round trip. Without readable chat history, judge the speech alone.
-    let intent = intent_chat_id.map(|chat_id| {
+    let intent = judged_chat_id.map(|chat_id| {
         tokio::task::block_in_place(|| {
             let recent: Vec<crate::protocol::Message> = app
                 .chats
@@ -664,11 +671,18 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
                         .collect()
                 })
                 .unwrap_or_default();
-            crate::service::classify_voice_intent(&recent, &text)
+            if interrupting {
+                crate::service::classify_interruption(&recent, &text, screen)
+            } else {
+                crate::service::classify_voice_intent(&recent, &text)
+            }
         })
     });
     if intent.as_ref().is_some_and(|i| !i.addressed) {
         tracing::info!("hands-free transcript withheld by intent check");
+    }
+    if let Some(action) = intent.as_ref().and_then(|i| i.action) {
+        tracing::info!(?action, "voice interruption classified");
     }
     to_value(crate::protocol::rpc::TranscribeAudioResult { text, intent })
 }

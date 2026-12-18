@@ -3,6 +3,29 @@ export const controlChannel = "amarbot.control.v1";
 export type SpeechSource = "manual" | "voice_activity";
 export type InterruptScope = "playback" | "response" | "agent";
 export type InterruptReason = "barge_in" | "user_stop" | "superseded";
+/**
+ * What speech over agent work or a playing reply asks for. The daemon
+ * classifies it; anything unclear is `prompt`, which never cancels work.
+ */
+export type VoiceAction =
+  | "status"
+  | "prompt"
+  | "backchannel"
+  | "pause"
+  | "resume"
+  | "stop_speaking"
+  | "stop_work"
+  | "replace";
+const voiceActions: readonly VoiceAction[] = [
+  "status",
+  "prompt",
+  "backchannel",
+  "pause",
+  "resume",
+  "stop_speaking",
+  "stop_work",
+  "replace",
+];
 
 export type ClientControl =
   | {
@@ -10,6 +33,8 @@ export type ClientControl =
       turnId: string;
       phase: "started" | "ended";
       source: SpeechSource;
+      /** The speech began over agent work or a reply still playing. */
+      interrupting?: boolean;
     }
   | {
       type: "interrupt";
@@ -51,6 +76,8 @@ export type VoiceTurnEvent = {
   phase: (typeof turnPhases)[number];
   elapsedMs: number;
   text?: string;
+  /** Set once interrupting speech is classified. */
+  action?: VoiceAction;
 };
 
 export type ServerControl =
@@ -78,12 +105,14 @@ export function parseServerControl(raw: unknown): ServerControl | undefined {
         Number.isFinite(message.elapsedMs) &&
         (message.text === undefined || typeof message.text === "string")
       ) {
+        const action = voiceActions.find((action) => action === message.action);
         return {
           type: "turn",
           turnId: message.turnId,
           phase,
           elapsedMs: message.elapsedMs,
           text: message.text,
+          ...(action ? { action } : {}),
         };
       }
       break;

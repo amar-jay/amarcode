@@ -71,10 +71,15 @@ type turn struct {
 	captured        bool
 	agentTurn       daemon.PromptResult
 	queuedRequestID string
+	// The speech began over agent work or a reply still playing, so the
+	// daemon classifies what it asks for that work.
+	interrupting bool
+	// The classified action, published with the turn's events.
+	action string
 
-	// Newer speech replaced this turn before its prompt reached the daemon.
-	// It still delivers the prompt and publishes its reply, which the client
-	// speaks after the newer speech is captured.
+	// Newer speech replaced this turn after its capture ended. It still
+	// delivers the prompt and publishes its reply; the client holds that
+	// reply until it knows what the newer speech asked for.
 	detached bool
 	// Closed once the prompt reaches the daemon or the turn ends.
 	delivered     chan struct{}
@@ -110,14 +115,14 @@ func (s *session) speech(event pion.SpeechEvent) {
 		if s.turn != nil && s.turn.id == event.TurnID {
 			return
 		}
-		s.releaseDeliveredBackground()
-		after := s.detachUndeliveredTurn()
-		if after == nil {
-			s.discardTurn("interrupted")
-		}
+		interrupting := event.Interrupting || s.turn != nil || len(s.background) > 0
+		after := s.detachPreviousTurn()
+		// Only a turn still capturing remains; its speech merges into nothing.
+		s.discardTurn("interrupted")
 		ctx, cancel := context.WithCancel(s.ctx)
 		current := newTurn(ctx, cancel, event.TurnID)
 		current.source = event.Source
+		current.interrupting = interrupting
 		current.after = after
 		s.turn = current
 		current.timer = time.AfterFunc(maxTurnDuration, func() { s.finishCapture(current, true) })
@@ -179,13 +184,15 @@ func (s *session) readAudio(track *webrtc.TrackRemote) {
 	}
 }
 
-// detachUndeliveredTurn lets a turn whose speech has ended keep going when
-// new speech starts, so the daemon still receives what the user said. It
-// returns the detached turn's delivery signal, or nil if there was none.
+// detachPreviousTurn lets a turn whose speech has ended keep going when new
+// speech starts: the daemon still receives what the user said, and its reply
+// is still published. Whether that work stops is decided only once the new
+// speech is understood. It returns the detached turn's delivery signal when
+// its prompt has yet to reach the daemon, to keep prompts in spoken order.
 // Called while mu is held.
-func (s *session) detachUndeliveredTurn() <-chan struct{} {
+func (s *session) detachPreviousTurn() <-chan struct{} {
 	previous := s.turn
-	if previous == nil || previous.endedAt.IsZero() || previous.isDelivered() {
+	if previous == nil || previous.endedAt.IsZero() {
 		return nil
 	}
 	s.turn = nil
@@ -194,20 +201,10 @@ func (s *session) detachUndeliveredTurn() <-chan struct{} {
 		s.background = map[*turn]struct{}{}
 	}
 	s.background[previous] = struct{}{}
-	return previous.delivered
-}
-
-// releaseDeliveredBackground stops detached turns whose prompt already reached
-// the daemon: new speech interrupts their replies, as it does the current
-// turn's. Undelivered turns continue so what the user said is not lost.
-// Called while mu is held.
-func (s *session) releaseDeliveredBackground() {
-	for current := range s.background {
-		if current.isDelivered() {
-			s.publish(current, "interrupted", "")
-			s.endTurn(current)
-		}
+	if previous.isDelivered() {
+		return nil
 	}
+	return previous.delivered
 }
 
 // endTurn releases current, which may already be detached. Called while mu is held.
@@ -259,11 +256,12 @@ func (s *session) finishCapture(current *turn, reachedLimit bool) {
 
 // RunRecording processes one completed recording and emits its turn events.
 // Canceling ctx stops delivery and any RPCs still in flight.
-func (chat Chat) RunRecording(ctx context.Context, id, source string, audio []byte, mimeType string, emit func(pion.TurnEvent)) {
+func (chat Chat) RunRecording(ctx context.Context, id, source string, interrupting bool, audio []byte, mimeType string, emit func(pion.TurnEvent)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	current := newTurn(ctx, cancel, id)
 	current.source = source
+	current.interrupting = interrupting
 	current.endedAt = time.Now()
 	s := &session{ctx: ctx, chat: chat, turn: current, emit: emit}
 	s.publish(current, "transcribing", "")
@@ -277,7 +275,15 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 	if current.source == "voice_activity" {
 		intentChat = s.chat.ChatID
 	}
-	transcription, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType, intentChat, s.chat.ChatID)
+	// Pin one exact task before recognition. Never look up a new target after cancellation.
+	var before daemon.ChatDetail
+	var lookupErr error
+	if current.interrupting {
+		ctx, cancel := context.WithTimeout(current.ctx, 2*time.Second)
+		before, lookupErr = s.chat.Daemon.GetChat(ctx, daemon.ChatQuery{ChatID: s.chat.ChatID, MessageLimit: 1})
+		cancel()
+	}
+	transcription, err := s.chat.Daemon.TranscribeAudio(current.ctx, audio, mimeType, intentChat, s.chat.ChatID, current.interrupting)
 	text := transcription.Text
 	if err != nil {
 		var rpcError *daemon.RPCError
@@ -303,18 +309,73 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 		s.finish(current, "error", "No speech was recognized.")
 		return
 	}
+	action := "prompt"
+	if intent := transcription.Intent; current.interrupting && intent != nil && intent.Action != nil {
+		action = *intent.Action
+	}
 	s.mu.Lock()
 	if (s.turn != current && !current.detached) || current.ctx.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
+	s.mu.Unlock()
+	ignored := intentChat != "" && transcription.Intent != nil && !transcription.Intent.Addressed
+	if ignored {
+		action = "backchannel"
+	}
+	state := before.SessionState
+	running := state.Turn != nil && state.Turn.Status == "started"
+	failed := false
+	if action == "stop_work" || action == "replace" {
+		failed = lookupErr != nil
+		if running {
+			failed = true
+			if state.RunID != nil && *state.RunID != "" && state.Turn.UserMessageID != "" {
+				ctx, cancel := context.WithTimeout(current.ctx, 4*time.Second)
+				result, err := s.chat.Daemon.CancelTurn(ctx, daemon.PromptResult{
+					ChatID: s.chat.ChatID, RunID: *state.RunID, UserMessageID: state.Turn.UserMessageID,
+				})
+				cancel()
+				failed = err != nil || !result.Cancelled
+			}
+		}
+		if failed {
+			action = "backchannel"
+		}
+	}
+	s.mu.Lock()
+	if current.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	if current.interrupting {
+		current.action = action
+	}
 	if s.turn == current {
 		s.publish(current, "transcript", limitText(text, "…"))
 	}
 	s.mu.Unlock()
-	// A daemon without the check leaves Intent nil, and the speech goes through.
-	if intent := transcription.Intent; intentChat != "" && intent != nil && !intent.Addressed {
+	if failed {
+		s.finish(current, "error", "I couldn't confirm the task stopped. Check the chat before trying again.")
+		return
+	}
+	if ignored || action == "stop_work" || action == "backchannel" || action == "pause" || action == "resume" || action == "stop_speaking" {
 		s.finish(current, "ignored", limitText(text, "…"))
+		return
+	}
+	if action == "status" {
+		status := "There's no active task."
+		switch {
+		case lookupErr != nil:
+			status = "I couldn't check the task status."
+		case len(state.PendingRequests) > 0:
+			status = "The agent is waiting for your input."
+		case running:
+			status = "The agent is still working."
+		case state.Turn != nil && state.Turn.Status == "completed":
+			status = "The task has finished."
+		}
+		s.finish(current, "reply", status)
 		return
 	}
 	if current.after != nil {
@@ -374,7 +435,16 @@ func (s *session) interrupt(event pion.InterruptEvent) bool {
 func (s *session) stopAgent(event pion.InterruptEvent, acknowledge func(bool)) {
 	s.mu.Lock()
 	current := s.turn
-	if event.Reason != "user_stop" || current == nil || current.id != event.TargetID || s.stoppingAgent {
+	if current == nil || current.id != event.TargetID {
+		// The target may be a detached turn still working in the background.
+		current = nil
+		for detached := range s.background {
+			if detached.id == event.TargetID {
+				current = detached
+			}
+		}
+	}
+	if event.Reason != "user_stop" || current == nil || s.stoppingAgent {
 		s.mu.Unlock()
 		acknowledge(false)
 		return
@@ -474,7 +544,7 @@ func (s *session) publish(current *turn, phase, text string) {
 	if !current.endedAt.IsZero() {
 		elapsed = time.Since(current.endedAt).Milliseconds()
 	}
-	s.emit(pion.TurnEvent{Phase: phase, TurnID: current.id, Text: text, ElapsedMS: elapsed})
+	s.emit(pion.TurnEvent{Phase: phase, TurnID: current.id, Text: text, ElapsedMS: elapsed, Action: current.action})
 }
 
 func limitText(text, continuation string) string {

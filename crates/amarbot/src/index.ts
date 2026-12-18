@@ -11,6 +11,7 @@ export type {
   InterruptReason,
   InterruptScope,
   SpeechSource,
+  VoiceAction,
   VoiceTurnEvent,
 } from "./protocol";
 

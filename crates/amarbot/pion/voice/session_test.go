@@ -53,7 +53,7 @@ func TestRunRecordingStreamsReply(t *testing.T) {
 	chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
 	var phases []string
 	var reply string
-	chat.RunRecording(ctx, "recording-1", "manual", []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+	chat.RunRecording(ctx, "recording-1", "manual", false, []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
 		phases = append(phases, event.Phase)
 		if event.Phase == "reply_delta" {
 			fixture.complete()
@@ -87,7 +87,7 @@ func TestHandsFreeSpeechIsCheckedForIntent(t *testing.T) {
 			fixture.intentUnsupported = test.unsupported
 			chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
 			var last pion.TurnEvent
-			chat.RunRecording(ctx, "recording-1", test.source, []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+			chat.RunRecording(ctx, "recording-1", test.source, false, []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
 				last = event
 				if event.Phase == "reply_delta" {
 					fixture.complete()
@@ -416,6 +416,10 @@ type voiceFixture struct {
 	failFirstRead      atomic.Bool
 	cancelFromSnapshot bool
 	paginateReply      bool
+	// Reported as intent.action for interrupting speech.
+	action        string
+	interruptions atomic.Int32
+	cancels       atomic.Int32
 }
 
 func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixture {
@@ -494,11 +498,18 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 			AudioBase64  string `json:"audio_base64"`
 			MimeType     string `json:"mime_type"`
 			IntentChatID string `json:"intent_chat_id"`
+			Interrupting bool   `json:"interrupting"`
 		}
 		if err := json.Unmarshal(request.Params, &audio); err != nil {
 			return err
 		}
 		reply := map[string]any{"text": "Describe the change."}
+		if audio.Interrupting {
+			f.interruptions.Add(1)
+			if f.action != "" {
+				reply["intent"] = map[string]any{"addressed": true, "checked": true, "action": f.action}
+			}
+		}
 		if audio.IntentChatID != "" {
 			f.intentChecks.Add(1)
 			if audio.IntentChatID != fixtureChat {
@@ -607,6 +618,11 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 		}
 		if target.ChatID != fixtureChat || target.RunID != fixtureRun || target.UserMessageID != fixtureUser {
 			return fmt.Errorf("wrong cancellation target: %+v", target)
+		}
+		f.cancels.Add(1)
+		if f.action != "" {
+			// Interruption tests watch only the new prompt's events.
+			return result(daemon.CancelResult{ChatID: target.ChatID, Cancelled: true})
 		}
 		if f.finishCancel != nil {
 			select {
@@ -757,18 +773,20 @@ func TestNewSpeechDetachesAnUndeliveredTurn(t *testing.T) {
 		t.Fatal("the detached turn stopped before its reply")
 	}
 
-	// Further speech interrupts the delivered reply, like any other.
+	// Further speech keeps the delivered reply: whether to stop it waits
+	// until that speech is understood.
 	s.mu.Lock()
 	s.discardTurn("")
 	s.mu.Unlock()
 	s.speech(pion.SpeechEvent{TurnID: "voice-3", Phase: "started"})
 	defer s.turn.timer.Stop()
-	interrupted := false
 	for _, event := range published {
-		interrupted = interrupted || (event.TurnID == "voice-1" && event.Phase == "interrupted")
+		if event.TurnID == "voice-1" && event.Phase == "interrupted" {
+			t.Fatal("new speech interrupted the delivered detached turn")
+		}
 	}
-	if previous.ctx.Err() == nil || len(s.background) != 0 || !interrupted {
-		t.Fatal("new speech did not release the delivered detached turn")
+	if previous.ctx.Err() != nil || len(s.background) != 1 || !s.turn.interrupting {
+		t.Fatal("new speech released the delivered detached turn")
 	}
 }
 
@@ -795,23 +813,95 @@ func TestDetachedTurnPublishesItsReply(t *testing.T) {
 	}
 }
 
-func TestNewSpeechInterruptsADeliveredOrUnfinishedTurn(t *testing.T) {
-	for name, prepare := range map[string]func(*turn){
-		"delivered":      func(current *turn) { current.endedAt = time.Now(); current.markDelivered() },
-		"still speaking": func(*turn) {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := &session{ctx: context.Background()}
-			ctx, cancel := context.WithCancel(s.ctx)
-			previous := newTurn(ctx, cancel, "voice-1")
-			prepare(previous)
-			s.turn = previous
+func TestNewSpeechKeepsADeliveredTurnWorking(t *testing.T) {
+	s := &session{ctx: context.Background()}
+	ctx, cancel := context.WithCancel(s.ctx)
+	previous := newTurn(ctx, cancel, "voice-1")
+	previous.endedAt = time.Now()
+	previous.markDelivered()
+	s.turn = previous
 
-			s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started"})
-			defer s.turn.timer.Stop()
-			if previous.detached || previous.ctx.Err() == nil || s.turn.after != nil {
-				t.Fatal("new speech should interrupt this turn")
+	s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started"})
+	defer s.turn.timer.Stop()
+	if !previous.detached || previous.ctx.Err() != nil || s.turn.after != nil || !s.turn.interrupting {
+		t.Fatal("new speech should leave the delivered turn working in the background")
+	}
+}
+
+func TestNewSpeechDiscardsATurnStillCapturing(t *testing.T) {
+	s := &session{ctx: context.Background()}
+	ctx, cancel := context.WithCancel(s.ctx)
+	previous := newTurn(ctx, cancel, "voice-1")
+	s.turn = previous
+
+	s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started"})
+	defer s.turn.timer.Stop()
+	if previous.detached || previous.ctx.Err() == nil || s.turn.after != nil {
+		t.Fatal("new speech should discard a turn that never finished capturing")
+	}
+}
+
+func TestSpeechStartedOverPlaybackIsInterrupting(t *testing.T) {
+	s := &session{ctx: context.Background()}
+	s.speech(pion.SpeechEvent{TurnID: "voice-1", Phase: "started", Interrupting: true})
+	defer s.turn.timer.Stop()
+	if !s.turn.interrupting {
+		t.Fatal("the client's interrupting flag was lost")
+	}
+}
+
+func TestInterruptingSpeechActions(t *testing.T) {
+	for _, test := range []struct {
+		action               string
+		last                 string
+		submissions, cancels int32
+	}{
+		{action: "status", last: "reply"},
+		{action: "prompt", last: "reply", submissions: 1},
+		{action: "backchannel", last: "ignored"},
+		{action: "pause", last: "ignored"},
+		{action: "resume", last: "ignored"},
+		{action: "stop_speaking", last: "ignored"},
+		{action: "stop_work", last: "ignored", cancels: 1},
+		{action: "replace", last: "reply", submissions: 1, cancels: 1},
+	} {
+		t.Run(test.action, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			fixture := newVoiceFixture(t, ctx, "direct recording")
+			fixture.action = test.action
+			chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
+			var last pion.TurnEvent
+			chat.RunRecording(ctx, "recording-1", "manual", true, []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+				last = event
+				if event.Phase == "reply_delta" {
+					fixture.complete()
+				}
+			})
+			if last.Phase != test.last || last.Action != test.action ||
+				fixture.interruptions.Load() != 1 || fixture.submissions.Load() != test.submissions ||
+				fixture.cancels.Load() != test.cancels {
+				t.Fatalf("ended with %+v after %d submissions and %d cancellations",
+					last, fixture.submissions.Load(), fixture.cancels.Load())
 			}
 		})
+	}
+}
+
+func TestSpeechWithoutInterruptionCarriesNoAction(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fixture := newVoiceFixture(t, ctx, "direct recording")
+	fixture.action = "stop_work"
+	chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
+	var last pion.TurnEvent
+	chat.RunRecording(ctx, "recording-1", "manual", false, []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+		last = event
+		if event.Phase == "reply_delta" {
+			fixture.complete()
+		}
+	})
+	if last.Phase != "reply" || last.Action != "" || fixture.interruptions.Load() != 0 || fixture.cancels.Load() != 0 {
+		t.Fatalf("unexpected interruption handling: %+v", last)
 	}
 }

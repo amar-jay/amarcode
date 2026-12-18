@@ -1,0 +1,108 @@
+import { expect, test } from "bun:test";
+import { createSpeechHold } from "../src/speech-hold";
+
+function fakePlayback() {
+  const queued: { text: string; started?: () => void }[] = [];
+  let playing = false;
+  let stops = 0;
+  return {
+    queued,
+    spoken: () => queued.map(({ text }) => text),
+    /** The engine begins the next sentence. */
+    start(index: number) {
+      playing = true;
+      queued[index]?.started?.();
+    },
+    idle() {
+      playing = false;
+    },
+    stops: () => stops,
+    playback: {
+      play(text: string, _id: string, started?: () => void) {
+        queued.push({ text, started });
+      },
+      enqueue(text: string, _id: string, started?: () => void) {
+        queued.push({ text, started });
+      },
+      stop() {
+        stops++;
+        playing = false;
+      },
+      isPlaying: () => playing,
+    },
+  };
+}
+
+test("barge-in resumes from the sentence it cut, without repeating finished ones", () => {
+  const engine = fakePlayback();
+  let holding = false;
+  const hold = createSpeechHold(engine.playback, () => holding);
+  hold.say("One.", "a");
+  hold.say("Two.", "a");
+  hold.say("Three.", "a");
+  engine.start(0);
+  engine.start(1); // "One." finished; "Two." is playing.
+
+  holding = true;
+  hold.suspend();
+  expect(engine.stops()).toBe(1);
+  hold.say("Four.", "a");
+  expect(engine.spoken()).toEqual(["One.", "Two.", "Three."]);
+
+  holding = false;
+  expect(hold.apply("backchannel")).toBe(false);
+  expect(engine.spoken().slice(3)).toEqual(["Two.", "Three.", "Four."]);
+});
+
+test("a sentence that finished before the barge-in is not repeated", () => {
+  const engine = fakePlayback();
+  const hold = createSpeechHold(engine.playback, () => false);
+  hold.say("Done.", "a");
+  hold.say("Pending.", "a");
+  engine.start(0);
+  engine.idle(); // Between sentences, as while the next one is fetched.
+  hold.suspend();
+  hold.flush();
+  expect(engine.spoken()).toEqual(["Done.", "Pending.", "Pending."]);
+});
+
+test("wait pauses the reply until the user asks it to go on", () => {
+  const engine = fakePlayback();
+  let holding = true;
+  const hold = createSpeechHold(engine.playback, () => holding);
+  hold.say("Held.", "a");
+  holding = false;
+  hold.apply("pause");
+  hold.flush();
+  hold.say("Also held.", "a");
+  expect(engine.spoken()).toEqual([]);
+  expect(hold.pending()).toBe(true);
+  hold.apply("resume");
+  expect(engine.spoken()).toEqual(["Held.", "Also held."]);
+});
+
+test("stop requests drop held and playing speech", () => {
+  for (const action of ["stop_speaking", "stop_work", "replace"] as const) {
+    const engine = fakePlayback();
+    let holding = true;
+    const hold = createSpeechHold(engine.playback, () => holding);
+    hold.say("Dropped.", "a");
+    holding = false;
+    expect(hold.apply(action)).toBe(true);
+    hold.flush();
+    expect(engine.spoken()).toEqual([]);
+    expect(hold.pending()).toBe(false);
+  }
+});
+
+test("playback without start reports never replays what may have been said", () => {
+  const spoken: string[] = [];
+  const hold = createSpeechHold(
+    { play: (text) => spoken.push(text), stop() {} },
+    () => false,
+  );
+  hold.say("Once.", "a");
+  hold.suspend();
+  hold.flush();
+  expect(spoken).toEqual(["Once."]);
+});

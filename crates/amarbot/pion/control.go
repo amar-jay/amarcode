@@ -12,6 +12,8 @@ type SpeechEvent struct {
 	TurnID string `json:"turnId"`
 	Phase  string `json:"phase"`
 	Source string `json:"source"`
+	// The speech began over agent work or a reply that is still playing.
+	Interrupting bool `json:"interrupting,omitempty"`
 }
 
 type InterruptEvent struct {
@@ -26,6 +28,8 @@ type TurnEvent struct {
 	TurnID    string `json:"turnId"`
 	Text      string `json:"text,omitempty"`
 	ElapsedMS int64  `json:"elapsedMs"`
+	// What interrupting speech asked for, once classified; see VoiceAction.
+	Action string `json:"action,omitempty"`
 }
 
 func (event SpeechEvent) valid() bool {

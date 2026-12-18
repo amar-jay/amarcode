@@ -337,6 +337,7 @@ type TranscribeAudioParams struct {
 	AudioBase64   string  `json:"audio_base64"`
 	ContextChatID *string `json:"context_chat_id,omitempty"`
 	IntentChatID  *string `json:"intent_chat_id,omitempty"`
+	Interrupting  *bool   `json:"interrupting,omitempty"`
 	Language      *string `json:"language,omitempty"`
 	MimeType      string  `json:"mime_type"`
 }
@@ -355,7 +356,10 @@ type UpdatePromptQueueParams struct {
 	Text   *string `json:"text,omitempty"`
 }
 
+type VoiceAction = string
+
 type VoiceIntent struct {
-	Addressed bool `json:"addressed"`
-	Checked   bool `json:"checked"`
+	Action    *VoiceAction `json:"action,omitempty"`
+	Addressed bool         `json:"addressed"`
+	Checked   bool         `json:"checked"`
 }

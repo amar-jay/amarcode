@@ -310,6 +310,7 @@ mod tests {
             language: None,
             context_chat_id: None,
             intent_chat_id: None,
+            interrupting: false,
         };
         assert!(transcribe_audio(params("", "audio/webm"))
             .unwrap_err()

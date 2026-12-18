@@ -6,6 +6,7 @@ vi.mock("@/api", () => ({
     transcribeAudio: vi.fn(),
     enqueuePrompt: vi.fn(),
     getChat: vi.fn(),
+    cancelTurn: vi.fn(),
   },
 }));
 const listeners = new Set<(event: EditorEvent) => void>();
@@ -17,7 +18,7 @@ vi.mock("@/state/daemon-events", () => ({
 }));
 
 import { daemonApi } from "@/api";
-import { voiceContext } from "@amarcode/amarbot";
+import { voiceContext, type VoiceAction } from "@amarcode/amarbot";
 import { runBrowserVoiceTurn } from "./amarbot-browser-turn";
 
 type Step = {
@@ -91,8 +92,12 @@ function scriptDaemon(transcript: string, steps: Step[]) {
 const requestId = () =>
   vi.mocked(daemonApi.enqueuePrompt).mock.calls[0]?.[0] as string;
 
-async function run(signal = new AbortController().signal, checkIntent = false) {
-  const events: { phase: string; text?: string }[] = [];
+async function run(
+  signal = new AbortController().signal,
+  checkIntent = false,
+  interrupting = false,
+) {
+  const events: { phase: string; text?: string; action?: string }[] = [];
   await runBrowserVoiceTurn({
     chatId: "chat-1",
     agentId: "agent-1",
@@ -100,6 +105,7 @@ async function run(signal = new AbortController().signal, checkIntent = false) {
     signal,
     emit: (event) => events.push(event),
     checkIntent,
+    interrupting,
   });
   return events;
 }
@@ -123,6 +129,7 @@ describe("runBrowserVoiceTurn", () => {
       undefined,
       undefined,
       "chat-1",
+      false,
     );
     expect(daemonApi.enqueuePrompt).toHaveBeenCalledWith(
       expect.any(String),
@@ -156,6 +163,7 @@ describe("runBrowserVoiceTurn", () => {
       undefined,
       "chat-1",
       "chat-1",
+      false,
     );
     expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
     expect(events).toEqual([
@@ -189,6 +197,7 @@ describe("runBrowserVoiceTurn", () => {
       undefined,
       undefined,
       "chat-1",
+      false,
     );
     expect(daemonApi.enqueuePrompt).toHaveBeenCalledOnce();
   });
@@ -229,5 +238,133 @@ describe("runBrowserVoiceTurn", () => {
     const events = await running;
     expect(events.map((event) => event.phase)).not.toContain("reply");
     expect(listeners.size).toBe(0);
+  });
+
+  describe("speech over agent work or a playing reply", () => {
+    const interrupt = (action?: VoiceAction) => {
+      scriptDaemon("Stop talking.", [
+        { status: "started" },
+        { status: "completed", reply: "Done." },
+      ]);
+      vi.mocked(daemonApi.cancelTurn).mockResolvedValue({
+        cancelled: true,
+        chat_id: "chat-1",
+      });
+      vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+        text: "Stop talking.",
+        intent: { addressed: true, checked: true, action },
+      });
+      return run(undefined, false, true);
+    };
+
+    it("answers status without queueing", async () => {
+      const events = await interrupt("status");
+      expect(events.at(-1)?.text).toContain("still working");
+      expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+      expect(daemonApi.cancelTurn).not.toHaveBeenCalled();
+    });
+
+    it("preserves the reply and withholds replacement if cancellation fails", async () => {
+      vi.mocked(daemonApi.cancelTurn).mockResolvedValueOnce({
+        cancelled: false,
+        chat_id: "chat-1",
+      });
+      const events = await interrupt("replace");
+      expect(events.at(-1)).toMatchObject({
+        phase: "error",
+        action: "backchannel",
+      });
+      expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+    });
+
+    it("asks the daemon to classify it", async () => {
+      await interrupt("prompt");
+      expect(vi.mocked(daemonApi.transcribeAudio).mock.calls[0]?.[5]).toBe(
+        true,
+      );
+    });
+
+    it("leaves control speech to the conversation", async () => {
+      for (const action of [
+        "backchannel",
+        "pause",
+        "resume",
+        "stop_speaking",
+      ] as const) {
+        vi.clearAllMocks();
+        const events = await interrupt(action);
+        expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+        expect(daemonApi.cancelTurn).not.toHaveBeenCalled();
+        expect(events).toEqual([
+          { phase: "transcript", text: "Stop talking.", action },
+          { phase: "ignored", text: "Stop talking.", action },
+        ]);
+      }
+    });
+
+    it("never retargets a stop when the queue advances during recognition", async () => {
+      let task = "original";
+      vi.mocked(daemonApi.getChat).mockImplementation(
+        async () =>
+          ({
+            session_state: {
+              run_id: "run",
+              turn: { status: "started", user_message_id: task },
+            },
+          }) as never,
+      );
+      vi.mocked(daemonApi.transcribeAudio).mockImplementation(async () => {
+        task = "new";
+        return {
+          text: "Stop working",
+          intent: { addressed: true, checked: true, action: "stop_work" },
+        };
+      });
+      vi.mocked(daemonApi.cancelTurn).mockResolvedValue({
+        cancelled: false,
+        chat_id: "chat-1",
+      });
+      await run(undefined, false, true);
+      expect(daemonApi.cancelTurn).toHaveBeenCalledExactlyOnceWith(
+        "chat-1",
+        "run",
+        "original",
+      );
+      expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+    });
+
+    it("cancels the running turn without pausing the queue", async () => {
+      const events = await interrupt("stop_work");
+      expect(daemonApi.cancelTurn).toHaveBeenCalledWith(
+        "chat-1",
+        "run-1",
+        "user-1",
+      );
+      expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+      expect(events.at(-1)).toEqual({
+        phase: "ignored",
+        text: "Stop talking.",
+        action: "stop_work",
+      });
+    });
+
+    it("cancels the running turn before sending a replacement", async () => {
+      const events = await interrupt("replace");
+      expect(daemonApi.cancelTurn).toHaveBeenCalledOnce();
+      expect(daemonApi.enqueuePrompt).toHaveBeenCalledOnce();
+      expect(
+        vi.mocked(daemonApi.cancelTurn).mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        vi.mocked(daemonApi.enqueuePrompt).mock.invocationCallOrder[0]!,
+      );
+      expect(events[0]).toMatchObject({ action: "replace" });
+    });
+
+    it("queues speech an older daemon could not classify", async () => {
+      const events = await interrupt(undefined);
+      expect(daemonApi.cancelTurn).not.toHaveBeenCalled();
+      expect(daemonApi.enqueuePrompt).toHaveBeenCalledOnce();
+      expect(events[0]).toMatchObject({ action: "prompt" });
+    });
   });
 });

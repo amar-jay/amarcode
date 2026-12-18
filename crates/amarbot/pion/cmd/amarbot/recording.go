@@ -57,7 +57,8 @@ func serveRecording(w http.ResponseWriter, r *http.Request, chat voice.Chat, med
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	out := json.NewEncoder(w)
-	chat.RunRecording(ctx, id, source, audio, mediaType, func(event pion.TurnEvent) {
+	interrupting := r.URL.Query().Get("interrupting") == "1"
+	chat.RunRecording(ctx, id, source, interrupting, audio, mediaType, func(event pion.TurnEvent) {
 		if ctx.Err() != nil {
 			return
 		}

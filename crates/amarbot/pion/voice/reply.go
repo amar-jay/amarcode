@@ -47,7 +47,7 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 		return "", errors.New("Could not confirm whether the daemon received the voice prompt. Check the chat.")
 	}
 	s.mu.Lock()
-	if s.turn == current && current.ctx.Err() == nil {
+	if (s.turn == current || current.detached) && current.ctx.Err() == nil {
 		current.queuedRequestID = requestID
 	}
 	s.mu.Unlock()
@@ -71,7 +71,7 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 		identity = result
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.turn == current && current.ctx.Err() == nil {
+		if (s.turn == current || current.detached) && current.ctx.Err() == nil {
 			current.agentTurn = result
 			current.queuedRequestID = ""
 			s.publish(current, "agent_started", "")

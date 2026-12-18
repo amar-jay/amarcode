@@ -96,6 +96,7 @@ pub fn run() {
             commands::sessions::set_session_config_option,
             commands::sessions::cancel,
             commands::sessions::cancel_subagent,
+            commands::sessions::cancel_turn,
             commands::sessions::respond_permission,
             commands::sessions::respond_input,
             commands::workspace::list_workspace_files,

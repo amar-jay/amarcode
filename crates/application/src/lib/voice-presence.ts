@@ -116,6 +116,9 @@ export function voicePresence(
     source.start();
     playingChanged();
   }
+  // Playback engines replace their queue on ID change. Keep one ID until
+  // an explicit stop so resumed and newly arriving replies play in order.
+  let narration: string | undefined;
   let current = "";
   let transcript = "";
   let waiting = false;
@@ -244,15 +247,18 @@ export function voicePresence(
       isPlaying: () => Boolean(recovering) || engine.isPlaying(),
       stop() {
         cancel();
+        narration = undefined;
         engine.stop();
       },
       play(text: string, id: string, started?: () => void) {
         cancel();
+        narration = id;
         engine.play(text, id, started);
       },
       enqueue(text: string, id: string, started?: () => void) {
         cancel();
-        engine.enqueue(text, id, started);
+        narration ??= id;
+        engine.enqueue(text, narration, started);
       },
     },
   };

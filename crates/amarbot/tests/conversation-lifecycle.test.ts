@@ -316,10 +316,11 @@ test("reports transcript, reply, and actual playback timing once per turn", asyn
       "transcript_ready",
       "reply_text_ready",
     ]);
-    expect(playbackStarts).toHaveLength(2);
+    // Every sentence, notices included, reports its start so a barge-in
+    // can resume from the sentence it cut.
+    expect(playbackStarts).toHaveLength(3);
 
-    playbackStarts[0]?.();
-    playbackStarts[1]?.();
+    for (const started of playbackStarts) started();
     expect(timings.map(({ phase }) => phase)).toEqual([
       "transcript_ready",
       "reply_text_ready",
@@ -340,7 +341,7 @@ test("reports transcript, reply, and actual playback timing once per turn", asyn
       "A different reply.",
     ]);
     conversation.stopPlayback();
-    playbackStarts[2]?.();
+    for (const started of playbackStarts.slice(3)) started();
     expect(
       timings.filter(({ phase }) => phase === "playback_started"),
     ).toHaveLength(1);
@@ -423,8 +424,17 @@ test("agent stop is an explicit request scoped to the started voice turn", async
       turnId: second,
       phase: "started",
       source: "voice_activity",
+      interrupting: true,
     });
-    expect(conversation.stopAgent()).toBeUndefined();
+    // Talking over the agent leaves its work running, so it can still be stopped.
+    const laterStop = conversation.stopAgent();
+    expect(peer.channel.sent.at(-1)).toEqual({
+      type: "interrupt",
+      id: laterStop,
+      targetId: first,
+      scope: "agent",
+      reason: "user_stop",
+    });
     conversation.close();
   });
 });
@@ -704,7 +714,7 @@ for (const scenario of [
   });
 }
 
-test("speaks a detached turn's reply after the newer turn is captured", async () => {
+test("holds earlier replies until newer speech is understood", async () => {
   await withPeer(async (getPeer) => {
     const spoken: string[] = [];
     const observed: string[] = [];
@@ -718,7 +728,12 @@ test("speaks a detached turn's reply after the newer turn is captured", async ()
         stop: () => {},
       },
     });
-    const receive = (turnId: string, phase: string, text = "") =>
+    const receive = (
+      turnId: string,
+      phase: string,
+      text = "",
+      action?: string,
+    ) =>
       getPeer().channel.onmessage?.(
         new MessageEvent("message", {
           data: JSON.stringify({
@@ -727,6 +742,7 @@ test("speaks a detached turn's reply after the newer turn is captured", async ()
             phase,
             elapsedMs: 0,
             text,
+            ...(action ? { action } : {}),
           }),
         }),
       );
@@ -739,8 +755,10 @@ test("speaks a detached turn's reply after the newer turn is captured", async ()
     receive(first, "agent_started");
     receive(first, "reply_delta", "Earlier answer. ");
     expect(spoken).toEqual([]);
-
     conversation.finishSpeaking();
+    // Still held: the newer speech might be "stop talking".
+    expect(spoken).toEqual([]);
+    receive(second, "transcript", "Also check the tests.", "prompt");
     expect(spoken).toEqual(["Earlier answer."]);
     receive(first, "reply", "Earlier answer.");
     receive(second, "reply", "Newer answer.");
@@ -750,20 +768,23 @@ test("speaks a detached turn's reply after the newer turn is captured", async ()
       `${first}:transcribing`,
     ]);
 
-    // A delivered detached reply is interrupted by new speech.
+    // A delivered reply keeps going through an acknowledgement...
     const third = conversation.startSpeaking();
     conversation.finishSpeaking();
-    const fourth = conversation.startSpeaking();
     receive(third, "agent_started");
+    const fourth = conversation.startSpeaking();
     receive(third, "reply_delta", "Third answer. ");
     conversation.finishSpeaking();
-    expect(spoken).toEqual([
-      "Earlier answer.",
-      "Newer answer.",
-      "Third answer.",
-    ]);
-    conversation.startSpeaking();
+    expect(spoken).toHaveLength(2);
+    receive(fourth, "ignored", "Mm-hmm.", "backchannel");
+    expect(spoken.at(-1)).toBe("Third answer.");
+
+    // ...and ends only when the user asks.
+    const fifth = conversation.startSpeaking();
     receive(third, "reply_delta", "Too late. ");
+    conversation.finishSpeaking();
+    receive(fifth, "ignored", "Stop talking.", "stop_speaking");
+    receive(third, "reply_delta", "Still too late. ");
     expect(spoken).toEqual([
       "Earlier answer.",
       "Newer answer.",

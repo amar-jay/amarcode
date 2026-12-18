@@ -103,6 +103,8 @@ pub async fn amarbot_recording(
     let header = |name: &str| recording_header(request.headers(), name);
     // Hands-free turns are checked for whether they address the agent.
     let source = header("amarbot-source").unwrap_or_else(|| "manual".into());
+    // Speech over agent work or a playing reply is classified for what to do with it.
+    let interrupting = header("amarbot-interrupting").as_deref() == Some("1");
     let (Some(chat_id), Some(agent_id), Some(turn_id), Some(media_type), Some(on_event)) = (
         header("amarbot-chat-id"),
         header("amarbot-agent-id"),
@@ -139,8 +141,9 @@ pub async fn amarbot_recording(
         _ = cancelled => Ok(()),
         result = async {
             let (addr, token) = peer.ensure_running().await?;
-            let path = format!("/recording?chat_id={}&agent_id={}&turn_id={}&source={}",
-                encode_query(&chat_id), encode_query(&agent_id), encode_query(&turn_id), source);
+            let path = format!("/recording?chat_id={}&agent_id={}&turn_id={}&source={}{}",
+                encode_query(&chat_id), encode_query(&agent_id), encode_query(&turn_id), source,
+                if interrupting { "&interrupting=1" } else { "" });
             timeout(Duration::from_secs(21 * 60), stream_recording(addr, &token, &path, &media_type, &audio, on_event))
                 .await.map_err(|_| OfferError::local("Amarbot recording timed out."))?
         } => result,

@@ -547,6 +547,13 @@ pub struct TranscribeAudioParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub intent_chat_id: Option<String>,
+    /// The speech began while the agent was working or a voice reply was
+    /// playing. The daemon then also classifies what the user wants done
+    /// with that work and reports it as `intent.action`; `context_chat_id`
+    /// (or `intent_chat_id`) names the chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub interrupting: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
@@ -565,6 +572,33 @@ pub struct VoiceIntent {
     pub addressed: bool,
     /// False when the check failed or timed out, so the speech was let through unjudged.
     pub checked: bool,
+    /// Present when the speech interrupted work or a reply. Older daemons omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub action: Option<VoiceAction>,
+}
+
+/// What speech that interrupted the agent or its spoken reply asks for.
+/// Anything unclear is `prompt`, which never cancels work.
+///
+/// - `prompt`: a request or question, queued after the current work.
+/// - `backchannel`: "mm-hmm" or "okay"; keep talking.
+/// - `pause`: "wait" or "hold on"; pause the reply and keep it for later.
+/// - `resume`: "go on" or "continue"; resume a paused reply.
+/// - `stop_speaking`: "stop talking"; drop the spoken reply, keep working.
+/// - `stop_work`: "cancel that"; cancel the agent's current work.
+/// - `replace`: "forget that, do this instead"; cancel, then send this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceAction {
+    Status,
+    Prompt,
+    Backchannel,
+    Pause,
+    Resume,
+    StopSpeaking,
+    StopWork,
+    Replace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]

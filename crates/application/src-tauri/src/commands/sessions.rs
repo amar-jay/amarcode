@@ -88,6 +88,15 @@ pub async fn cancel(
     client.cancel(CancelParams { chat_id }).await
 }
 
+/// Cancel one exact turn, leaving the prompt queue running.
+#[tauri::command]
+pub async fn cancel_turn(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::CancelTurnParams,
+) -> Result<CancelResult, String> {
+    client.cancel_turn(params).await
+}
+
 #[tauri::command]
 pub async fn cancel_subagent(
     client: State<'_, DaemonClient>,

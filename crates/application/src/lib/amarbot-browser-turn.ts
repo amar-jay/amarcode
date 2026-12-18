@@ -2,6 +2,7 @@ import {
   isSilenceTranscript,
   sentenceBoundary,
   voiceContext,
+  type VoiceAction,
   type VoiceTurnEvent,
 } from "@amarcode/amarbot";
 import { daemonApi } from "@/api";
@@ -47,10 +48,24 @@ export async function runBrowserVoiceTurn(options: {
   configValues?: SessionConfigAssignment[];
   /** Check hands-free speech is meant for the agent before sending it. */
   checkIntent?: boolean;
+  /**
+   * The speech began over agent work or a playing reply. The daemon then
+   * classifies what it asks for, and events carry that `action`.
+   */
+  interrupting?: boolean;
 }): Promise<void> {
   const { chatId, agentId, signal } = options;
+  // Pin the target before recognition. A later task may start while we listen.
+  const snapshot = options.interrupting
+    ? daemonApi
+        .getChat(chatId, false, false, { messageLimit: 1 })
+        .then((detail) => (detail as ChatDetail).session_state)
+        .catch(() => undefined)
+    : undefined;
+  let action: VoiceAction | undefined;
   const emit = (phase: VoiceTurnEvent["phase"], text?: string): void => {
-    if (!signal.aborted) options.emit({ phase, text });
+    if (!signal.aborted)
+      options.emit({ phase, text, ...(action ? { action } : {}) });
   };
 
   let transcript: string;
@@ -63,10 +78,12 @@ export async function runBrowserVoiceTurn(options: {
       undefined,
       options.checkIntent ? chatId : undefined,
       chatId,
+      options.interrupting,
     );
     transcript = result.text.trim();
     // A daemon without the check omits intent; the speech goes through.
     addressed = result.intent?.addressed ?? true;
+    if (options.interrupting) action = result.intent?.action ?? "prompt";
   } catch (error) {
     if (signal.aborted) return;
     const message = errorMessage(error);
@@ -83,8 +100,49 @@ export async function runBrowserVoiceTurn(options: {
   if (isSilenceTranscript(transcript)) {
     return emit("error", "No speech was recognized.");
   }
+  if (options.checkIntent && !addressed) {
+    emit("transcript", transcript);
+    return emit("ignored", transcript);
+  }
+  if (action === "status" || action === "stop_work" || action === "replace") {
+    const state = await snapshot;
+    if (signal.aborted) return;
+    const turn = state?.turn;
+    if (action === "status") {
+      emit("transcript", transcript);
+      return emit(
+        "reply",
+        !state
+          ? "I couldn't check the task status."
+          : state.pending_requests?.length
+            ? "The agent is waiting for your input."
+            : turn?.status === "started"
+              ? "The agent is still working."
+              : turn?.status === "completed"
+                ? "The task has finished."
+                : "There's no active task.",
+      );
+    }
+    const stopped =
+      state?.run_id &&
+      turn?.status === "started" &&
+      (await daemonApi
+        .cancelTurn(chatId, state.run_id, turn.user_message_id)
+        .then((result) => result.cancelled)
+        .catch(() => false));
+    if (signal.aborted) return;
+    if (!state || (turn?.status === "started" && !stopped)) {
+      action = "backchannel";
+      emit("transcript", transcript);
+      return emit(
+        "error",
+        "I couldn't confirm the task stopped. Check the chat before trying again.",
+      );
+    }
+  }
   emit("transcript", transcript);
-  if (options.checkIntent && !addressed) return emit("ignored", transcript);
+  if (action && action !== "prompt" && action !== "replace")
+    return emit("ignored", transcript);
 
   // Listen before submitting so no update can slip between the two.
   let wake: (() => void) | undefined;
