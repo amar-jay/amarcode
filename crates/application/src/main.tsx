@@ -6,8 +6,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import "./index.css";
 import { SidebarProvider } from "./components/ui/sidebar";
 import { readPalette } from "@/state";
+import { isWebKit } from "@/lib/platform";
 
 document.documentElement.dataset.style = readPalette();
+if (isWebKit) document.documentElement.dataset.engine = "webkit";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -9,6 +9,17 @@
 /* Tauri's WebView can report no hover-capable primary pointer on desktop.
    Keep hover feedback available whenever a pointer actually hovers. */
 @custom-variant hover (&:hover);
+/* WebKit (WebKitGTK, WKWebView, Safari) has no dependable backdrop blur, so
+   translucent glass would read as see-through. Surfaces opt into an opaque
+   look with `webkit:`; blur itself is switched off globally below. */
+@custom-variant webkit (&:where([data-engine="webkit"] *));
+
+[data-engine="webkit"] *,
+[data-engine="webkit"] *::before,
+[data-engine="webkit"] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
 
 @theme inline {
   --color-background: var(--background);
@@ -495,6 +506,47 @@
 
 .dark [data-streamdown="code-block-actions"] button:hover:not(:disabled) {
   background: color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+
+/* Home watermark: strongest at rest; recedes on hover, further on focus. */
+[data-home-stage] [data-watermark-mark] {
+  opacity: 0.26;
+  transform: scale(1.035);
+  transition:
+    opacity 0.45s ease,
+    transform 0.5s ease;
+}
+[data-home-stage] [data-watermark-glow] {
+  opacity: 1;
+  transition: opacity 0.45s ease;
+}
+
+[data-home-stage]:has([data-prompt-shell]:hover) [data-watermark-mark] {
+  opacity: 0.16;
+  transform: scale(1.02);
+}
+[data-home-stage]:has([data-prompt-shell]:hover) [data-watermark-glow] {
+  opacity: 0.85;
+}
+
+[data-home-stage]:has([data-prompt-shell]:focus-within) [data-watermark-mark] {
+  opacity: 0.09;
+  transform: scale(1);
+}
+[data-home-stage]:has([data-prompt-shell]:focus-within) [data-watermark-glow] {
+  opacity: 0.65;
+}
+
+.dark [data-home-stage] [data-watermark-mark] {
+  opacity: 0.34;
+}
+.dark [data-home-stage]:has([data-prompt-shell]:hover) [data-watermark-mark] {
+  opacity: 0.22;
+}
+.dark
+  [data-home-stage]:has([data-prompt-shell]:focus-within)
+  [data-watermark-mark] {
+  opacity: 0.14;
 }
 
 @keyframes pickaxe {

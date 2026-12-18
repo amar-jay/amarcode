@@ -66,7 +66,10 @@ function RemoteWeb() {
     return (
       <Suspense
         fallback={
-          <div role="status" className="m-auto p-8">
+          <div
+            role="status"
+            className="grid h-dvh place-items-center bg-background text-xs text-muted-foreground"
+          >
             Opening workspace…
           </div>
         }

@@ -119,35 +119,39 @@ export function WebConnectScreen({
     }
   }
 
+  const title = busy
+    ? "Connecting"
+    : showForm
+      ? "Connect to a machine"
+      : "Recent machines";
+  const description = busy
+    ? "Opening a session with the daemon on your machine."
+    : showForm
+      ? "Enter the Remote URL and access token printed by the daemon."
+      : "Reconnect to a machine you used before.";
+
   return (
-    <main className="flex h-dvh w-full flex-col overflow-y-auto bg-background px-5 py-10 text-foreground [background-image:radial-gradient(ellipse_at_top,color-mix(in_oklab,var(--primary)_7%,transparent),transparent_65%)]">
-      <div className="m-auto w-full max-w-sm shrink-0">
-        <header className="mb-8 text-center">
-          <img
-            src="/acp-mark.svg"
-            alt=""
-            className="mx-auto mb-4 size-12 shadow-sm rounded-xl"
-          />
-          <h1 className="text-2xl font-semibold tracking-tight">
-            Amarcode Remote
-          </h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">
-            {busy
-              ? "Connecting to your machine"
-              : showForm
-                ? "Connect to your machine"
-                : "Choose a machine to reconnect"}
-          </p>
-        </header>
+    <main className="flex h-dvh w-full overflow-y-auto bg-background px-4 py-10 text-foreground">
+      <div className="m-auto w-full max-w-md shrink-0 pb-[8vh]">
+        <div className="mb-6 flex items-center gap-2 select-none">
+          <img src="/acp-mark.svg" alt="" className="size-5" />
+          <span className="text-xs font-medium">Amarcode</span>
+          <span className="text-xs text-muted-foreground">Remote</span>
+        </div>
+        <div className="mb-5 space-y-1">
+          <h1 className="text-base font-medium">{title}</h1>
+          <p className="text-xs text-muted-foreground">{description}</p>
+        </div>
         {busy ? (
-          <section className="flex flex-col items-center gap-5">
-            <p
+          <section className="flex items-center gap-3 rounded-lg border border-border px-3 py-2.5">
+            <LoaderCircle className="size-4 shrink-0 text-muted-foreground motion-safe:animate-spin" />
+            <span
               role="status"
-              className="flex max-w-full items-center gap-2 text-sm font-medium"
+              className="min-w-0 flex-1 truncate font-mono text-xs"
+              title={url}
             >
-              <LoaderCircle className="size-4 shrink-0 motion-safe:animate-spin text-primary" />
-              <span className="truncate">{host(url)}</span>
-            </p>
+              {host(url)}
+            </span>
             <Button
               variant="outline"
               onClick={() => {
@@ -159,8 +163,8 @@ export function WebConnectScreen({
             </Button>
           </section>
         ) : !showForm ? (
-          <section aria-label="Recent connections" className="space-y-4">
-            <ul className="divide-y overflow-hidden rounded-xl border bg-card shadow-sm">
+          <section aria-label="Recent connections" className="space-y-3">
+            <ul className="divide-y divide-border overflow-hidden rounded-lg border border-border">
               {saved.map((item) => (
                 <li
                   key={item.url}
@@ -168,7 +172,7 @@ export function WebConnectScreen({
                 >
                   <button
                     type="button"
-                    className="group flex min-w-0 flex-1 items-center gap-3 p-4 text-left focus-visible:outline-offset-[-3px]"
+                    className="group flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left outline-none focus-visible:bg-muted"
                     title={item.url}
                     onClick={() =>
                       item.token
@@ -176,32 +180,18 @@ export function WebConnectScreen({
                         : edit(item.url)
                     }
                   >
-                    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-                      <Server className="size-4" />
+                    <Server className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs">
+                      {host(item.url)}
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium">
-                        {host(item.url)}
-                      </span>
-                      <span className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
-                        {item.token ? (
-                          <>
-                            <KeyRound className="size-3" />
-                            Token saved
-                          </>
-                        ) : (
-                          "Access token required"
-                        )}
-                      </span>
-                    </span>
-                    <ChevronRight className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground" />
+                    <ChevronRight className="size-3.5 shrink-0 text-muted-foreground group-hover:text-foreground" />
                   </button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
                         variant="ghost"
-                        size="icon-lg"
-                        className="mr-1 text-muted-foreground"
+                        size="icon"
+                        className="mr-1.5 text-muted-foreground"
                         aria-label={`Manage ${host(item.url)}`}
                       >
                         <Ellipsis />
@@ -228,8 +218,9 @@ export function WebConnectScreen({
               ))}
             </ul>
             <Button
-              className="h-11 w-full"
               variant="outline"
+              size="lg"
+              className="w-full"
               onClick={() => edit()}
             >
               <Plus />
@@ -239,19 +230,17 @@ export function WebConnectScreen({
         ) : (
           <>
             <form
-              className="space-y-5 rounded-2xl border bg-card p-5 shadow-sm sm:p-6"
+              className="space-y-3"
               onSubmit={(event) => {
                 event.preventDefault();
                 void connect(url, token, remember);
               }}
             >
-              <div className="space-y-2">
-                <label className="text-sm font-medium" htmlFor="remote-url">
-                  Remote URL
-                </label>
+              <label className="block space-y-1 text-sm" htmlFor="remote-url">
+                <span>Remote URL</span>
                 <Input
                   id="remote-url"
-                  className="h-11"
+                  className="h-8"
                   type="url"
                   autoComplete="url"
                   autoCapitalize="none"
@@ -265,17 +254,15 @@ export function WebConnectScreen({
                     if (error) setToken("");
                   }}
                 />
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium" htmlFor="remote-token">
-                  Access token
-                </label>
+              </label>
+              <div className="space-y-1 text-sm">
+                <label htmlFor="remote-token">Access token</label>
                 <div className="relative">
                   <Input
                     id="remote-token"
                     ref={tokenInput}
                     autoFocus={Boolean(url && !token)}
-                    className="h-11 pr-20"
+                    className="h-8 pr-16"
                     type={visible ? "text" : "password"}
                     autoComplete="off"
                     autoCapitalize="none"
@@ -289,10 +276,10 @@ export function WebConnectScreen({
                       setError("");
                     }}
                   />
-                  <div className="absolute inset-y-0 right-1 flex items-center text-muted-foreground">
+                  <div className="absolute inset-y-0 right-0.5 flex items-center text-muted-foreground">
                     <Button
                       type="button"
-                      size="icon"
+                      size="icon-sm"
                       variant="ghost"
                       aria-label="Paste token"
                       onClick={pasteToken}
@@ -301,7 +288,7 @@ export function WebConnectScreen({
                     </Button>
                     <Button
                       type="button"
-                      size="icon"
+                      size="icon-sm"
                       variant="ghost"
                       aria-label={visible ? "Hide token" : "Show token"}
                       onClick={() => setVisible(!visible)}
@@ -316,7 +303,7 @@ export function WebConnectScreen({
                   </p>
                 )}
               </div>
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex items-center gap-2 text-xs">
                 <Checkbox
                   checked={remember}
                   onCheckedChange={(value) => setRemember(value === true)}
@@ -324,25 +311,45 @@ export function WebConnectScreen({
                 Remember token on this device
               </label>
               {error && (
-                <p role="alert" className="text-sm text-destructive">
+                <p
+                  role="alert"
+                  className="break-words text-xs text-destructive"
+                >
                   {error}
                 </p>
               )}
-              <Button type="submit" className="h-11 w-full">
-                {error ? "Try again" : "Connect"}
-                <ArrowRight />
-              </Button>
+              <div className="flex items-center gap-2 pt-1">
+                {saved.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="lg"
+                    className="text-muted-foreground"
+                    onClick={() => {
+                      edit();
+                      setEditing(false);
+                    }}
+                  >
+                    <ArrowLeft />
+                    Recent machines
+                  </Button>
+                )}
+                <Button type="submit" size="lg" className="ml-auto">
+                  {error ? "Try again" : "Connect"}
+                  <ArrowRight data-icon="inline-end" />
+                </Button>
+              </div>
             </form>
-            <details className="mt-5 text-sm text-muted-foreground">
-              <summary className="cursor-pointer text-center hover:text-foreground">
+            <details className="mt-6 border-t border-border pt-4 text-xs text-muted-foreground">
+              <summary className="cursor-pointer hover:text-foreground">
                 Where do I find my connection details?
               </summary>
-              <div className="mt-3 space-y-2 px-2 leading-relaxed">
+              <div className="mt-3 space-y-2 leading-5">
                 <p>
                   On the remote machine, open a terminal in your project folder
                   and run
                 </p>
-                <code className="block rounded-lg bg-muted p-3 text-foreground">
+                <code className="block rounded-md border border-border bg-muted/50 px-2.5 py-2 font-mono text-foreground">
                   amarcoded --remote .
                 </code>
                 <p>
@@ -351,19 +358,6 @@ export function WebConnectScreen({
                 </p>
               </div>
             </details>
-            {saved.length > 0 && (
-              <Button
-                variant="ghost"
-                className="mx-auto mt-4 flex"
-                onClick={() => {
-                  edit();
-                  setEditing(false);
-                }}
-              >
-                <ArrowLeft />
-                Recent connections
-              </Button>
-            )}
           </>
         )}
       </div>

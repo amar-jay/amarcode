@@ -60,13 +60,15 @@ function CommandDialog({
         className={cn(
           variant === "palette"
             ? "command-palette"
-            : "top-1/3 translate-y-0 overflow-hidden rounded-xl! bg-popover/70! p-0 backdrop-blur-2xl backdrop-saturate-150 [&>[data-slot=command]]:bg-transparent",
+            : "top-1/3 translate-y-0 overflow-hidden rounded-xl! bg-popover/70! webkit:bg-popover! p-0 backdrop-blur-2xl backdrop-saturate-150 [&>[data-slot=command]]:bg-transparent",
           compact && "command-palette-compact",
           className,
         )}
         showCloseButton={variant !== "palette" && showCloseButton}
         overlayClassName={
-          variant === "palette" ? "bg-black/35 backdrop-blur-xs" : undefined
+          variant === "palette"
+            ? "bg-black/35 backdrop-blur-xs webkit:bg-black/60"
+            : undefined
         }
       >
         <DialogHeader
