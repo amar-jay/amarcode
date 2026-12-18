@@ -17,7 +17,7 @@ export type OrbTurn =
   | "reconnecting"
   | "muted";
 
-const motion: Record<OrbTurn, PersonaState> = {
+export const orbMotion: Record<OrbTurn, PersonaState> = {
   idle: "idle",
   ready: "idle",
   listening: "listening",
@@ -77,14 +77,14 @@ export function AmarbotOrb({ state }: { state: OrbTurn }) {
   }, []);
   useEffect(() => {
     for (const input of player?.stateMachineInputs("default") ?? []) {
-      input.value = input.name === motion[state];
+      input.value = input.name === orbMotion[state];
     }
   }, [player, state]);
   return (
     <div
       className="amarbot-orb"
       data-state={state}
-      data-motion={motion[state]}
+      data-motion={orbMotion[state]}
       data-loaded={Boolean(player)}
       aria-hidden="true"
     >

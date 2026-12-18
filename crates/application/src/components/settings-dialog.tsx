@@ -1,4 +1,4 @@
-import { ambientVoiceAtom } from "@/state/preferences";
+import { amarbotFaceAtom, ambientVoiceAtom } from "@/state/preferences";
 import { AgentSetupButton } from "@/components/agent-setup-button";
 import { isWeb } from "@/lib/platform";
 import { daemonConnectionGenerationAtom } from "@/state/daemon-events";
@@ -17,6 +17,7 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useWorkspacePicker } from "@/hooks/use-workspace-picker";
 import { DaemonConnectionSettings } from "@/components/daemon-connection-settings";
 import {
+  AudioLines,
   Check,
   Bot,
   ChevronsUpDown,
@@ -127,13 +128,20 @@ import { installAgentAtom, installingAgentIdsAtom } from "@/state/agents";
 import { notify } from "@/lib/notify";
 
 type SettingsPage =
-  "appearance" | "general" | "acp" | "agent" | "daemon" | "connection";
+  | "appearance"
+  | "general"
+  | "acp"
+  | "agent"
+  | "amarbot"
+  | "daemon"
+  | "connection";
 
 const navigation: { id: SettingsPage; label: string; icon: typeof Palette }[] =
   [
     { id: "appearance", label: "Appearance", icon: Palette },
     { id: "acp", label: "ACP provider", icon: KeyRound },
     { id: "agent", label: "Agent defaults", icon: Bot },
+    { id: "amarbot", label: "AmarBot", icon: AudioLines },
     { id: "connection", label: "Connection", icon: Monitor },
     { id: "daemon", label: "Daemon data", icon: Database },
     { id: "general", label: "General", icon: SlidersHorizontal },
@@ -325,6 +333,8 @@ export function SettingsDialog({
                   onDefaultWorkspacePathChange={onDefaultWorkspacePathChange}
                   portalContainer={dialogContentElement}
                 />
+              ) : page === "amarbot" ? (
+                <AmarbotPanel />
               ) : page === "connection" ? (
                 <DaemonConnectionSettings />
               ) : page === "daemon" ? (
@@ -344,6 +354,51 @@ export function SettingsDialog({
         </SidebarProvider>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function AmarbotPanel() {
+  const [ambient, setAmbient] = useAtom(ambientVoiceAtom);
+  const [face, setFace] = useAtom(amarbotFaceAtom);
+
+  return (
+    <div className="mx-auto w-full max-w-132">
+      <h2 className="text-base font-medium">AmarBot</h2>
+      <p className="mt-1 text-xs leading-5 text-muted-foreground">
+        Choose how the voice assistant looks and sounds on this device.
+      </p>
+      <Separator className="my-5" />
+      <div className="divide-y divide-border rounded-xl border border-border">
+        <PreferenceRow
+          title="Animated face"
+          description="Show AmarBot as an animated face instead of the orb."
+          checked={face}
+          onCheckedChange={setFace}
+        />
+        <PreferenceRow
+          title="Ambient audio"
+          description="Play soft tones after five seconds while waiting for a voice reply."
+          checked={ambient}
+          onCheckedChange={setAmbient}
+        />
+      </div>
+      <div className="mt-4 flex items-center justify-between border-y border-border py-1">
+        <p className="text-[11px] text-muted-foreground">
+          Reset AmarBot preferences.
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            setFace(true);
+            setAmbient(true);
+          }}
+        >
+          <RotateCcw data-icon="inline-start" />
+          Restore defaults
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -1108,7 +1163,6 @@ function GeneralPanel({
   verboseReasoning: boolean;
   setVerboseReasoning: (value: boolean) => void;
 }) {
-  const [ambient, setAmbient] = useAtom(ambientVoiceAtom);
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [cleanupStatus, setCleanupStatus] =
@@ -1171,12 +1225,6 @@ function GeneralPanel({
           checked={verboseReasoning}
           onCheckedChange={setVerboseReasoning}
         />
-        <PreferenceRow
-          title="AmarBot ambient audio"
-          description="Play soft tones after five seconds while waiting for a voice reply."
-          checked={ambient}
-          onCheckedChange={setAmbient}
-        />
         {isWeb && <WebNotificationsRow />}
       </div>
       <div className="mt-4 flex items-center justify-between border-y border-border py-1 mb-4">
@@ -1190,7 +1238,6 @@ function GeneralPanel({
             setRestoreWorkspace(true);
             setTimestamps(false);
             setVerboseReasoning(false);
-            setAmbient(true);
           }}
         >
           <RotateCcw data-icon="inline-start" />

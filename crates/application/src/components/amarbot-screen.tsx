@@ -1,5 +1,5 @@
 import { useAtomValue, useSetAtom } from "jotai";
-import { AmarbotOrb } from "./amarbot-orb";
+import { AmarbotAvatar } from "./amarbot-face";
 import { ChevronDown, FolderOpen } from "lucide-react";
 import { useState } from "react";
 import { daemonApi } from "@/api";
@@ -123,7 +123,7 @@ export function AmarbotScreen({
             aria-label="Amarbot voice"
             className="my-auto flex w-full max-w-2xl shrink-0 flex-col items-center gap-3 px-4 py-8 text-center"
           >
-            <AmarbotOrb state="idle" />
+            <AmarbotAvatar state="idle" />
             <p className="mt-3 text-sm text-muted-foreground">
               {!workspace && !agent?.available
                 ? "Choose an agent and a workspace to talk."

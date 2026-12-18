@@ -7,7 +7,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { AmarbotOrb, type OrbTurn } from "./amarbot-orb";
+import { type OrbTurn } from "./amarbot-orb";
+import { AmarbotAvatar } from "./amarbot-face";
 import { useAtomValue } from "jotai";
 import { PendingAgentRequestCard } from "@/components/pending-agent-request";
 import {
@@ -938,9 +939,9 @@ export function AmarbotVoicePanel({
             type="button"
             aria-label={`Amarbot voice controls — ${label}`}
             title={`Amarbot — ${label}`}
-            className="relative grid h-9 w-10 place-items-center hover:bg-muted data-[state=open]:bg-muted [&>.amarbot-orb]:w-5"
+            className="relative grid h-9 w-10 place-items-center hover:bg-muted data-[state=open]:bg-muted [&>.amarbot-face]:w-5 [&>.amarbot-orb]:w-5"
           >
-            <AmarbotOrb state={personaState} />
+            <AmarbotAvatar state={personaState} />
             {error || pendingRequest ? (
               <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive ring-2 ring-sidebar" />
             ) : (
@@ -1007,7 +1008,7 @@ export function AmarbotVoicePanel({
       aria-label="Amarbot voice"
       className="my-auto flex w-full max-w-2xl shrink-0 flex-col items-center gap-3 px-4 py-8"
     >
-      <AmarbotOrb state={personaState} />
+      <AmarbotAvatar state={personaState} />
       <div className="mt-3 flex w-full flex-col items-center gap-2 text-center">
         <p
           role="status"

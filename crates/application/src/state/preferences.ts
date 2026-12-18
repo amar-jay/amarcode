@@ -80,6 +80,14 @@ export const pinnedChatIdsAtom = atomWithStorage<string[]>(
   { getOnInit: true },
 );
 
+/** Show AmarBot as the animated face instead of the orb. */
+export const amarbotFaceAtom = atomWithStorage<boolean>(
+  "amarcode-amarbot-face",
+  true,
+  undefined,
+  { getOnInit: true },
+);
+
 export const ambientVoiceAtom = atomWithStorage<boolean>(
   "amarcode-ambient-voice",
   true,

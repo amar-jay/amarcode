@@ -1,0 +1,51 @@
+.amarbot-face {
+  width: min(66%, clamp(160px, 34dvh, 320px));
+  aspect-ratio: 1;
+  flex: none;
+  color: var(--primary);
+  transition:
+    opacity 0.6s,
+    transform 0.6s;
+}
+
+.amarbot-face > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The corner brackets sit back; the eyes and mouth carry the theme colour. */
+.amarbot-face .frame {
+  stroke: color-mix(in oklab, currentColor 45%, var(--background));
+}
+.amarbot-face .face {
+  stroke: currentColor;
+}
+
+.amarbot-face:is(
+  [data-motion="asleep"],
+  [data-state="muted"],
+  [data-state="agent_queue_paused"]
+) {
+  opacity: 0.52;
+}
+.amarbot-face:is(
+  [data-state="connecting"],
+  [data-state="reconnecting"],
+  [data-state="agent_queued"]
+) {
+  opacity: 0.72;
+}
+.amarbot-face:is(
+    [data-state="approval_required"],
+    [data-state="input_required"]
+  )
+  .frame {
+  stroke: currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amarbot-face {
+    transition: none;
+  }
+}
