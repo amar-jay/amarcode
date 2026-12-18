@@ -70,7 +70,10 @@ import {
   X,
 } from "lucide-react";
 import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
-import { runBrowserVoiceTurn } from "@/lib/amarbot-browser-turn";
+import {
+  runBrowserVoiceTurn,
+  withdrawVoiceTurn,
+} from "@/lib/amarbot-browser-turn";
 import { daemonApi } from "@/api";
 
 import { Button } from "@/components/ui/button";
@@ -643,7 +646,17 @@ export function AmarbotVoicePanel({
       const conversation = useRecording
         ? await connectRecordingConversation({
             ...options,
-            async submit(turnId, blob, signal, emit, source, interrupting) {
+            // Prompts are queued under their turn IDs, desktop and web alike.
+            withdraw: (turnId) => withdrawVoiceTurn(chatId, turnId),
+            async submit(
+              turnId,
+              blob,
+              signal,
+              emit,
+              source,
+              interrupting,
+              withdrawEarlier,
+            ) {
               if (browserTurns) {
                 return runBrowserVoiceTurn({
                   chatId,
@@ -652,6 +665,8 @@ export function AmarbotVoicePanel({
                   signal,
                   checkIntent: source === "voice_activity",
                   interrupting,
+                  requestId: turnId,
+                  withdrawEarlier,
                   configValues: assignmentsFromOptions(
                     sessionConfigRef.current,
                   ),

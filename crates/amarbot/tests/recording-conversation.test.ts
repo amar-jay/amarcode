@@ -31,6 +31,7 @@ interface Submission {
   emit(event: VoiceTurnEvent): void;
   finish(): void;
   interrupting: boolean;
+  withdrawEarlier(): Promise<boolean>;
 }
 
 async function recordingHarness(
@@ -39,6 +40,7 @@ async function recordingHarness(
     voicedMs: 320,
     audio: new Int16Array([0, 1000, -1000, 500]),
   }),
+  extra: { withdraw?: (turnId: string) => Promise<void> } = {},
 ) {
   const submissions: Submission[] = [];
   const turns: VoiceTurnEvent[] = [];
@@ -92,7 +94,7 @@ async function recordingHarness(
     },
     onTurn: (event) => turns.push(event),
     onControlError: (message) => notices.push(message),
-    submit: (id, audio, signal, emit, source, interrupting) =>
+    submit: (id, audio, signal, emit, source, interrupting, withdrawEarlier) =>
       new Promise<void>((finish) =>
         submissions.push({
           id,
@@ -102,8 +104,10 @@ async function recordingHarness(
           emit,
           finish,
           interrupting,
+          withdrawEarlier,
         }),
       ),
+    ...extra,
   });
   /** Start a manual turn. */
   function talk() {
@@ -375,4 +379,89 @@ test("at the time limit, sends the turn so far and keeps listening in a new one"
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
+});
+
+test("stop withdraws an earlier turn that already reached the daemon", async () => {
+  const withdrawn: string[] = [];
+  const { conversation, submissions, spoken, speak, phase } =
+    await recordingHarness(undefined, {
+      withdraw: async (turnId) => {
+        withdrawn.push(turnId);
+      },
+    });
+  const first = await speak();
+  submissions[0]!.emit(phase({ turnId: first, phase: "agent_queued" }));
+  const second = await speak();
+  await wait(0);
+  const [earlier, newer] = submissions;
+  expect(newer!.interrupting).toBe(true);
+
+  // The turn runner withdraws earlier turns before cancelling the task.
+  const pending = newer!.withdrawEarlier();
+  await wait(0);
+  // The earlier submission is aborted, and withdrawn once it has stopped.
+  expect(earlier!.signal.aborted).toBe(true);
+  expect(withdrawn).toEqual([]);
+  earlier!.finish();
+  expect(await pending).toBe(true);
+  expect(withdrawn).toEqual([first]);
+
+  // Its reply never plays, and the action does not withdraw it twice.
+  earlier!.emit(phase({ turnId: first, phase: "reply_delta", text: "Old." }));
+  newer!.emit(
+    phase({
+      turnId: second,
+      phase: "transcript",
+      text: "Stop.",
+      action: "stop_work",
+    }),
+  );
+  await wait(0);
+  expect(withdrawn).toEqual([first]);
+  expect(spoken).toEqual([]);
+  conversation.close();
+});
+
+test("a stop reported by the peer withdraws earlier turns", async () => {
+  const withdrawn: string[] = [];
+  const { conversation, submissions, speak, phase } = await recordingHarness(
+    undefined,
+    {
+      withdraw: async (turnId) => {
+        withdrawn.push(turnId);
+      },
+    },
+  );
+  const first = await speak();
+  submissions[0]!.emit(phase({ turnId: first, phase: "agent_started" }));
+  const second = await speak();
+  await wait(0);
+  submissions[0]!.finish();
+  submissions[1]!.emit(
+    phase({
+      turnId: second,
+      phase: "transcript",
+      text: "Do X instead.",
+      action: "replace",
+    }),
+  );
+  await wait(0);
+  expect(submissions[0]!.signal.aborted).toBe(true);
+  expect(withdrawn).toEqual([first]);
+  conversation.close();
+});
+
+test("a failed withdrawal is reported to the turn runner", async () => {
+  const { conversation, submissions, speak, phase } = await recordingHarness(
+    undefined,
+    { withdraw: () => Promise.reject(new Error("offline")) },
+  );
+  const first = await speak();
+  submissions[0]!.emit(phase({ turnId: first, phase: "agent_queued" }));
+  await speak();
+  await wait(0);
+  const pending = submissions[1]!.withdrawEarlier();
+  submissions[0]!.finish();
+  expect(await pending).toBe(false);
+  conversation.close();
 });

@@ -71,7 +71,19 @@ interface RecordingOptions extends Pick<
     emit: (event: VoiceTurnEvent) => void,
     source: SpeechSource,
     interrupting: boolean,
+    /**
+     * Withdraw earlier turns still on their way or working. Call it before
+     * "stop" or "do this instead" cancels the running task; the
+     * conversation also calls it once the turn reports either action.
+     */
+    withdrawEarlier: () => Promise<boolean>,
   ): Promise<void>;
+  /**
+   * Take back a turn's prompt from the daemon, queued under the turn ID:
+   * remove it if waiting, cancel it if started. Without it, "stop" and
+   * "do this instead" only silence earlier turns.
+   */
+  withdraw?: (turnId: string) => Promise<void>;
 }
 
 export async function connectRecordingConversation(
@@ -96,8 +108,11 @@ export async function connectRecordingConversation(
   let handsFree = false;
   let playbackMuted = false;
   let active: Turn | undefined;
+  /** Counts turns, to tell which were spoken earlier. */
+  let spoken = 0;
   type Turn = {
     id: string;
+    order: number;
     source: SpeechSource;
     speech: SpeechTurn;
     /** Upload the captured speech, or report why there is none. */
@@ -111,6 +126,8 @@ export async function connectRecordingConversation(
     delivered: Promise<void>;
     settled: boolean;
     settle(): void;
+    /** Settles once submission has stopped, after `send`. */
+    finished?: Promise<void>;
     /**
      * Replaced by newer speech after its capture ended. It still delivers
      * the prompt and speaks the reply once the newer speech is understood.
@@ -197,6 +214,27 @@ export async function connectRecordingConversation(
     return turn.settled ? undefined : turn.delivered;
   }
 
+  /**
+   * "Stop" or "do this instead": earlier turns are part of what the user is
+   * stopping. Abort them so none still on its way is submitted, then take
+   * back from the daemon any prompt that got there.
+   */
+  async function withdrawEarlier(turn: Turn): Promise<boolean> {
+    const earlier = [...background].filter((other) => other.order < turn.order);
+    for (const other of earlier) release(other);
+    const results = await Promise.all(
+      earlier.map(async (other) => {
+        await other.finished;
+        if (!options.withdraw) return true;
+        return options.withdraw(other.id).then(
+          () => true,
+          () => false,
+        );
+      }),
+    );
+    return results.every(Boolean);
+  }
+
   function close() {
     if (closed) return;
     closed = true;
@@ -250,6 +288,7 @@ export async function connectRecordingConversation(
     };
     const turn: Turn = {
       id: crypto.randomUUID(),
+      order: ++spoken,
       source,
       speech: activity.beginTurn(source),
       cancel: new AbortController(),
@@ -273,6 +312,8 @@ export async function connectRecordingConversation(
       if (event.turnId !== id) return;
       if (deliveredPhases.has(event.phase)) turn.settle();
       const foreground = active === turn;
+      if (event.action === "stop_work" || event.action === "replace")
+        void withdrawEarlier(turn);
       if (
         foreground &&
         turn.interrupting &&
@@ -346,7 +387,7 @@ export async function connectRecordingConversation(
       }
       const audio = encodeWav(captured.audio);
       emit({ type: "turn", turnId: id, phase: "transcribing", elapsedMs: 0 });
-      void (previous ?? Promise.resolve())
+      turn.finished = (previous ?? Promise.resolve())
         .then(() => {
           turn.cancel.signal.throwIfAborted();
           return options.submit(
@@ -356,6 +397,7 @@ export async function connectRecordingConversation(
             emit,
             source,
             interrupting,
+            () => withdrawEarlier(turn),
           );
         })
         .catch((error: unknown) => {

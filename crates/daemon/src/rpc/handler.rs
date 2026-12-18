@@ -627,13 +627,22 @@ async fn cancel_subagent(app: &App, params: Value) -> Result<Value> {
 async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
     let p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
     let intent_chat_id = p.intent_chat_id.clone();
-    // Speech over busy work or a spoken reply is classified for what to do
-    // with that work, push-to-talk included; only hands-free speech is screened.
-    let interrupting = p.interrupting;
+    // The client reports whether a voice reply is playing, held, or paused;
+    // whether the agent is busy is read from the chat itself.
+    let speaking = p.interrupting;
     let screen = intent_chat_id.is_some();
-    let judged_chat_id = intent_chat_id
-        .clone()
-        .or_else(|| interrupting.then(|| p.context_chat_id.clone()).flatten());
+    let state_chat_id = intent_chat_id.clone().or_else(|| p.context_chat_id.clone());
+    let agent = state_chat_id
+        .as_deref()
+        .map(|chat_id| tokio::task::block_in_place(|| voice_agent_state(app, chat_id)))
+        .unwrap_or(crate::service::AgentState::Idle);
+    let context = crate::service::SpeechContext {
+        agent,
+        speaking,
+        screen,
+    };
+    // Hands-free speech is always judged; push-to-talk only over work or a reply.
+    let judged_chat_id = state_chat_id.filter(|_| screen || context.interrupting());
     let text = tokio::task::block_in_place(|| {
         let context = p.context_chat_id.as_ref().or(p.intent_chat_id.as_ref());
         let detail = context.and_then(|id| app.chats.get_with_message_page(id, 6, None).ok());
@@ -671,20 +680,46 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
                         .collect()
                 })
                 .unwrap_or_default();
-            if interrupting {
-                crate::service::classify_interruption(&recent, &text, screen)
-            } else {
-                crate::service::classify_voice_intent(&recent, &text)
-            }
+            crate::service::judge_speech(&recent, &text, context)
         })
     });
     if intent.as_ref().is_some_and(|i| !i.addressed) {
         tracing::info!("hands-free transcript withheld by intent check");
     }
     if let Some(action) = intent.as_ref().and_then(|i| i.action) {
-        tracing::info!(?action, "voice interruption classified");
+        tracing::info!(?action, ?agent, speaking, "voice interruption classified");
+    }
+    if intent.as_ref().is_some_and(|i| i.reply.is_some()) {
+        tracing::info!("voice speech answered by Amarbot");
     }
     to_value(crate::protocol::rpc::TranscribeAudioResult { text, intent })
+}
+
+/// What the chat's agent is doing, for judging speech. Unreadable state is idle.
+fn voice_agent_state(app: &App, chat_id: &str) -> crate::service::AgentState {
+    use crate::protocol::TurnStatus;
+    use crate::service::AgentState;
+    let snapshot = app.sessions.session_snapshot(chat_id).ok();
+    let queued = app
+        .prompt_queue
+        .state(chat_id)
+        .is_ok_and(|queue| !queue.paused && !queue.items.is_empty());
+    let turn = snapshot
+        .as_ref()
+        .and_then(|s| s.turn.as_ref())
+        .map(|t| t.status);
+    if snapshot
+        .as_ref()
+        .is_some_and(|s| !s.pending_requests.is_empty())
+    {
+        AgentState::Waiting
+    } else if queued || turn == Some(TurnStatus::Started) {
+        AgentState::Working
+    } else if turn == Some(TurnStatus::Completed) {
+        AgentState::Finished
+    } else {
+        AgentState::Idle
+    }
 }
 
 async fn respond_agent(app: &App, params: Value) -> Result<Value> {

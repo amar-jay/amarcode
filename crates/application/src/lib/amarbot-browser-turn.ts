@@ -53,15 +53,27 @@ export async function runBrowserVoiceTurn(options: {
    * classifies what it asks for, and events carry that `action`.
    */
   interrupting?: boolean;
+  /**
+   * The daemon queue ID for this turn's prompt. Using the turn ID lets the
+   * conversation withdraw the prompt later with `withdrawVoiceTurn`.
+   */
+  requestId?: string;
+  /**
+   * Withdraw earlier voice turns still on their way or working. Called
+   * before "stop" or "do this instead" cancels the running task, so the
+   * queue cannot start an earlier voice prompt in its place. Resolves
+   * false if any could not be confirmed withdrawn.
+   */
+  withdrawEarlier?: () => Promise<boolean>;
 }): Promise<void> {
   const { chatId, agentId, signal } = options;
+  const readState = () =>
+    daemonApi
+      .getChat(chatId, false, false, { messageLimit: 1 })
+      .then((detail) => (detail as ChatDetail).session_state)
+      .catch(() => undefined);
   // Pin the target before recognition. A later task may start while we listen.
-  const snapshot = options.interrupting
-    ? daemonApi
-        .getChat(chatId, false, false, { messageLimit: 1 })
-        .then((detail) => (detail as ChatDetail).session_state)
-        .catch(() => undefined)
-    : undefined;
+  let snapshot = options.interrupting ? readState() : undefined;
   let action: VoiceAction | undefined;
   const emit = (phase: VoiceTurnEvent["phase"], text?: string): void => {
     if (!signal.aborted)
@@ -70,6 +82,8 @@ export async function runBrowserVoiceTurn(options: {
 
   let transcript: string;
   let addressed: boolean;
+  /** Amarbot's own answer: small talk or a progress question. */
+  let reply: string | undefined;
   try {
     // The daemon judges intent beside transcription: one round trip.
     const result = await daemonApi.transcribeAudio(
@@ -83,7 +97,11 @@ export async function runBrowserVoiceTurn(options: {
     transcript = result.text.trim();
     // A daemon without the check omits intent; the speech goes through.
     addressed = result.intent?.addressed ?? true;
-    if (options.interrupting) action = result.intent?.action ?? "prompt";
+    reply = result.intent?.reply?.trim() || undefined;
+    // The daemon reports an action whenever it saw work or a reply to
+    // interrupt, even if this client did not.
+    action =
+      result.intent?.action ?? (options.interrupting ? "prompt" : undefined);
   } catch (error) {
     if (signal.aborted) return;
     const message = errorMessage(error);
@@ -104,8 +122,12 @@ export async function runBrowserVoiceTurn(options: {
     emit("transcript", transcript);
     return emit("ignored", transcript);
   }
+  if (reply) {
+    emit("transcript", transcript);
+    return emit("reply", reply);
+  }
   if (action === "status" || action === "stop_work" || action === "replace") {
-    const state = await snapshot;
+    const state = await (snapshot ??= readState());
     if (signal.aborted) return;
     const turn = state?.turn;
     if (action === "status") {
@@ -123,6 +145,10 @@ export async function runBrowserVoiceTurn(options: {
                 : "There's no active task.",
       );
     }
+    // Earlier voice prompts go first: cancelling the running task lets the
+    // queue start the next prompt, which may be one of them.
+    const withdrawn = (await options.withdrawEarlier?.()) ?? true;
+    if (signal.aborted) return;
     const stopped =
       state?.run_id &&
       turn?.status === "started" &&
@@ -131,7 +157,7 @@ export async function runBrowserVoiceTurn(options: {
         .then((result) => result.cancelled)
         .catch(() => false));
     if (signal.aborted) return;
-    if (!state || (turn?.status === "started" && !stopped)) {
+    if (!state || !withdrawn || (turn?.status === "started" && !stopped)) {
       action = "backchannel";
       emit("transcript", transcript);
       return emit(
@@ -156,7 +182,7 @@ export async function runBrowserVoiceTurn(options: {
   const stopWaiting = () => wake?.();
   signal.addEventListener("abort", stopWaiting);
   try {
-    const requestId = crypto.randomUUID();
+    const requestId = options.requestId ?? crypto.randomUUID();
     try {
       await daemonApi.enqueuePrompt(
         requestId,
@@ -310,6 +336,36 @@ export async function runBrowserVoiceTurn(options: {
       if (signal.aborted || changed) done();
     });
   }
+}
+
+/**
+ * Take back a voice prompt queued under `requestId`: remove it if it is
+ * still waiting, or cancel it if it has started. Resolves once nothing of
+ * it is left running; a prompt that never arrived or already finished
+ * needs nothing. Rejects if that cannot be confirmed.
+ */
+export async function withdrawVoiceTurn(
+  chatId: string,
+  requestId: string,
+): Promise<void> {
+  const removed = await daemonApi
+    .updatePromptQueue(chatId, "remove", requestId)
+    .then(() => true)
+    .catch(() => false);
+  if (removed) return;
+  const detail = (await daemonApi.getChat(chatId, false, false, {
+    messageLimit: 1,
+  })) as ChatDetail;
+  const { run_id: runId, turn } = detail.session_state;
+  if (turn?.request_id !== requestId || turn.status !== "started" || !runId)
+    return;
+  const result = await daemonApi.cancelTurn(
+    chatId,
+    runId,
+    turn.user_message_id,
+  );
+  if (!result.cancelled)
+    throw new Error("The earlier voice prompt could not be stopped.");
 }
 
 /** Assistant text after the voice prompt from the same run, as the Go peer reads it. */

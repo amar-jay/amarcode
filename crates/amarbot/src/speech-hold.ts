@@ -38,7 +38,8 @@ export interface SpeechHold {
  * Spoken replies shared by every turn of a conversation. Rather than
  * discarding a reply when the user starts talking, it is held until their
  * speech is understood: a cough, "mm-hmm", or a new question resumes it from
- * the cut sentence; "wait" keeps it paused; "stop talking" drops it.
+ * the cut sentence; "wait" keeps it paused until "go on", and a new request
+ * after "wait" drops it; "stop talking" drops it.
  */
 export function createSpeechHold(
   playback: HoldPlayback | undefined,
@@ -130,12 +131,28 @@ export function createSpeechHold(
         case "replace":
           clear();
           return true;
-        default:
-          // A prompt, an acknowledgement, "go on", or an older daemon.
+        case "resume":
           paused = false;
           flush();
           return false;
+        case "status":
+          // Amarbot answers first; the turn's end flushes what was cut,
+          // and a paused reply stays paused.
+          return false;
+        case "prompt":
+          // After "wait", a new request means the user moved on.
+          if (!paused) break;
+          clear();
+          return true;
+        default:
+          // "Mm-hmm" leaves a paused reply paused.
+          if (paused && action) return false;
       }
+      // A cough, "mm-hmm", a new question, or an older daemon resumes
+      // a reply cut by barge-in.
+      paused = false;
+      flush();
+      return false;
     },
     clear,
     pending: () => paused || held.length > 0,

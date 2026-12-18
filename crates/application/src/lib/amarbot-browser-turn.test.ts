@@ -7,6 +7,7 @@ vi.mock("@/api", () => ({
     enqueuePrompt: vi.fn(),
     getChat: vi.fn(),
     cancelTurn: vi.fn(),
+    updatePromptQueue: vi.fn(),
   },
 }));
 const listeners = new Set<(event: EditorEvent) => void>();
@@ -19,7 +20,7 @@ vi.mock("@/state/daemon-events", () => ({
 
 import { daemonApi } from "@/api";
 import { voiceContext, type VoiceAction } from "@amarcode/amarbot";
-import { runBrowserVoiceTurn } from "./amarbot-browser-turn";
+import { runBrowserVoiceTurn, withdrawVoiceTurn } from "./amarbot-browser-turn";
 
 type Step = {
   queued?: "queued" | "failed";
@@ -365,6 +366,150 @@ describe("runBrowserVoiceTurn", () => {
       expect(daemonApi.cancelTurn).not.toHaveBeenCalled();
       expect(daemonApi.enqueuePrompt).toHaveBeenCalledOnce();
       expect(events[0]).toMatchObject({ action: "prompt" });
+    });
+  });
+
+  describe("Amarbot's own answers and earlier turns", () => {
+    const turn = (
+      extra: Partial<Parameters<typeof runBrowserVoiceTurn>[0]> = {},
+    ) => {
+      const events: { phase: string; text?: string; action?: string }[] = [];
+      return runBrowserVoiceTurn({
+        chatId: "chat-1",
+        agentId: "agent-1",
+        audio: new Blob([new Uint8Array([1])], { type: "audio/wav" }),
+        signal: new AbortController().signal,
+        emit: (event) => events.push(event),
+        ...extra,
+      }).then(() => events);
+    };
+
+    it("speaks Amarbot's answer and sends nothing to the agent", async () => {
+      scriptDaemon("How's it going?", [
+        { status: "completed", reply: "Done." },
+      ]);
+      vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+        text: "How's it going?",
+        intent: { addressed: true, checked: true, reply: " Going well! " },
+      });
+      const events = await turn({ checkIntent: true });
+      expect(events).toEqual([
+        { phase: "transcript", text: "How's it going?" },
+        { phase: "reply", text: "Going well!" },
+      ]);
+      expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+    });
+
+    it("acts on an interruption the daemon saw though the client did not", async () => {
+      scriptDaemon("Stop working.", [{ status: "started" }]);
+      vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+        text: "Stop working.",
+        intent: { addressed: true, checked: true, action: "stop_work" },
+      });
+      vi.mocked(daemonApi.cancelTurn).mockResolvedValue({
+        cancelled: true,
+        chat_id: "chat-1",
+      });
+      const events = await turn();
+      expect(daemonApi.cancelTurn).toHaveBeenCalledOnce();
+      expect(events.at(-1)).toMatchObject({
+        phase: "ignored",
+        action: "stop_work",
+      });
+    });
+
+    it("withdraws earlier turns before cancelling the running task", async () => {
+      scriptDaemon("Do this instead.", [
+        { status: "started" },
+        { status: "completed", reply: "Done." },
+      ]);
+      vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+        text: "Do this instead.",
+        intent: { addressed: true, checked: true, action: "replace" },
+      });
+      vi.mocked(daemonApi.cancelTurn).mockResolvedValue({
+        cancelled: true,
+        chat_id: "chat-1",
+      });
+      const withdrawEarlier = vi.fn(async () => true);
+      await turn({ interrupting: true, withdrawEarlier, requestId: "turn-2" });
+      expect(withdrawEarlier.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(daemonApi.cancelTurn).mock.invocationCallOrder[0]!,
+      );
+      expect(vi.mocked(daemonApi.enqueuePrompt).mock.calls[0]?.[0]).toBe(
+        "turn-2",
+      );
+    });
+
+    it("sends no replacement if earlier turns could not be withdrawn", async () => {
+      scriptDaemon("Do this instead.", [{ status: "started" }]);
+      vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+        text: "Do this instead.",
+        intent: { addressed: true, checked: true, action: "replace" },
+      });
+      vi.mocked(daemonApi.cancelTurn).mockResolvedValue({
+        cancelled: true,
+        chat_id: "chat-1",
+      });
+      const events = await turn({
+        interrupting: true,
+        withdrawEarlier: async () => false,
+      });
+      expect(events.at(-1)).toMatchObject({
+        phase: "error",
+        action: "backchannel",
+      });
+      expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+    });
+
+    it("withdraws a queued prompt by removing it", async () => {
+      vi.mocked(daemonApi.updatePromptQueue).mockResolvedValue({} as never);
+      await withdrawVoiceTurn("chat-1", "turn-1");
+      expect(daemonApi.updatePromptQueue).toHaveBeenCalledWith(
+        "chat-1",
+        "remove",
+        "turn-1",
+      );
+      expect(daemonApi.cancelTurn).not.toHaveBeenCalled();
+    });
+
+    it("withdraws a started prompt by cancelling its turn", async () => {
+      vi.mocked(daemonApi.updatePromptQueue).mockRejectedValue(
+        new Error("started"),
+      );
+      vi.mocked(daemonApi.getChat).mockResolvedValue({
+        session_state: {
+          run_id: "run-1",
+          turn: {
+            user_message_id: "user-1",
+            request_id: "turn-1",
+            status: "started",
+          },
+        },
+      } as never);
+      vi.mocked(daemonApi.cancelTurn).mockResolvedValue({
+        cancelled: true,
+        chat_id: "chat-1",
+      });
+      await withdrawVoiceTurn("chat-1", "turn-1");
+      expect(daemonApi.cancelTurn).toHaveBeenCalledWith(
+        "chat-1",
+        "run-1",
+        "user-1",
+      );
+
+      vi.clearAllMocks();
+      vi.mocked(daemonApi.updatePromptQueue).mockRejectedValue(
+        new Error("gone"),
+      );
+      vi.mocked(daemonApi.getChat).mockResolvedValue({
+        session_state: {
+          run_id: "run-1",
+          turn: { request_id: "other", status: "started" },
+        },
+      } as never);
+      await withdrawVoiceTurn("chat-1", "turn-1");
+      expect(daemonApi.cancelTurn).not.toHaveBeenCalled();
     });
   });
 });

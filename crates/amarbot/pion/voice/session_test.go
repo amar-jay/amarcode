@@ -420,6 +420,12 @@ type voiceFixture struct {
 	action        string
 	interruptions atomic.Int32
 	cancels       atomic.Int32
+	removals      atomic.Int32
+	// Reported as intent.reply: Amarbot answers itself.
+	reply string
+	// Holds the first non-interrupting transcription until closed.
+	holdTranscription chan struct{}
+	heldOnce          atomic.Bool
 }
 
 func newVoiceFixture(t *testing.T, ctx context.Context, mode string) *voiceFixture {
@@ -503,6 +509,13 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 		if err := json.Unmarshal(request.Params, &audio); err != nil {
 			return err
 		}
+		if f.holdTranscription != nil && !audio.Interrupting && !f.heldOnce.Swap(true) {
+			select {
+			case <-f.holdTranscription:
+			case <-ctx.Done():
+				return nil
+			}
+		}
 		reply := map[string]any{"text": "Describe the change."}
 		if audio.Interrupting {
 			f.interruptions.Add(1)
@@ -518,6 +531,9 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 			if !f.intentUnsupported {
 				reply["intent"] = map[string]bool{"addressed": !f.notAddressed, "checked": true}
 			}
+		}
+		if f.reply != "" {
+			reply["intent"] = map[string]any{"addressed": true, "checked": true, "reply": f.reply}
 		}
 		data, err := base64.StdEncoding.DecodeString(audio.AudioBase64)
 		if err == nil && audio.MimeType == "audio/webm" && string(data) == "webm fixture" {
@@ -606,6 +622,7 @@ func (f *voiceFixture) serve(ctx context.Context, conn net.Conn) error {
 				return nil
 			}
 		}
+		f.removals.Add(1)
 		return result(daemon.PromptQueue{Paused: true})
 	case "cancel_turn":
 		var target struct {
@@ -903,5 +920,113 @@ func TestSpeechWithoutInterruptionCarriesNoAction(t *testing.T) {
 	})
 	if last.Phase != "reply" || last.Action != "" || fixture.interruptions.Load() != 0 || fixture.cancels.Load() != 0 {
 		t.Fatalf("unexpected interruption handling: %+v", last)
+	}
+}
+
+func TestAmarbotAnswersItselfWithoutTheAgent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fixture := newVoiceFixture(t, ctx, "direct recording")
+	fixture.reply = "Hey! The build is passing."
+	chat := Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}
+	var phases []string
+	var last pion.TurnEvent
+	chat.RunRecording(ctx, "recording-1", "voice_activity", false, []byte("webm fixture"), "audio/webm", func(event pion.TurnEvent) {
+		phases = append(phases, event.Phase)
+		last = event
+	})
+	if last.Phase != "reply" || last.Text != fixture.reply || fixture.submissions.Load() != 0 {
+		t.Fatalf("ended with %+v after %v and %d submissions", last, phases, fixture.submissions.Load())
+	}
+}
+
+// Speech spoken before "stop" or "do this instead" is part of what the user
+// is stopping, even if it has not reached the agent yet.
+func newDetachedPair(t *testing.T, ctx context.Context, fixture *voiceFixture) (*session, *turn, *turn, *eventLog) {
+	t.Helper()
+	log := &eventLog{}
+	s := &session{ctx: ctx, chat: Chat{Daemon: fixture.client, ChatID: fixtureChat, AgentID: "test-agent"}, emit: log.add}
+	s.speech(pion.SpeechEvent{TurnID: "voice-1", Phase: "started", Source: "manual"})
+	previous := s.turn
+	previous.timer.Stop()
+	previous.endedAt = time.Now()
+	previous.captured = true
+	s.speech(pion.SpeechEvent{TurnID: "voice-2", Phase: "started", Source: "manual"})
+	next := s.turn
+	next.timer.Stop()
+	next.endedAt = time.Now()
+	next.captured = true
+	return s, previous, next, log
+}
+
+type eventLog struct {
+	mu     sync.Mutex
+	events []pion.TurnEvent
+}
+
+func (l *eventLog) add(event pion.TurnEvent) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, event)
+}
+
+func (l *eventLog) has(turnID, phase string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, event := range l.events {
+		if event.TurnID == turnID && event.Phase == phase {
+			return true
+		}
+	}
+	return false
+}
+
+func TestStopCancelsSpeechStillBeingTranscribed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fixture := newVoiceFixture(t, ctx, "direct recording")
+	fixture.action = "stop_work"
+	fixture.holdTranscription = make(chan struct{})
+	s, previous, next, log := newDetachedPair(t, ctx, fixture)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.processAudio(previous, []byte("webm fixture"), "audio/webm")
+	}()
+	for !fixture.heldOnce.Load() {
+		time.Sleep(time.Millisecond)
+	}
+	s.processAudio(next, []byte("webm fixture"), "audio/webm")
+	<-done
+	if fixture.submissions.Load() != 0 || !log.has("voice-1", "interrupted") || !log.has("voice-2", "ignored") {
+		t.Fatalf("stop let earlier speech through: %d submissions, events %+v", fixture.submissions.Load(), log.events)
+	}
+	if len(s.background) != 0 {
+		t.Fatal("the stopped turn stayed in the background")
+	}
+}
+
+func TestReplaceRemovesAnEarlierQueuedPrompt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	fixture := newVoiceFixture(t, ctx, "cancel a paused prompt")
+	fixture.action = "replace"
+	s, previous, next, log := newDetachedPair(t, ctx, fixture)
+
+	go s.processAudio(previous, []byte("webm fixture"), "audio/webm")
+	for !log.has("voice-1", "agent_queue_paused") {
+		time.Sleep(time.Millisecond)
+	}
+	go s.processAudio(next, []byte("webm fixture"), "audio/webm")
+	for !log.has("voice-2", "agent_queue_paused") {
+		if ctx.Err() != nil {
+			t.Fatalf("the replacement was not queued: %+v", log.events)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if fixture.removals.Load() != 1 || !log.has("voice-1", "interrupted") || fixture.submissions.Load() != 2 {
+		t.Fatalf("replace kept the earlier prompt: %d removals, %d submissions, events %+v",
+			fixture.removals.Load(), fixture.submissions.Load(), log.events)
 	}
 }

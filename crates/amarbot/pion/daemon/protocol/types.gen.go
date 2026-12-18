@@ -362,4 +362,5 @@ type VoiceIntent struct {
 	Action    *VoiceAction `json:"action,omitempty"`
 	Addressed bool         `json:"addressed"`
 	Checked   bool         `json:"checked"`
+	Reply     *string      `json:"reply,omitempty"`
 }

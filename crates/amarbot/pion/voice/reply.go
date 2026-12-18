@@ -41,7 +41,14 @@ func (s *session) agentReply(current *turn, text string) (string, error) {
 		return s.readReply(ctx, result)
 	}
 
-	requestID := rand.Text()
+	s.mu.Lock()
+	// A recording turn is queued under its turn ID, so the client can withdraw it.
+	requestID := current.requestID
+	if requestID == "" {
+		requestID = rand.Text()
+		current.requestID = requestID
+	}
+	s.mu.Unlock()
 	queue, err := client.EnqueuePrompt(ctx, requestID, prompt)
 	if err != nil {
 		return "", errors.New("Could not confirm whether the daemon received the voice prompt. Check the chat.")

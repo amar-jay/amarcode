@@ -106,3 +106,49 @@ test("playback without start reports never replays what may have been said", () 
   hold.flush();
   expect(spoken).toEqual(["Once."]);
 });
+
+test("a new request after wait drops the paused reply instead of resuming it", () => {
+  const engine = fakePlayback();
+  let holding = true;
+  const hold = createSpeechHold(engine.playback, () => holding);
+  hold.say("Old answer.", "a");
+  holding = false;
+  hold.apply("pause");
+  // Small talk and acknowledgements leave it paused.
+  expect(hold.apply("status")).toBe(false);
+  expect(hold.apply("backchannel")).toBe(false);
+  hold.flush();
+  expect(engine.spoken()).toEqual([]);
+  expect(hold.pending()).toBe(true);
+  // A new request means the user moved on.
+  expect(hold.apply("prompt")).toBe(true);
+  hold.flush();
+  expect(engine.spoken()).toEqual([]);
+  expect(hold.pending()).toBe(false);
+});
+
+test("Amarbot's own answer plays before a reply cut by barge-in resumes", () => {
+  const engine = fakePlayback();
+  let holding = true;
+  const hold = createSpeechHold(engine.playback, () => holding);
+  hold.say("Narration.", "a");
+  holding = false;
+  expect(hold.apply("status")).toBe(false);
+  expect(engine.spoken()).toEqual([]);
+  hold.speak("Still on the settings page.", "b");
+  hold.flush();
+  expect(engine.spoken()).toEqual([
+    "Still on the settings page.",
+    "Narration.",
+  ]);
+});
+
+test("a new request after barge-in without wait still resumes the reply", () => {
+  const engine = fakePlayback();
+  let holding = true;
+  const hold = createSpeechHold(engine.playback, () => holding);
+  hold.say("Kept.", "a");
+  holding = false;
+  expect(hold.apply("prompt")).toBe(false);
+  expect(engine.spoken()).toEqual(["Kept."]);
+});

@@ -290,9 +290,16 @@ addressed: boolean,
  */
 checked: boolean,
 /**
- * Present when the speech interrupted work or a reply. Older daemons omit it.
+ * Present when the speech interrupted work or a reply, whether the
+ * client said so or the daemon saw the agent busy. Older daemons omit it.
  */
-action?: VoiceAction, };
+action?: VoiceAction,
+/**
+ * Amarbot's own short spoken answer, for small talk and questions it
+ * can answer from the conversation and the agent's state. When present,
+ * speak it and send nothing to the agent. Older daemons omit it.
+ */
+reply?: string, };
 
 export type VoiceAction = "status" | "prompt" | "backchannel" | "pause" | "resume" | "stop_speaking" | "stop_work" | "replace";
 

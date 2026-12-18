@@ -55,10 +55,13 @@ type session struct {
 	emit          func(pion.TurnEvent)
 	receivingOpus bool
 	stoppingAgent bool
+	// Counts speech starts, to order turns as they were spoken.
+	spoken uint64
 }
 
 type turn struct {
-	id string
+	id  string
+	seq uint64
 	// "manual" or "voice_activity"; hands-free speech is checked for intent.
 	source          string
 	ctx             context.Context
@@ -71,6 +74,9 @@ type turn struct {
 	captured        bool
 	agentTurn       daemon.PromptResult
 	queuedRequestID string
+	// The queue request ID, set before the prompt is sent, so a turn stopped
+	// mid-delivery can still be found and removed.
+	requestID string
 	// The speech began over agent work or a reply still playing, so the
 	// daemon classifies what it asks for that work.
 	interrupting bool
@@ -124,6 +130,8 @@ func (s *session) speech(event pion.SpeechEvent) {
 		current.source = event.Source
 		current.interrupting = interrupting
 		current.after = after
+		s.spoken++
+		current.seq = s.spoken
 		s.turn = current
 		current.timer = time.AfterFunc(maxTurnDuration, func() { s.finishCapture(current, true) })
 		s.publish(current, "listening", "")
@@ -262,6 +270,7 @@ func (chat Chat) RunRecording(ctx context.Context, id, source string, interrupti
 	current := newTurn(ctx, cancel, id)
 	current.source = source
 	current.interrupting = interrupting
+	current.requestID = id
 	current.endedAt = time.Now()
 	s := &session{ctx: ctx, chat: chat, turn: current, emit: emit}
 	s.publish(current, "transcribing", "")
@@ -310,8 +319,23 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 		return
 	}
 	action := "prompt"
-	if intent := transcription.Intent; current.interrupting && intent != nil && intent.Action != nil {
-		action = *intent.Action
+	// Amarbot's own answer, for small talk and progress questions.
+	var reply string
+	if intent := transcription.Intent; intent != nil {
+		if intent.Action != nil {
+			action = *intent.Action
+			if !current.interrupting && (action == "stop_work" || action == "replace" || action == "status") {
+				// The daemon saw the agent busy though this client did not:
+				// pin the task now, since none was pinned before recognition.
+				ctx, cancel := context.WithTimeout(current.ctx, 2*time.Second)
+				before, lookupErr = s.chat.Daemon.GetChat(ctx, daemon.ChatQuery{ChatID: s.chat.ChatID, MessageLimit: 1})
+				cancel()
+			}
+			current.interrupting = true
+		}
+		if intent.Reply != nil {
+			reply = strings.TrimSpace(*intent.Reply)
+		}
 	}
 	s.mu.Lock()
 	if (s.turn != current && !current.detached) || current.ctx.Err() != nil {
@@ -327,8 +351,11 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 	running := state.Turn != nil && state.Turn.Status == "started"
 	failed := false
 	if action == "stop_work" || action == "replace" {
+		// Earlier speech still on its way or working is part of what the
+		// user is stopping, not only the task that was running.
+		stopped, ok := s.cancelEarlierTurns(current)
 		failed = lookupErr != nil
-		if running {
+		if running && !stopped[state.Turn.UserMessageID] {
 			failed = true
 			if state.RunID != nil && *state.RunID != "" && state.Turn.UserMessageID != "" {
 				ctx, cancel := context.WithTimeout(current.ctx, 4*time.Second)
@@ -339,6 +366,7 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 				failed = err != nil || !result.Cancelled
 			}
 		}
+		failed = failed || !ok
 		if failed {
 			action = "backchannel"
 		}
@@ -357,6 +385,10 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 	s.mu.Unlock()
 	if failed {
 		s.finish(current, "error", "I couldn't confirm the task stopped. Check the chat before trying again.")
+		return
+	}
+	if reply != "" && !ignored {
+		s.finish(current, "reply", reply)
 		return
 	}
 	if ignored || action == "stop_work" || action == "backchannel" || action == "pause" || action == "resume" || action == "stop_speaking" {
@@ -386,7 +418,7 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 		}
 	}
 
-	reply, err := s.agentReply(current, text)
+	answer, err := s.agentReply(current, text)
 	if errors.Is(err, errAgentStopped) {
 		s.finish(current, "interrupted", "")
 		return
@@ -395,7 +427,76 @@ func (s *session) processAudio(current *turn, audio []byte, mimeType string) {
 		s.finish(current, "error", err.Error())
 		return
 	}
-	s.finish(current, "reply", reply)
+	s.finish(current, "reply", answer)
+}
+
+// cancelEarlierTurns stops every detached turn spoken before current: a turn
+// still transcribing never reaches the daemon, a queued prompt is removed,
+// and a started one is cancelled. It returns the user message IDs of the
+// agent turns it cancelled, and false if any could not be confirmed stopped.
+func (s *session) cancelEarlierTurns(current *turn) (map[string]bool, bool) {
+	s.mu.Lock()
+	var earlier []*turn
+	for detached := range s.background {
+		if detached != current && detached.seq < current.seq {
+			earlier = append(earlier, detached)
+			detached.cancel()
+		}
+	}
+	s.mu.Unlock()
+	stopped := map[string]bool{}
+	ok := true
+	for _, detached := range earlier {
+		id, confirmed := s.cancelEarlierTurn(detached)
+		if id != "" {
+			stopped[id] = true
+		}
+		ok = ok && confirmed
+		s.mu.Lock()
+		delete(s.background, detached)
+		s.publish(detached, "interrupted", "")
+		detached.markDelivered()
+		if detached.writer != nil {
+			_ = detached.writer.Close()
+		}
+		s.mu.Unlock()
+	}
+	return stopped, ok
+}
+
+func (s *session) cancelEarlierTurn(detached *turn) (string, bool) {
+	ctx, cancel := context.WithTimeout(s.ctx, 4*time.Second)
+	defer cancel()
+	// Its context is cancelled; wait until it has stopped delivering.
+	select {
+	case <-detached.delivered:
+	case <-ctx.Done():
+		return "", false
+	}
+	s.mu.Lock()
+	requestID, target := detached.requestID, detached.agentTurn
+	s.mu.Unlock()
+	if target.UserMessageID == "" && requestID != "" {
+		if err := s.chat.Daemon.RemoveQueuedPrompt(ctx, s.chat.ChatID, requestID); err != nil {
+			// Not queued: it started, or never arrived.
+			detail, err := s.chat.Daemon.GetChat(ctx, daemon.ChatQuery{ChatID: s.chat.ChatID, MessageLimit: 1})
+			if err != nil {
+				return "", false
+			}
+			var found bool
+			if target, found = voiceTurnForRequest(detail.SessionState, s.chat.ChatID, requestID); !found {
+				return "", true
+			}
+		}
+	}
+	if target.UserMessageID == "" {
+		return "", true
+	}
+	// A turn that already ended reports not cancelled, which is fine.
+	if _, err := s.chat.Daemon.CancelTurn(ctx, target); err != nil {
+		return "", false
+	}
+	return target.UserMessageID, true
 }
 
 func replyText(detail daemon.ChatDetail, result daemon.PromptResult) (string, bool) {

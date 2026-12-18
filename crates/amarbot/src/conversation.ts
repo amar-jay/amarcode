@@ -321,7 +321,6 @@ export async function connectVoiceConversation(
       pendingEnd = undefined;
       outgoing.enabled = false;
       current = undefined;
-      hold.flush();
     }
     if (
       event.phase === "reply" &&
@@ -338,6 +337,8 @@ export async function connectVoiceConversation(
       // Cut this turn's partial reply; a detached turn's reply may be playing.
       haltPlayback();
     }
+    // Held replies resume after this turn's own words.
+    if (terminalPhases.has(event.phase)) hold.flush();
     options.onTurn?.(event);
   };
   options.signal?.addEventListener("abort", close, { once: true });

@@ -572,10 +572,17 @@ pub struct VoiceIntent {
     pub addressed: bool,
     /// False when the check failed or timed out, so the speech was let through unjudged.
     pub checked: bool,
-    /// Present when the speech interrupted work or a reply. Older daemons omit it.
+    /// Present when the speech interrupted work or a reply, whether the
+    /// client said so or the daemon saw the agent busy. Older daemons omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub action: Option<VoiceAction>,
+    /// Amarbot's own short spoken answer, for small talk and questions it
+    /// can answer from the conversation and the agent's state. When present,
+    /// speak it and send nothing to the agent. Older daemons omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply: Option<String>,
 }
 
 /// What speech that interrupted the agent or its spoken reply asks for.
