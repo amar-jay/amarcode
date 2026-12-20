@@ -45,6 +45,8 @@ export interface EchoCanceller {
   readonly delayMs: number | undefined;
   /** While playing, echo left in the output stays near the noise floor. */
   readonly controlled: boolean;
+  /** Live permission to open a hands-free turn over referenced playback. */
+  readonly bargeIn: boolean;
   /**
    * Acoustic echo has been measured and stayed uncontrolled long enough to
    * advise lowering microphone or speaker volume. Clears once controlled.
@@ -131,6 +133,8 @@ const uncontrolledDb = 8;
 /** Uncontrolled playback with measured echo before warning the user to lower volume. */
 const echoWarningSeconds = 4;
 
+export const maxDefaultEchoDelayMs = 2_000;
+
 export function createEchoCanceller(
   options: EchoCancellerOptions = {},
 ): EchoCanceller {
@@ -140,7 +144,7 @@ export function createEchoCanceller(
   const B = n + 1;
   const msToSamples = (ms: number) => Math.round((ms / 1000) * rate);
   const filterLength = msToSamples(options.filterMs ?? 128);
-  const maxDelay = msToSamples(options.maxDelayMs ?? 500);
+  const maxDelay = msToSamples(options.maxDelayMs ?? maxDefaultEchoDelayMs);
   const margin = msToSamples(delayMarginMs);
   const mdf = createSpeexEchoState(n, filterLength, rate);
   const estimator = createDelayEstimator({ sampleRate: rate, maxDelaySamples: maxDelay });
@@ -265,6 +269,13 @@ export function createEchoCanceller(
   let reductionDb = 0;
   let residualAboveNoiseDb = 0;
 
+  function resetControl() {
+    controlled = false;
+    observedFrames = 0;
+    residualHistory.length = 0;
+    speechGainAvg = 1;
+  }
+
   function setDelay(next: number) {
     echoDelay = next;
     const target = Math.max(0, next - margin);
@@ -278,6 +289,9 @@ export function createEchoCanceller(
     totalGain.fill(0);
     satGain.fill(0);
     uncontrolledFrames = 0;
+    // A different alignment invalidates the evidence for automatic barge-in.
+    resetControl();
+    trackFilled = 0;
   }
 
   function readFromRing(delaySamples: number, dest: Int16Array) {
@@ -345,6 +359,17 @@ export function createEchoCanceller(
     // Something is playing: about -60 dBFS in this frame's spectrum.
     const playing = referenceTotal > 1e-3 * B;
     quietFrames = playing ? 0 : quietFrames + 1;
+
+    // With no measured alignment, a heavily clipped frame during playback
+    // invalidates the earlier evidence that the mic was free of echo.
+    let clippedSamples = 0;
+    if (!delayMeasured && quietFrames <= recentReferenceFrames) {
+      for (const sample of microphone) {
+        if (Math.abs(sample) >= 32767) clippedSamples++;
+      }
+    }
+    const saturated = clippedSamples >= Math.ceil(n * 0.2);
+    if (saturated) resetControl();
 
     // Noise floor: unbiased mean power per bin, learned only while nothing
     // plays (past the room tail) and the user is not speaking. Digital-zero
@@ -505,7 +530,7 @@ export function createEchoCanceller(
       outEnergy = 0.95 * outEnergy + 0.05 * out;
       reductionDb = 10 * Math.log10((micEnergy + 1) / (outEnergy + 1));
 
-      if (spreadMean >= activeReferenceRatio * refPowAvg) {
+      if (!saturated && spreadMean >= activeReferenceRatio * refPowAvg) {
         speechGainAvg =
           0.95 * speechGainAvg + 0.05 * (speechGainSum / speechBinCount);
         let frameDb = 0;
@@ -545,7 +570,7 @@ export function createEchoCanceller(
       if (controlled) {
         uncontrolledFrames = 0;
         echoWarning = false;
-      } else if (delayMeasured) {
+      } else if (delayMeasured || saturated) {
         uncontrolledFrames++;
         if (uncontrolledFrames >= echoWarningFrames) echoWarning = true;
       }
@@ -614,6 +639,13 @@ export function createEchoCanceller(
     },
     get controlled() {
       return controlled;
+    },
+    get bargeIn() {
+      return (
+        controlled &&
+        quietFrames <= recentReferenceFrames &&
+        lastShape <= echoTrackingThreshold
+      );
     },
     get echoWarning() {
       return echoWarning;

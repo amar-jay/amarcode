@@ -184,8 +184,7 @@ export function createSpeechTrack(
   const detector = createTurnDetector(options);
   let canceller: EchoCanceller | undefined;
   let lastEchoWarning = false;
-  const echoBargeIn = () =>
-    canceller !== undefined && canceller.controlled && canceller.referenceRecent;
+  const echoBargeIn = () => canceller?.bargeIn ?? false;
   const margin = msToSamples(speechMarginMs);
   const frames: Frame[] = [];
   const turns = new Set<TurnState>();

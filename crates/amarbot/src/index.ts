@@ -58,3 +58,5 @@ export type {
   EchoCancellerOptions,
   EchoCancellerStats,
 } from "./echo-canceller";
+
+export { maxDefaultEchoDelayMs } from "./echo-canceller";

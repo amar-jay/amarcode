@@ -6,10 +6,11 @@
  * reply is always measured live, so neither is stored.
  */
 
+import { maxDefaultEchoDelayMs } from "@amarcode/amarbot";
+
 const storageKey = "amarbot.echo.v1";
 /** Keep the most recently used device pairs. */
 const maxEntries = 8;
-const maxDelayMs = 500;
 
 type Entry = { delayMs: number; at: number };
 
@@ -45,14 +46,14 @@ export async function echoDeviceKey(microphone: MediaStreamTrack): Promise<strin
 export function loadEchoDelay(key: string): number | undefined {
   const entry = read()[key];
   const delay = entry?.delayMs;
-  return typeof delay === "number" && Number.isFinite(delay) && delay >= 0 && delay <= maxDelayMs
+  return typeof delay === "number" && Number.isFinite(delay) && delay >= 0 && delay <= maxDefaultEchoDelayMs
     ? delay
     : undefined;
 }
 
 /** Remember a delay measured this session. */
 export function saveEchoDelay(key: string, delayMs: number): void {
-  if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > maxDelayMs) return;
+  if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > maxDefaultEchoDelayMs) return;
   const entries = read();
   entries[key] = { delayMs: Math.round(delayMs * 10) / 10, at: Date.now() };
   const kept = Object.entries(entries)

@@ -32,12 +32,14 @@ describe("echo delay memory", () => {
     saveEchoDelay(laptop, 118.27);
     expect(loadEchoDelay(laptop)).toBe(118.3);
     expect(loadEchoDelay(headset)).toBeUndefined();
+    saveEchoDelay(laptop, 1_110);
+    expect(loadEchoDelay(laptop)).toBe(1_110);
   });
 
   it("ignores values outside what the canceller can use", async () => {
     const key = await echoDeviceKey(microphone("mic-1", "Built-in mic"));
     saveEchoDelay(key, -5);
-    saveEchoDelay(key, 900);
+    saveEchoDelay(key, 2_001);
     saveEchoDelay(key, Number.NaN);
     expect(loadEchoDelay(key)).toBeUndefined();
     localStorage.setItem("amarbot.echo.v1", "not json");

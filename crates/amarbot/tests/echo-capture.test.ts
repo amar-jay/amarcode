@@ -132,13 +132,22 @@ test("echo appearing mid-session switches barge-in off again", () => {
     if (t >= 7 && !track.echo!.controlled) offAt ??= t;
   }
   expect(controlledBefore).toBe(true);
-  // A known limit: echo that appears abruptly opens one turn about 300 ms
-  // later, before anything can measure it. In the app that barge-in pauses
-  // the reply, which ends the echo. Control then goes off, so it cannot
-  // happen again until the echo is under control.
   expect(offAt).toBeDefined();
   expect(offAt! - 7).toBeLessThan(1.5);
-  expect(starts.length).toBeLessThanOrEqual(1);
+  expect(starts).toEqual([]);
+});
+
+test("clipping invalidates a previously clean playback path", () => {
+  const result = listen({
+    delayMs: 120,
+    echo: 6,
+    noise: 200,
+    echoFrom: 7,
+    seconds: 12,
+  });
+  expect(result.controlledAt).toBeLessThan(7);
+  expect(result.starts).toEqual([]);
+  expect(result.echo?.controlled).toBe(false);
 });
 
 test("recordings carry the cancelled signal", () => {
@@ -165,17 +174,17 @@ test("recordings carry the cancelled signal", () => {
 });
 
 test("high-latency echo tail after playback ends does not open a false turn", () => {
-  // 450 ms device latency exceeds the fixed 400 ms hangover; playback mode
+  // 1,110 ms device latency exceeds the fixed 400 ms hangover; playback mode
   // must stay active while the delayed reference is still arriving.
-  const built = buildScene({ delayMs: 450, echo: 1, noise: 4_000, seconds: 8 }, reply, user);
+  const built = buildScene({ delayMs: 1_110, echo: 1, noise: 4_000, seconds: 8 }, reply, user);
   const tailSamples = rate * 2;
   const total = built.microphone.length + tailSamples;
   const reference = new Int16Array(total);
   reference.set(built.reference);
   const microphone = new Int16Array(total);
   microphone.set(built.microphone);
-  // Delay the last 450 ms of playback into the silent tail, plus fan noise.
-  const delaySamples = Math.round((450 * rate) / 1000);
+  // Delay the last 1,110 ms of playback into the silent tail, plus fan noise.
+  const delaySamples = Math.round((1_110 * rate) / 1000);
   for (let i = built.microphone.length; i < total; i++) {
     const delayedRef = i - delaySamples < built.reference.length ? built.reference[i - delaySamples]! : 0;
     const fanSample = built.microphone[i % built.lead]!;
@@ -192,7 +201,7 @@ test("high-latency echo tail after playback ends does not open a false turn", ()
       if (phase === "started") starts.push(index / rate);
     },
     () => playbackActive,
-    false,
+    "auto",
   );
   for (; index + frame <= total; index += frame) {
     playbackActive = index >= built.lead && index < built.microphone.length;
@@ -201,6 +210,7 @@ test("high-latency echo tail after playback ends does not open a false turn", ()
       reference.subarray(index, index + frame),
     );
   }
+  expect(track.echo?.delayMs).toBeCloseTo(1_110, 0);
   expect(starts).toEqual([]);
 });
 
