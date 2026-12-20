@@ -758,10 +758,9 @@ fn positive_u64(value: Option<&Value>) -> Option<u64> {
 }
 
 fn reasoning_request(config: &ProviderConfig) -> Option<Value> {
-    config
-        .reasoning
-        .clone()
-        .or_else(|| config.is_openrouter().then_some(json!({ "enabled": true })))
+    config.reasoning.clone().or_else(|| {
+        (config.is_openrouter() || config.is_amarcode_free()).then_some(json!({ "effort": "low" }))
+    })
 }
 
 fn system_prompt() -> &'static str {
@@ -1202,14 +1201,22 @@ mod tests {
     }
 
     #[test]
-    fn enables_openrouter_reasoning_by_default_but_not_other_providers() {
+    fn defaults_openrouter_and_free_gateway_to_low_reasoning_effort() {
         let config = ProviderConfig {
             base_url: "https://openrouter.ai/api/v1".into(),
             api_key: "secret".into(),
             model: "test-model".into(),
             reasoning: None,
         };
-        assert_eq!(reasoning_request(&config), Some(json!({ "enabled": true })));
+        assert_eq!(reasoning_request(&config), Some(json!({ "effort": "low" })));
+
+        let free = ProviderConfig {
+            base_url: "https://free.amarcode.amarjay.com".into(),
+            api_key: String::new(),
+            model: "default".into(),
+            reasoning: None,
+        };
+        assert_eq!(reasoning_request(&free), Some(json!({ "effort": "low" })));
 
         let generic = ProviderConfig {
             base_url: "https://example.test/v1".into(),
@@ -1224,6 +1231,17 @@ mod tests {
         assert_eq!(
             reasoning_request(&disabled),
             Some(json!({ "enabled": false }))
+        );
+
+        let custom_effort = ProviderConfig {
+            base_url: "https://openrouter.ai/api/v1".into(),
+            api_key: "secret".into(),
+            model: "test-model".into(),
+            reasoning: Some(json!({ "effort": "high" })),
+        };
+        assert_eq!(
+            reasoning_request(&custom_effort),
+            Some(json!({ "effort": "high" }))
         );
     }
 

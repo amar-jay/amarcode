@@ -56,9 +56,10 @@ with camelCase configuration producers. Keep this file private because it
 contains the API key.
 
 `provider.reasoning` is optional and is forwarded unchanged to compatible
-providers. Reasoning defaults to `{ "enabled": true }` for `openrouter.ai`;
-set it explicitly to `{ "enabled": false }` to disable it. Other providers
-remain opt-in. Streamed `reasoning_details`, `reasoning`, and
+providers. OpenRouter and the Amarcode Free gateway default to
+`{ "effort": "low" }`; set it explicitly to `{ "enabled": false }` to disable
+reasoning, or provide another supported effort such as `"medium"` or `"high"`.
+Other providers remain opt-in. Streamed `reasoning_details`, `reasoning`, and
 `reasoning_content` are rendered as ACP thought chunks. Structured
 `reasoning_details` are reassembled and preserved across tool-call rounds.
 Reasoning is presented through an ACP tool-call lifecycle with `kind: "think"`,
