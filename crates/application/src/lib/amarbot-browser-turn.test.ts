@@ -27,6 +27,7 @@ type Step = {
   status?: "started" | "completed" | "cancelled";
   reply?: string;
   pending?: "approval";
+  spokenNotice?: string;
 };
 
 /** A daemon whose chat detail advances one scripted step per read. */
@@ -62,7 +63,9 @@ function scriptDaemon(transcript: string, steps: Step[]) {
               status: step.status,
             }
           : null,
-        pending_requests: step.pending ? [{ kind: step.pending }] : [],
+        pending_requests: step.pending
+          ? [{ kind: step.pending, spoken_notice: step.spokenNotice }]
+          : [],
       },
       messages: [
         {
@@ -117,7 +120,7 @@ describe("runBrowserVoiceTurn", () => {
     listeners.clear();
   });
 
-  it("queues the transcript with voice context and streams the reply by sentence", async () => {
+  it("queues the transcript with voice context and waits for the completed reply", async () => {
     scriptDaemon("Fix the build", [
       { status: "started", reply: "Looking now. The tests" },
       { status: "started", reply: "Looking now. The tests fail." },
@@ -144,11 +147,254 @@ describe("runBrowserVoiceTurn", () => {
     expect(events).toEqual([
       { phase: "transcript", text: "Fix the build" },
       { phase: "agent_started", text: undefined },
-      { phase: "reply_delta", text: "Looking now." },
-      { phase: "reply_delta", text: " The tests fail." },
-      { phase: "reply_delta", text: " Fixed it." },
       { phase: "reply", text: "Looking now. The tests fail. Fixed it." },
     ]);
+  });
+
+  it("speaks only the summary of a Markdown report", async () => {
+    const report = "Amarcode helps run coding agents.\n\n| Component | Purpose |\n| --- | --- |\n| [Daemon](file:///workspace/crates/daemon) | Runs sessions |";
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({
+        choices: [{ message: { content: "Amarcode runs coding agents through a background daemon." } }],
+      }),
+    );
+    try {
+      scriptDaemon("What does this repository do?", [
+        { status: "started", reply: report.slice(0, 60) },
+        { status: "completed", reply: report },
+      ]);
+      const events = await run();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(events.filter(({ phase }) => phase === "reply_delta")).toEqual([]);
+      expect(events.at(-1)).toEqual({
+        phase: "reply",
+        text: "Amarcode runs coding agents through a background daemon.",
+      });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("keeps the fallback brief when the summary gateway fails", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 503 }),
+    );
+    try {
+      scriptDaemon("What does this repository do?", [
+        { status: "completed", reply: "Amarcode runs coding agents.\n\n| Crate | Description |" },
+      ]);
+      const events = await run();
+      expect(events.at(-1)).toEqual({
+        phase: "reply",
+        text: "Amarcode runs coding agents.",
+      });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  describe("client transcription for a remote daemon", () => {
+    const transcribeWith = async (
+      transcribe: (
+        audio: Blob,
+        signal: AbortSignal,
+      ) => Promise<string | undefined>,
+    ) => {
+      const events: { phase: string; text?: string }[] = [];
+      await runBrowserVoiceTurn({
+        chatId: "chat-1",
+        agentId: "agent-1",
+        audio: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" }),
+        signal: new AbortController().signal,
+        emit: (event) => events.push(event),
+        transcribe,
+      });
+      return events;
+    };
+
+    it("sends only the client transcript, not the audio", async () => {
+      scriptDaemon("Fix the build", [{ status: "completed", reply: "Done." }]);
+      const events = await transcribeWith(async () => "Fix the build");
+      expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
+        "",
+        "audio/wav",
+        undefined,
+        undefined,
+        "chat-1",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "Fix the build",
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({ phase: "transcript", text: "Fix the build" }),
+      );
+    });
+
+    it("sends the audio when the gateway fails or the daemon is too old", async () => {
+      for (const transcribe of [
+        async () => {
+          throw new Error("HTTP 502");
+        },
+        async () => undefined,
+      ]) {
+        vi.clearAllMocks();
+        scriptDaemon("Fix the build", [
+          { status: "completed", reply: "Done." },
+        ]);
+        await transcribeWith(transcribe);
+        expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
+          "AQID",
+          "audio/wav",
+          undefined,
+          undefined,
+          "chat-1",
+          undefined,
+        );
+      }
+    });
+
+    it("reports silence without contacting the daemon", async () => {
+      scriptDaemon("", []);
+      const events = await transcribeWith(async () => "");
+      expect(daemonApi.transcribeAudio).not.toHaveBeenCalled();
+      expect(events).toEqual([
+        {
+          phase: "error",
+          text: "No speech was recognized. Try speaking again.",
+        },
+      ]);
+    });
+  });
+
+  it("shows the original transcript and queues the technical handoff", async () => {
+    scriptDaemon("Fix that too", [{ status: "completed", reply: "Done." }]);
+    vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+      text: "Fix that too",
+      intent: {
+        addressed: true,
+        checked: true,
+        prompt: "Fix the remote audio upload delay.",
+      },
+    });
+    const events = await run();
+    expect(events[0]).toEqual({ phase: "transcript", text: "Fix that too" });
+    expect(daemonApi.enqueuePrompt).toHaveBeenCalledWith(
+      expect.any(String),
+      "chat-1",
+      "agent-1",
+      "Fix the remote audio upload delay.",
+      [],
+      [],
+      voiceContext,
+    );
+  });
+
+  it("passes the announced approval ID and does not enqueue an approved utterance", async () => {
+    vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+      text: "Go ahead",
+      intent: {
+        addressed: true,
+        checked: true,
+        reply: "Approved for this request.",
+      },
+    });
+    const emit = vi.fn();
+    await runBrowserVoiceTurn({
+      chatId: "chat-1",
+      agentId: "agent-1",
+      audio: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }),
+      signal: new AbortController().signal,
+      approvalRequestId: "approval-1",
+      emit,
+    });
+    expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
+      "AQID",
+      "audio/webm",
+      undefined,
+      undefined,
+      "chat-1",
+      undefined,
+      "approval-1",
+    );
+    expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenLastCalledWith({
+      phase: "reply",
+      text: "Approved for this request.",
+    });
+  });
+
+  it("streams only the matching Amarbot reply and fills a missed suffix", async () => {
+    let complete: (() => void) | undefined;
+    vi.mocked(daemonApi.transcribeAudio).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          complete = () =>
+            resolve({
+              text: "How is it going?",
+              intent: {
+                addressed: true,
+                checked: true,
+                reply: "The build passed. Tests are next.",
+              },
+            });
+        }),
+    );
+    const emit = vi.fn();
+    const playbackContext = {
+      speaking: true,
+      completed: "I opened the workspace.",
+      interrupted: "The earlier task is still running.",
+      queued: "I will check its output.",
+    };
+    const turn = runBrowserVoiceTurn({
+      chatId: "chat-1",
+      agentId: "agent-1",
+      requestId: "voice-1",
+      playbackContext,
+      audio: new Blob(["audio"], { type: "audio/webm" }),
+      signal: new AbortController().signal,
+      emit,
+    });
+    await vi.waitFor(() => expect(complete).toBeDefined());
+    expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
+      expect.any(String),
+      "audio/webm",
+      undefined,
+      undefined,
+      "chat-1",
+      undefined,
+      undefined,
+      "voice-1",
+      playbackContext,
+    );
+    for (const listener of listeners) {
+      listener({
+        type: "voiceReplyUpdated",
+        payload: { chat_id: "chat-1", turn_id: "old", text: "Stale." },
+      });
+      listener({
+        type: "voiceReplyUpdated",
+        payload: {
+          chat_id: "chat-1",
+          turn_id: "voice-1",
+          text: "The build passed.",
+        },
+      });
+    }
+    expect(emit).toHaveBeenCalledExactlyOnceWith({
+      phase: "reply_delta",
+      text: "The build passed.",
+    });
+    complete!();
+    await turn;
+    expect(
+      emit.mock.calls
+        .filter(([event]) => event.phase === "reply_delta")
+        .map(([event]) => event.text),
+    ).toEqual(["The build passed.", " Tests are next."]);
+    expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
   });
 
   it("does not send hands-free speech meant for someone else", async () => {
@@ -215,11 +461,20 @@ describe("runBrowserVoiceTurn", () => {
   it("reports queue, approval, and cancellation phases", async () => {
     scriptDaemon("Deploy it", [
       { queued: "queued" },
-      { status: "started", pending: "approval" },
+      {
+        status: "started",
+        pending: "approval",
+        spokenNotice: "Approve deploying the build?",
+      },
       { status: "started" },
       { status: "cancelled" },
     ]);
-    const phases = (await run()).map((event) => event.phase);
+    const events = await run();
+    expect(events).toContainEqual({
+      phase: "approval_required",
+      text: "Approve deploying the build?",
+    });
+    const phases = events.map((event) => event.phase);
     expect(phases).toEqual([
       "transcript",
       "agent_queued",

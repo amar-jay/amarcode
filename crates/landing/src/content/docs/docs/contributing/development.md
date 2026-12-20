@@ -21,17 +21,19 @@ git submodule update --init --recursive
 
 ## Run the desktop
 
-For development with a registered debug daemon:
+From the repository root:
 
 ```bash
-bun run daemon:cli install
-bun run daemon:cli restart
 bun run app:dev
+bun run app:dev --local-data
+bun run app:dev --data-dir /path/to/dev-data
 ```
 
-These commands register and start a real user service. Closing the app leaves it running. Stop it with `bun run daemon:cli stop` and remove its registration with `bun run daemon:cli uninstall` when appropriate.
-
-The desktop development hook prepares the bundled debug daemon before launching the renderer. `bun run dev` starts the renderer alone; native features require the Tauri shell.
+The launcher builds and starts `target/debug/amarcode-daemon` on a temporary
+loopback port and shuts it down when the desktop exits. By default it stores
+data in `target/amarcode-dev`. Use `--local-data` to work with your existing
+desktop data after stopping any daemon that uses it, or `--data-dir` to select
+a directory explicitly. `bun run dev` starts the renderer alone.
 
 ## Run the daemon directly
 

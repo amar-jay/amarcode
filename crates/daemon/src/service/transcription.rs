@@ -50,6 +50,12 @@ pub fn transcribe_audio_with_vocabulary(
     request_transcription(&audio, mime_type, extension, language, vocabulary)
 }
 
+/// Whisper `prompt` for recognition hints; shared with remote clients that
+/// transcribe directly.
+pub fn vocabulary_prompt(vocabulary: &str) -> Option<String> {
+    (!vocabulary.is_empty()).then(|| format!("Technical vocabulary: {vocabulary}"))
+}
+
 fn transcription_request(
     client: &reqwest::blocking::Client,
     audio: &[u8],
@@ -66,8 +72,8 @@ fn transcription_request(
         .part("file", file)
         .text("model", TRANSCRIPTION_MODEL)
         .text("response_format", "json");
-    if !vocabulary.is_empty() {
-        form = form.text("prompt", format!("Technical vocabulary: {vocabulary}"));
+    if let Some(prompt) = vocabulary_prompt(vocabulary) {
+        form = form.text("prompt", prompt);
     }
     if let Some(language) = language {
         form = form.text("language", language.to_owned());
@@ -311,6 +317,10 @@ mod tests {
             context_chat_id: None,
             intent_chat_id: None,
             interrupting: false,
+            approval_request_id: None,
+            voice_turn_id: None,
+            playback_context: None,
+            transcript: None,
         };
         assert!(transcribe_audio(params("", "audio/webm"))
             .unwrap_err()

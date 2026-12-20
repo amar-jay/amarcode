@@ -94,5 +94,6 @@ pub(super) struct SessionInner {
     /// current callers and waiters.
     pub(super) prompt_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     pub(super) state: Mutex<super::runtime::SessionState>,
+    pub(super) voice_conversations: crate::service::voice_intent::VoiceConversations,
     pub(super) terminals: TerminalManager,
 }

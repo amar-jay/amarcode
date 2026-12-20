@@ -187,6 +187,13 @@ impl DaemonClient {
         self.call(methods::DISCOVER_COMMANDS, params).await
     }
 
+    pub async fn transcription_hints(
+        &self,
+        params: amarcode_protocol::rpc::TranscriptionHintsParams,
+    ) -> Result<amarcode_protocol::rpc::TranscriptionHints, String> {
+        self.call(methods::TRANSCRIPTION_HINTS, params).await
+    }
+
     pub async fn transcribe_audio(
         &self,
         params: TranscribeAudioParams,

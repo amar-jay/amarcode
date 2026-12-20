@@ -1,8 +1,14 @@
+import { deliveredPhases, terminalPhases } from "./voice-turn";
 import type {
   VoiceConversation,
   VoiceConversationOptions,
-} from "./conversation";
-import type { SpeechSource, VoiceTurnEvent } from "./protocol";
+  VoiceTurnTiming,
+} from "./voice-conversation";
+import type {
+  SpeechSource,
+  VoicePlaybackContext,
+  VoiceTurnEvent,
+} from "./protocol";
 import { createSpeechHold } from "./speech-hold";
 import { createSpokenReplyFormatter } from "./spoken-reply";
 import {
@@ -22,25 +28,8 @@ import {
   type VoiceActivityOptions,
 } from "./speech-turns";
 
-const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
-  "reply",
-  "error",
-  "interrupted",
-  "ignored",
-]);
-/** Phases showing the turn's prompt reached the daemon, which keeps it if the voice turn is cancelled. */
-const deliveredPhases = new Set<VoiceTurnEvent["phase"]>([
-  "agent_queued",
-  "agent_queue_paused",
-  "agent_started",
-  "reply_delta",
-  "approval_required",
-  "input_required",
-  ...terminalPhases,
-]);
-
-/** Lets the last words of a push-to-talk turn reach the capture buffer. */
-const manualFlushMs = 120;
+/** Keep a short release buffer for speech ending as the button goes up. */
+const manualFlushMs = 300;
 
 interface RecordingOptions extends Pick<
   VoiceConversationOptions,
@@ -48,6 +37,7 @@ interface RecordingOptions extends Pick<
   | "signal"
   | "playback"
   | "onTurn"
+  | "onTurnTiming"
   | "onControlError"
   | "onHandsFreeError"
   | "announceRequest"
@@ -77,6 +67,8 @@ interface RecordingOptions extends Pick<
      * conversation also calls it once the turn reports either action.
      */
     withdrawEarlier: () => Promise<boolean>,
+    approvalRequestId?: string,
+    playbackContext?: VoicePlaybackContext,
   ): Promise<void>;
   /**
    * Take back a turn's prompt from the daemon, queued under the turn ID:
@@ -120,6 +112,7 @@ export async function connectRecordingConversation(
     cancel: AbortController;
     timer?: ReturnType<typeof setTimeout>;
     finishing: boolean;
+    endedAt?: number;
     /** Set once speaking ends; the recording then only needs delivery. */
     captured: boolean;
     /** Settles when the prompt reaches the daemon or the turn ends. */
@@ -248,6 +241,7 @@ export async function connectRecordingConversation(
   function finishSpeaking() {
     const turn = active;
     if (!turn || turn.finishing) return;
+    turn.endedAt = performance.now();
     turn.finishing = true;
     turn.captured = true;
     hold.flush();
@@ -262,6 +256,8 @@ export async function connectRecordingConversation(
     );
   }
 
+  let announcedApproval: string | undefined;
+
   function startSpeaking(source: SpeechSource = "manual") {
     if (closed || muted) throw new Error("Amarbot cannot open the microphone.");
     if (active && !active.finishing) return active.id;
@@ -272,8 +268,10 @@ export async function connectRecordingConversation(
       background.size > 0 ||
       hold.pending() ||
       (options.playback?.isPlaying?.() ?? false);
+    const approvalRequestId = announcedApproval;
+    announcedApproval = undefined;
     const previous = detachPreviousTurn();
-    hold.suspend();
+    const playbackContext = hold.suspend();
     interruptActive(false);
     void activity
       .resume()
@@ -303,6 +301,22 @@ export async function connectRecordingConversation(
       interrupting,
       resolved: !interrupting,
     };
+    const timings = new Set<VoiceTurnTiming["phase"]>();
+    const reportTiming = (phase: VoiceTurnTiming["phase"]) => {
+      if (
+        turn.endedAt === undefined ||
+        turn.cancel.signal.aborted ||
+        timings.has(phase)
+      )
+        return;
+      timings.add(phase);
+      options.onTurnTiming?.({
+        turnId: turn.id,
+        source,
+        phase,
+        elapsedMs: performance.now() - turn.endedAt,
+      });
+    };
     turn.cancel.signal.addEventListener("abort", settle, { once: true });
     const speakable = createSpokenReplyFormatter();
     let streamed = false;
@@ -310,6 +324,7 @@ export async function connectRecordingConversation(
     const id = turn.id;
     const emit = (event: VoiceTurnEvent) => {
       if (event.turnId !== id) return;
+      if (turn.cancel.signal.aborted) return;
       if (deliveredPhases.has(event.phase)) turn.settle();
       const foreground = active === turn;
       if (event.action === "stop_work" || event.action === "replace")
@@ -328,12 +343,13 @@ export async function connectRecordingConversation(
       }
       // Detached turns only speak; the screen follows the newest turn.
       if (!foreground && !background.has(turn)) return;
+      if (event.phase === "transcript") reportTiming("transcript_ready");
       const audible = foreground ? !playbackMuted : !turn.speechMuted;
-      const speak = (text: string) => {
+      const speak = (text: string, started?: () => void) => {
         spoke = true;
         // A turn's own words are never held behind itself.
-        if (foreground) hold.speak(text, id);
-        else hold.say(text, id);
+        if (foreground) hold.speak(text, id, started);
+        else hold.say(text, id, started);
       };
       if (
         audible &&
@@ -343,18 +359,25 @@ export async function connectRecordingConversation(
       ) {
         speak(
           event.phase === "approval_required"
-            ? "The agent is waiting for your approval."
+            ? event.text || "The agent is waiting for your approval."
             : "The agent has a question for you.",
+          event.approvalRequestId
+            ? () => {
+                announcedApproval = event.approvalRequestId;
+              }
+            : undefined,
         );
       }
       if (
         audible &&
-        event.text &&
-        (event.phase === "reply_delta" ||
-          (event.phase === "reply" && !streamed))
+        (event.phase === "reply_delta" || event.phase === "reply")
       ) {
-        const speech = speakable(event.text);
-        if (speech) speak(speech);
+        const final = event.phase === "reply";
+        const speech = speakable(final && streamed ? "" : event.text ?? "", final);
+        if (speech) {
+          reportTiming("reply_text_ready");
+          speak(speech, () => reportTiming("playback_started"));
+        }
         if (event.phase === "reply_delta") streamed = true;
       }
       if (!foreground) {
@@ -398,6 +421,8 @@ export async function connectRecordingConversation(
             source,
             interrupting,
             () => withdrawEarlier(turn),
+            approvalRequestId,
+            playbackContext,
           );
         })
         .catch((error: unknown) => {
@@ -458,10 +483,9 @@ export async function connectRecordingConversation(
     setMicrophoneMuted(next) {
       muted = next;
       activity.setMuted(next);
-      if (next && active && !active.captured) interruptResponse();
+      if (next && active && !active.captured) interruptActive(false);
     },
     stopPlayback,
-    stopAgent: () => undefined,
     interruptResponse,
     close,
   };

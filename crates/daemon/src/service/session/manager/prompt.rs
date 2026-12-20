@@ -309,6 +309,7 @@ impl SessionManager {
                 live.active_user_message_id = Some(user_message.id.clone());
             }
         }
+        self.inner.voice_conversations.clear_activity(chat_id);
         self.emit(EditorEvent::TurnUpdated {
             chat_id: chat_id.to_owned(),
             run_id: run_id.clone(),

@@ -1,30 +1,20 @@
-export { connectVoiceConversation } from "./conversation";
 export type {
   VoiceConversation,
   VoiceConversationOptions,
   VoiceTurnTiming,
-} from "./conversation";
+} from "./voice-conversation";
 
 export type {
-  ClientControl,
-  InterruptAcknowledgement,
   InterruptReason,
-  InterruptScope,
   SpeechSource,
   VoiceAction,
   VoiceTurnEvent,
 } from "./protocol";
 
-export { connectVoicePeer, VoiceOfferError } from "./peer";
-export type {
-  VoiceOfferExchange,
-  VoicePeer,
-  VoicePeerOptions,
-  VoiceTiming,
-} from "./peer";
 export { createBrowserSpeechPlayback, speechChunks } from "./speech-playback";
 export type { SpeechPlaybackOptions } from "./speech-playback";
 export { createStreamingSpeechPlayback } from "./streaming-speech";
+export { canEncodeOpus, encodeOggOpus } from "./ogg-opus";
 export {
   isSilenceTranscript,
   sentenceBoundary,

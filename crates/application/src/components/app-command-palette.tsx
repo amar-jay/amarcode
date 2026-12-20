@@ -19,6 +19,7 @@ import {
 
 import {
   MessageSquarePlus,
+  MicVocal,
   TextCursorInput,
   Square,
   Settings2,
@@ -36,12 +37,13 @@ import {
 } from "lucide-react";
 
 const commandIcons: Record<
-  Exclude<AppCommand, "command-palette">,
+  Exclude<(typeof APP_SHORTCUTS)[number]["id"], "command-palette">,
   LucideIcon
 > = {
   "new-chat": MessageSquarePlus,
   "focus-prompt": TextCursorInput,
   "stop-response": Square,
+  "push-to-talk": MicVocal,
   settings: Settings2,
   sidebar: PanelLeft,
   workspace: PanelRight,
@@ -76,8 +78,8 @@ export function AppCommandPalette({
         if (!cancelled)
           setAvailable(
             new Set(
-              APP_SHORTCUTS.filter((item) => canRunAppCommand(item.id)).map(
-                (item) => item.id,
+              APP_SHORTCUTS.flatMap((item) =>
+                !("hold" in item) && canRunAppCommand(item.id) ? [item.id] : [],
               ),
             ),
           );
@@ -121,8 +123,10 @@ export function AppCommandPalette({
                   key={item.id}
                   value={item.label}
                   keywords={[item.id, shortcutHint(item.id)]}
-                  disabled={!available.has(item.id)}
-                  onSelect={() => selectCommand(item.id)}
+                  disabled={"hold" in item || !available.has(item.id)}
+                  onSelect={() => {
+                    if (!("hold" in item)) selectCommand(item.id);
+                  }}
                 >
                   <Icon className="size-4 text-muted-foreground" />
                   <span className="flex-1">{item.label}</span>

@@ -14,7 +14,7 @@ const faces = { idle, listening, thinking, speaking, asleep };
 
 /** The animated face, an alternative to the orb with the same states. */
 export function AmarbotFace({ state }: { state: OrbTurn }) {
-  const host = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLSpanElement>(null);
   const motion = orbMotion[state];
   useEffect(() => {
     const svg = host.current?.querySelector("svg");
@@ -31,7 +31,7 @@ export function AmarbotFace({ state }: { state: OrbTurn }) {
     return () => query.removeEventListener("change", update);
   }, [motion]);
   return (
-    <div
+    <span
       ref={host}
       // Remount per state so each loop starts from its first frame.
       key={motion}

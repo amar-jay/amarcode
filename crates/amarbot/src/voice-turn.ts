@@ -1,5 +1,21 @@
-// Browser counterparts of the Go peer's turn rules (pion/voice/transcript.go
-// and reply.go). Keep both in sync so every transport behaves the same.
+import type { VoiceTurnEvent } from "./protocol";
+
+export const terminalPhases = new Set<VoiceTurnEvent["phase"]>([
+  "reply",
+  "error",
+  "interrupted",
+  "ignored",
+]);
+/** Phases that let the next voice turn proceed, including terminal outcomes. */
+export const deliveredPhases = new Set<VoiceTurnEvent["phase"]>([
+  "agent_queued",
+  "agent_queue_paused",
+  "agent_started",
+  "reply_delta",
+  "approval_required",
+  "input_required",
+  ...terminalPhases,
+]);
 
 /** Agent-only guidance sent with each voice prompt; the chat never stores it. */
 export const voiceContext =

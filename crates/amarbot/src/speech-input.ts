@@ -19,7 +19,7 @@ export interface SpeechTurnResult {
   heard: boolean;
   /** Detected speech in the turn. */
   voicedMs: number;
-  /** 16 kHz mono audio from shortly before the first speech to shortly after the last. */
+  /** 16 kHz mono audio for the captured turn. */
   audio: Int16Array;
 }
 
@@ -235,7 +235,12 @@ export function createSpeechTrack(
             first === undefined
               ? turn.start
               : Math.max(turn.start, first - margin);
-          const to = last === undefined ? end : Math.min(end, last + margin);
+          // A manual release defines the end. Quiet consonants can fall below
+          // the detector threshold even when the user is still speaking.
+          const to =
+            source === "manual" || last === undefined
+              ? end
+              : Math.min(end, last + margin);
           const audio = new Int16Array(Math.max(0, to - from));
           for (const frame of frames) {
             const begin = Math.max(frame.at, from);

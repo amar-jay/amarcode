@@ -51,3 +51,8 @@ fn resolve_daemon_service_executable() -> Option<PathBuf> {
 
     None
 }
+
+/// Only the development launcher may bypass the installed service.
+pub fn development_daemon() -> bool {
+    cfg!(debug_assertions) && std::env::var("AMARCODE_DEV_DAEMON").as_deref() == Ok("1")
+}

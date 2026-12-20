@@ -50,6 +50,7 @@ impl SessionState {
             self.snapshots
                 .entry(chat_id.to_owned())
                 .or_insert_with(|| ChatSessionSnapshot {
+                    voice_progress: None,
                     daemon_instance_id: self.instance_id.clone(),
                     chat_id: chat_id.to_owned(),
                     revision: 0,
@@ -88,6 +89,7 @@ impl SessionState {
         self.snapshots
             .entry(chat_id.to_owned())
             .or_insert_with(|| ChatSessionSnapshot {
+                voice_progress: None,
                 daemon_instance_id: self.instance_id.clone(),
                 chat_id: chat_id.to_owned(),
                 revision: 0,
@@ -303,6 +305,11 @@ impl SessionState {
                             SessionRequestKind::Approval
                         },
                         details: details.clone(),
+                        spoken_notice: if matches!(event, EditorEvent::ApprovalRequired { .. }) {
+                            approval_notice(details)
+                        } else {
+                            None
+                        },
                     });
                 }
             }
@@ -660,4 +667,22 @@ mod tests {
         assert!(restarted.turn.is_none());
         assert!(restarted.pending_requests.is_empty());
     }
+}
+
+/// Describe the approval using the ACP tool title rather than reading raw arguments aloud.
+fn approval_notice(details: &serde_json::Value) -> Option<String> {
+    let tool = details.get("toolCall").unwrap_or(details);
+    let title = [tool.get("title"), tool.get("name"), details.get("title")]
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .find(|title| !title.trim().is_empty())?;
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > 160 {
+        return None;
+    }
+    Some(format!(
+        "The agent is asking for approval for this action: {}.",
+        title.trim_end_matches('.')
+    ))
 }

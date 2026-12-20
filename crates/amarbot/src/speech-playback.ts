@@ -1,4 +1,4 @@
-import type { VoiceConversationOptions } from "./conversation";
+import type { VoiceConversationOptions } from "./voice-conversation";
 
 export interface SpeechPlaybackOptions {
   voice?: SpeechSynthesisVoice;
@@ -35,7 +35,9 @@ export function speechChunks(text: string, limit = maxChunkLength): string[] {
   return chunks;
 }
 
-type Playback = Required<NonNullable<VoiceConversationOptions["playback"]>>;
+type Playback = Required<
+  Omit<NonNullable<VoiceConversationOptions["playback"]>, "narrationContext">
+>;
 
 export function createBrowserSpeechPlayback(
   options: SpeechPlaybackOptions = {},
@@ -46,7 +48,11 @@ export function createBrowserSpeechPlayback(
   }
   let currentTurn: string | undefined;
   let active: SpeechSynthesisUtterance | undefined;
-  const pending: { text: string; onStarted?: () => void }[] = [];
+  const pending: {
+    text: string;
+    onStarted?: () => void;
+    onEnded?: () => void;
+  }[] = [];
   let reportedStart = false;
   let playing = false;
   let afterCancel: ReturnType<typeof setTimeout> | undefined;
@@ -122,6 +128,7 @@ export function createBrowserSpeechPlayback(
       if (active !== utterance) return;
       clearWatchdog();
       active = undefined;
+      item.onEnded?.();
       if (pending.length) speakNext();
       else setPlaying(false);
     };
@@ -134,22 +141,31 @@ export function createBrowserSpeechPlayback(
     }
   }
 
-  function enqueue(text: string, turnId: string, onStarted?: () => void) {
+  function enqueue(
+    text: string,
+    turnId: string,
+    onStarted?: () => void,
+    onEnded?: () => void,
+  ) {
     if (!text.trim()) return;
     if (currentTurn !== turnId) {
       stop();
       currentTurn = turnId;
     }
-    speechChunks(text).forEach((chunk, index) =>
-      pending.push({ text: chunk, onStarted: index ? undefined : onStarted }),
+    speechChunks(text).forEach((chunk, index, chunks) =>
+      pending.push({
+        text: chunk,
+        onStarted: index ? undefined : onStarted,
+        onEnded: index === chunks.length - 1 ? onEnded : undefined,
+      }),
     );
     speakNext();
   }
 
   return {
-    play(text, turnId, onStarted) {
+    play(text, turnId, onStarted, onEnded) {
       stop();
-      enqueue(text, turnId, onStarted);
+      enqueue(text, turnId, onStarted, onEnded);
     },
     enqueue,
     stop,

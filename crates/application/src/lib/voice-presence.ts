@@ -5,8 +5,18 @@ import type { VoiceTurnEvent } from "@amarcode/amarbot";
 import type { ChatDetail } from "@/generated/protocol";
 
 type Playback = {
-  play(text: string, id: string, started?: () => void): void;
-  enqueue(text: string, id: string, started?: () => void): void;
+  play(
+    text: string,
+    id: string,
+    started?: () => void,
+    ended?: () => void,
+  ): void;
+  enqueue(
+    text: string,
+    id: string,
+    started?: () => void,
+    ended?: () => void,
+  ): void;
   isPlaying(): boolean;
   stop(): void;
 };
@@ -75,7 +85,7 @@ function ambience(context: AudioContext) {
 export function voicePresence(
   engine: Playback | undefined,
   audio: AudioContext | undefined,
-  activity: () => Promise<string | undefined>,
+  activity: (() => Promise<string | undefined>) | undefined,
   status: (text: string) => void,
   playingChanged: () => void = () => {},
 ) {
@@ -120,12 +130,14 @@ export function voicePresence(
   // an explicit stop so resumed and newly arriving replies play in order.
   let narration: string | undefined;
   let current = "";
-  let transcript = "";
   let waiting = false;
   let enabled = false;
   let quiet = false;
   let cue = false;
+  let speakingNotice: string | undefined;
+  let completedNotice: { text: string; at: number } | undefined;
   let last = "";
+  let pendingProgress: string | undefined;
   let generation = 0;
   let ambientReady = false;
   let fade: (() => void) | undefined;
@@ -154,10 +166,12 @@ export function voicePresence(
       playingChanged();
     }
     waiting = ambientReady = false;
+    pendingProgress = undefined;
     timers.forEach(clearTimeout);
     timers.clear();
     if (cue) engine?.stop();
     cue = false;
+    speakingNotice = undefined;
     sync();
     status("");
   }
@@ -166,37 +180,44 @@ export function voicePresence(
     last = text;
     status(text);
     cue = Boolean(engine);
-    engine?.play(text, "presence-" + current);
+    const token = generation;
+    engine?.play(
+      text,
+      "presence-" + current,
+      () => {
+        if (token === generation) speakingNotice = text;
+      },
+      () => {
+        if (token !== generation) return;
+        speakingNotice = undefined;
+        completedNotice = { text, at: performance.now() };
+      },
+    );
     later(4500, () => status(""));
   }
   function start() {
     if (waiting || quiet) return;
     waiting = true;
     const token = generation;
-    if (!last)
-      later(2000, () =>
-        say(
-          /\b(check|review|inspect|look)\b/i.test(transcript)
-            ? "Let me take a look."
-            : /\b(why|how|what)\b/i.test(transcript)
-              ? "Let me think about that."
-              : "Give me a moment.",
-        ),
-      );
     later(5000, () => {
       ambientReady = true;
       sync();
     });
     async function check() {
-      const text = await activity().catch(() => undefined);
+      const text = activity
+        ? await activity().catch(() => undefined)
+        : pendingProgress;
       if (token !== generation) return;
       if (text) say(text);
-      later(18000, check);
+      later(20000, check);
     }
-    later(15000, check);
+    later(7000, check);
   }
   return {
     sync,
+    progress(text: string | undefined) {
+      if (waiting && !quiet) pendingProgress = text;
+    },
     recovering: () => Boolean(recovering),
     ambient(value: boolean) {
       enabled = value;
@@ -213,7 +234,6 @@ export function voicePresence(
         current = event.turnId;
         quiet = false;
         last = "";
-        transcript = "";
       }
       if (event.turnId !== current) return;
       if (event.phase === "transcribing") {
@@ -236,7 +256,6 @@ export function voicePresence(
       }
       if (event.phase === "transcript") {
         failures = 0;
-        transcript = event.text ?? "";
       }
       if (event.phase === "agent_started" || event.phase === "agent_resumed")
         start();
@@ -245,20 +264,29 @@ export function voicePresence(
     playback: engine && {
       ...engine,
       isPlaying: () => Boolean(recovering) || engine.isPlaying(),
+      narrationContext: () => ({
+        playing: speakingNotice,
+        completed: completedNotice,
+      }),
       stop() {
         cancel();
         narration = undefined;
         engine.stop();
       },
-      play(text: string, id: string, started?: () => void) {
+      play(text: string, id: string, started?: () => void, ended?: () => void) {
         cancel();
         narration = id;
-        engine.play(text, id, started);
+        engine.play(text, id, started, ended);
       },
-      enqueue(text: string, id: string, started?: () => void) {
+      enqueue(
+        text: string,
+        id: string,
+        started?: () => void,
+        ended?: () => void,
+      ) {
         cancel();
         narration ??= id;
-        engine.enqueue(text, narration, started);
+        engine.enqueue(text, narration, started, ended);
       },
     },
   };

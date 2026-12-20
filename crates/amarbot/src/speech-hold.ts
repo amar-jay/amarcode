@@ -1,10 +1,24 @@
-import type { VoiceAction } from "./protocol";
+import type { VoiceAction, VoicePlaybackContext } from "./protocol";
 
 export interface HoldPlayback {
-  play(text: string, turnId: string, onStarted?: () => void): void;
-  enqueue?(text: string, turnId: string, onStarted?: () => void): void;
+  play(
+    text: string,
+    turnId: string,
+    onStarted?: () => void,
+    onEnded?: () => void,
+  ): void;
+  enqueue?(
+    text: string,
+    turnId: string,
+    onStarted?: () => void,
+    onEnded?: () => void,
+  ): void;
   stop(): void;
   isPlaying?(): boolean;
+  narrationContext?(): {
+    playing?: string;
+    completed?: { text: string; at: number };
+  };
 }
 
 type Item = {
@@ -12,6 +26,7 @@ type Item = {
   id: string;
   onStarted?: () => void;
   started: boolean;
+  ended?: boolean;
 };
 
 export interface SpeechHold {
@@ -23,7 +38,7 @@ export interface SpeechHold {
    * Barge-in: stop the voice but keep the sentence that was cut and those
    * still to come, so the reply can resume once the user's speech is known.
    */
-  suspend(): void;
+  suspend(): VoicePlaybackContext;
   /** Speak held sentences unless still holding. */
   flush(): void;
   /** Apply what interrupting speech asked for. Returns true if it silenced replies. */
@@ -51,6 +66,9 @@ export function createSpeechHold(
   let paused = false;
   /** Without start reports, what was already said is unknown: nothing resumes. */
   let reportsStarts = false;
+  const completed: string[] = [];
+  let lastCompletion = -Infinity;
+  let interrupted: string | undefined;
 
   function play(item: Item) {
     if (!playback) return;
@@ -64,12 +82,21 @@ export function createSpeechHold(
       }
       item.onStarted?.();
     };
+    const ended = () => {
+      if (!ledger.includes(item)) return;
+      item.ended = true;
+      completed.push(item.text);
+      lastCompletion = performance.now();
+      if (completed.length > 3) completed.shift();
+      if (interrupted === item.text) interrupted = undefined;
+      ledger = ledger.filter((entry) => entry !== item);
+    };
     if (playback.enqueue) {
       ledger.push(item);
-      playback.enqueue(item.text, item.id, started);
+      playback.enqueue(item.text, item.id, started, ended);
     } else {
       ledger = [item];
-      playback.play(item.text, item.id, started);
+      playback.play(item.text, item.id, started, ended);
     }
   }
 
@@ -82,6 +109,7 @@ export function createSpeechHold(
 
   function clear() {
     paused = false;
+    interrupted = undefined;
     held = [];
     ledger = [];
     playback?.stop();
@@ -97,13 +125,18 @@ export function createSpeechHold(
       play({ text, id, onStarted, started: false });
     },
     suspend() {
+      const playing = playback?.isPlaying?.() ?? false;
+      const narration = playback?.narrationContext?.();
+      const queued =
+        ledger.find((item) => !item.started)?.text ??
+        held.find((item) => item.text !== interrupted)?.text;
       if (reportsStarts && ledger.length) {
-        const playing = playback?.isPlaying?.() ?? false;
         let from = 0;
         for (let index = ledger.length - 1; index >= 0; index--) {
           if (ledger[index]!.started) {
             // A sentence that already finished is not repeated.
             from = playing ? index : index + 1;
+            if (playing) interrupted = ledger[index]!.text;
             break;
           }
         }
@@ -119,6 +152,18 @@ export function createSpeechHold(
       }
       ledger = [];
       playback?.stop();
+      const bounded = (text: string | undefined) =>
+        text ? Array.from(text).slice(0, 180).join("") : undefined;
+      return {
+        speaking: playing,
+        completed: bounded(
+          narration?.completed && narration.completed.at >= lastCompletion
+            ? narration.completed.text
+            : completed.join(" "),
+        ),
+        interrupted: bounded(narration?.playing ?? interrupted),
+        queued: bounded(queued),
+      };
     },
     flush,
     apply(action) {

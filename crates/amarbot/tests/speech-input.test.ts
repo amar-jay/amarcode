@@ -155,10 +155,12 @@ test("a push-to-talk turn over silence is heard but has no speech", () => {
   expect(result.voicedMs).toBeLessThan(minimumSpeechMs);
 });
 
-test("a push-to-talk turn with speech keeps it and trims the silence around it", () => {
+test("a push-to-talk turn trims leading silence and preserves quiet audio before release", () => {
   const track = createSpeechTrack(model);
   const turn = track.beginTurn("manual");
-  const audio = concat(silence(1500), speech, silence(1500));
+  const tail = silence(1500);
+  tail.fill(1);
+  const audio = concat(silence(1500), speech, tail);
   for (
     let at = 0;
     at + speechFrameSamples <= audio.length;
@@ -167,7 +169,8 @@ test("a push-to-talk turn with speech keeps it and trims the silence around it",
     track.push(audio.slice(at, at + speechFrameSamples));
   const result = turn.stop();
   expect(result.voicedMs).toBeGreaterThan(1000);
-  expect(result.audio.length).toBeLessThan(speech.length + msToSamples(800));
+  expect(result.audio.length).toBeLessThan(audio.length - msToSamples(500));
+  expect(result.audio.at(-1)).toBe(1);
 });
 
 test("a turn that received no audio cannot be judged", () => {

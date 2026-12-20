@@ -3,7 +3,8 @@ import { disconnectWeb } from "@/lib/web-connections";
 import { useAtom } from "jotai";
 import { pinnedChatIdsAtom } from "@/state/preferences";
 import { useState } from "react";
-import { AudioLines, Download, LogOut, Plus, Settings } from "lucide-react";
+import { Download, LogOut, Plus, Settings } from "lucide-react";
+import { AmarbotFace } from "@/components/amarbot-face";
 import { shortcutHint } from "@/lib/app-shortcuts";
 import { notify } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
@@ -151,11 +152,13 @@ export function AppSidebar({
             {onOpenVoice && (
               <SidebarMenuItem>
                 <SidebarMenuButton
+                  aria-label="Amarbot"
+                  className="[&>.amarbot-face]:w-4 [&>.amarbot-face]:scale-125"
                   isActive={voiceOpen}
                   tooltip="Amarbot"
                   onClick={onOpenVoice}
                 >
-                  <AudioLines />
+                  <AmarbotFace state="idle" />
                   <span className="group-data-[collapsible=icon]:hidden">
                     Amarbot
                   </span>

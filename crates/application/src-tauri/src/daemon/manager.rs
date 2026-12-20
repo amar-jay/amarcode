@@ -54,6 +54,11 @@ impl DaemonManager {
         on_status: &Channel<DaemonBootstrapStatus>,
     ) -> Result<Option<HealthResult>, String> {
         let _guard = self.bootstrap_lock.lock().await;
+        if crate::config::development_daemon() {
+            let health = wait_for_health().await?;
+            ready(on_status, &health);
+            return Ok(Some(health));
+        }
         if super::remote::is_remote()? {
             let health = DaemonClient::new().health().await?;
             ready(on_status, &health);
@@ -85,6 +90,9 @@ impl DaemonManager {
         &self,
         on_status: &Channel<DaemonBootstrapStatus>,
     ) -> Result<HealthResult, String> {
+        if crate::config::development_daemon() {
+            return Err("Restart app:dev to rebuild and restart the development daemon".into());
+        }
         let _guard = self.bootstrap_lock.lock().await;
         if super::remote::is_remote()? {
             return Err("Install or repair the remote daemon on its host".into());
@@ -124,7 +132,8 @@ impl DaemonManager {
                 Err(error) => Err(error),
             };
         }
-        if Config::get().daemon_service_executable.is_some() {
+        if crate::config::development_daemon() || Config::get().daemon_service_executable.is_some()
+        {
             return Ok(DaemonUpdateCheck::Unavailable {
                 reason: "updates are disabled for a development daemon".into(),
             });
@@ -153,7 +162,8 @@ impl DaemonManager {
             ensure_expected_version(Some(&job.version), &health)?;
             return Ok(health);
         }
-        if Config::get().daemon_service_executable.is_some() {
+        if crate::config::development_daemon() || Config::get().daemon_service_executable.is_some()
+        {
             return Err("updates are disabled for a development daemon".into());
         }
         let executable = bundled_executable()?;
@@ -202,6 +212,9 @@ impl DaemonManager {
         confirmation: &str,
         on_status: &Channel<DaemonRemovalStatus>,
     ) -> Result<DaemonRemovalResult, String> {
+        if crate::config::development_daemon() {
+            return Err("Service removal is disabled in isolated development mode".into());
+        }
         require_local_daemon_removal_confirmation(confirmation)?;
 
         let _guard = self.bootstrap_lock.lock().await;

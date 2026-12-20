@@ -117,7 +117,7 @@ async function recordingHarness(
   async function speak() {
     const id = talk();
     conversation.finishSpeaking();
-    await wait(160);
+    await wait(340);
     return id;
   }
   const phase = (event: Partial<VoiceTurnEvent> & { turnId: string }) => ({
@@ -172,7 +172,7 @@ test("holds a detached reply until the newer speech is understood", async () => 
     await recordingHarness();
   const first = talk();
   conversation.finishSpeaking();
-  await wait(160);
+  await wait(340);
   const second = talk();
   const earlier = submissions[0]!;
   earlier.emit(phase({ turnId: first, phase: "agent_started" }));
@@ -182,7 +182,7 @@ test("holds a detached reply until the newer speech is understood", async () => 
   // Held while the user is still speaking...
   expect(spoken).toEqual([]);
   conversation.finishSpeaking();
-  await wait(160);
+  await wait(340);
   // ...and until their speech is understood.
   expect(spoken).toEqual([]);
   const newer = submissions[1]!;
@@ -218,7 +218,7 @@ test("a detached reply under way ends only when the user asks", async () => {
     phase({ turnId: first, phase: "reply_delta", text: "Too late. " }),
   );
   conversation.finishSpeaking();
-  await wait(160);
+  await wait(340);
   submissions[1]!.emit(
     phase({
       turnId: second,
@@ -365,12 +365,12 @@ test("at the time limit, sends the turn so far and keeps listening in a new one"
     expect(second).not.toBe(first);
     expect(turns.at(-1)!.phase).toBe("listening");
     expect(notices).toEqual([turnLimitMessage]);
-    await wait(160);
+    await wait(340);
     expect(submissions.map((s) => s.id)).toEqual([first]);
 
     // The user keeps talking, then stops; the continuation follows the first part.
     conversation.finishSpeaking();
-    await wait(160);
+    await wait(340);
     expect(submissions).toHaveLength(1);
     submissions[0]!.emit(phase({ turnId: first, phase: "agent_queued" }));
     await wait(0);

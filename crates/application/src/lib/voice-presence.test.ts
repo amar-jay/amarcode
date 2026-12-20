@@ -6,7 +6,10 @@ import type { ChatDetail } from "@/generated/protocol";
 afterEach(() => {
   vi.useRealTimers();
 });
-function setup(activity = async () => "Reading files.") {
+function setup(
+  activity: (() => Promise<string | undefined>) | null = async () =>
+    "Reading files.",
+) {
   vi.useFakeTimers();
   const engine = {
     play: vi.fn(),
@@ -28,7 +31,12 @@ function setup(activity = async () => "Reading files.") {
     createOscillator: () => ({ start, stop, frequency: {}, connect: vi.fn() }),
     currentTime: 0,
   } as unknown as AudioContext;
-  const controller = voicePresence(engine, audio, activity, vi.fn());
+  const controller = voicePresence(
+    engine,
+    audio,
+    activity ?? undefined,
+    vi.fn(),
+  );
   const turn = (phase: VoiceTurnEvent["phase"], turnId = "one") =>
     controller.turn({ type: "turn", phase, turnId, elapsedMs: 0 });
   turn("listening");
@@ -43,11 +51,11 @@ it("keeps fast replies quiet and never stops real playback on terminal events", 
   expect(engine.play).not.toHaveBeenCalled();
   expect(engine.stop).not.toHaveBeenCalled();
 });
-it("acknowledges once without tones when ambience is disabled", () => {
+it("waits for real activity without tones when ambience is disabled", async () => {
   const { engine, start, turn } = setup();
-  vi.advanceTimersByTime(1999);
+  vi.advanceTimersByTime(6999);
   expect(engine.play).not.toHaveBeenCalled();
-  vi.advanceTimersByTime(4000);
+  await vi.advanceTimersByTimeAsync(1);
   expect(engine.play).toHaveBeenCalledTimes(1);
   expect(start).not.toHaveBeenCalled();
   turn("listening", "two");
@@ -61,15 +69,41 @@ it("stops optional tones on interruption and drops delayed activity", async () =
   turn("reply_delta");
   await vi.advanceTimersByTimeAsync(30000);
   expect(stop).toHaveBeenCalled();
-  expect(engine.play).toHaveBeenCalledTimes(1);
+  expect(engine.play).not.toHaveBeenCalled();
 });
 it("spaces progress, avoids repetition and respects silence", async () => {
   const { controller, engine } = setup();
   await vi.advanceTimersByTimeAsync(34000);
-  expect(engine.play).toHaveBeenCalledTimes(2);
+  expect(engine.play).toHaveBeenCalledTimes(1);
   controller.silence();
   await vi.advanceTimersByTimeAsync(40000);
-  expect(engine.play).toHaveBeenCalledTimes(2);
+  expect(engine.play).toHaveBeenCalledTimes(1);
+});
+it("plays only the latest pushed progress and discards it on interruption", async () => {
+  const { controller, engine, turn } = setup(null);
+  controller.progress("Reading files.");
+  controller.progress("Running tests.");
+  await vi.advanceTimersByTimeAsync(7_000);
+  expect(engine.play).toHaveBeenCalledExactlyOnceWith(
+    "Running tests.",
+    "presence-one",
+    expect.any(Function),
+    expect.any(Function),
+  );
+  const [, , started, ended] = engine.play.mock.calls[0]!;
+  started();
+  expect(controller.playback?.narrationContext().playing).toBe(
+    "Running tests.",
+  );
+  ended();
+  expect(controller.playback?.narrationContext().completed?.text).toBe(
+    "Running tests.",
+  );
+  controller.progress("Finished running tests.");
+  turn("listening", "two");
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(engine.play).toHaveBeenCalledTimes(1);
+  expect(engine.stop).toHaveBeenCalled();
 });
 it("ignores completed tools even when an earlier event says running", () => {
   const detail = {

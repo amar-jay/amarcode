@@ -78,7 +78,13 @@ impl ConnectionSettings {
 }
 
 pub fn initialize(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let path = app.path().app_local_data_dir()?.join("connection.json");
+    let path = if crate::config::development_daemon() {
+        std::env::var_os("AMARCODE_DEV_CONNECTION_PATH")
+            .map(PathBuf::from)
+            .ok_or("Development connection path is missing")?
+    } else {
+        app.path().app_local_data_dir()?.join("connection.json")
+    };
     SETTINGS_PATH
         .set(path)
         .map_err(|_| "connection settings already initialized")?;

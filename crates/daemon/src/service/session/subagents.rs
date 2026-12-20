@@ -432,6 +432,7 @@ mod tests {
             events,
             prompt_locks: Default::default(),
             state: std::sync::Mutex::new(state),
+            voice_conversations: Default::default(),
             terminals: Default::default(),
         }
     }

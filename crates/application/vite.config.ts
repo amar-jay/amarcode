@@ -11,17 +11,6 @@ export default defineConfig(({ mode }) => ({
     port: 1420,
     strictPort: true,
     host: "127.0.0.1",
-    ...(process.env.VITE_AMARBOT_VOICE === "1"
-      ? {
-          proxy: {
-            "^/amarbot/offer(?:\\?|$)": {
-              target: "http://127.0.0.1:8788",
-              changeOrigin: false,
-              rewrite: (url: string) => url.replace(/^\/amarbot/, ""),
-            },
-          },
-        }
-      : {}),
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {

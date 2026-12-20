@@ -51,6 +51,10 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
+    pub(crate) fn voice_conversations(&self) -> &crate::service::voice_intent::VoiceConversations {
+        &self.inner.voice_conversations
+    }
+
     pub(crate) fn shutdown(&self) {
         self.agents.shutdown.cancel();
         self.shutdown_setup();
@@ -80,6 +84,7 @@ impl SessionManager {
                 prompt_locks: std::sync::Mutex::new(HashMap::new()),
                 state: std::sync::Mutex::new(HashMap::new().into()),
 
+                voice_conversations: Default::default(),
                 terminals: Default::default(),
             }),
         }

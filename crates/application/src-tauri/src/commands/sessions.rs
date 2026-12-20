@@ -21,6 +21,14 @@ pub async fn discover_commands(
 }
 
 #[tauri::command]
+pub async fn transcription_hints(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::TranscriptionHintsParams,
+) -> Result<amarcode_protocol::rpc::TranscriptionHints, String> {
+    client.transcription_hints(params).await
+}
+
+#[tauri::command]
 pub async fn transcribe_audio(
     client: State<'_, DaemonClient>,
     params: TranscribeAudioParams,

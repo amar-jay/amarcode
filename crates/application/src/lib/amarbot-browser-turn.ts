@@ -1,10 +1,10 @@
 import {
   isSilenceTranscript,
-  sentenceBoundary,
   voiceContext,
   type VoiceAction,
   type VoiceTurnEvent,
 } from "@amarcode/amarbot";
+import { summarizeAgentReply } from "./amarbot-agent-summary";
 import { daemonApi } from "@/api";
 import { subscribeDaemonEvents } from "@/state/daemon-events";
 import type {
@@ -32,11 +32,10 @@ const wakeEvents = new Set<EditorEvent["type"]>([
 ]);
 
 /**
- * Run one recorded voice turn entirely over the daemon RPC connection: the
- * daemon transcribes the audio, the transcript is queued as a prompt, and
- * reply text streams back sentence by sentence. This lets Amarbot work
- * wherever the app can reach the daemon, including remote web, without the
- * desktop's local WebRTC peer.
+ * Run one recorded voice turn over the daemon RPC connection: the daemon
+ * transcribes the audio (or `transcribe` does it on the client, so a remote
+ * daemon receives only text). The transcript is queued as a prompt and the
+ * completed reply is summarized for playback on desktop and web.
  */
 export async function runBrowserVoiceTurn(options: {
   chatId: string;
@@ -58,6 +57,17 @@ export async function runBrowserVoiceTurn(options: {
    * conversation withdraw the prompt later with `withdrawVoiceTurn`.
    */
   requestId?: string;
+  approvalRequestId?: string;
+  playbackContext?: import("@/generated/protocol").VoicePlaybackContext;
+  /**
+   * Transcribe on the client. Resolves `undefined` when the daemon cannot
+   * take a client transcript; then, or if it fails, the audio goes to the
+   * daemon as before.
+   */
+  transcribe?: (
+    audio: Blob,
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
   /**
    * Withdraw earlier voice turns still on their way or working. Called
    * before "stop" or "do this instead" cancels the running task, so the
@@ -69,32 +79,98 @@ export async function runBrowserVoiceTurn(options: {
   const { chatId, agentId, signal } = options;
   const readState = () =>
     daemonApi
-      .getChat(chatId, false, false, { messageLimit: 1 })
+      .getChat(chatId, true, false, { messageLimit: 1 })
       .then((detail) => (detail as ChatDetail).session_state)
       .catch(() => undefined);
   // Pin the target before recognition. A later task may start while we listen.
-  let snapshot = options.interrupting ? readState() : undefined;
+  const snapshot = options.interrupting ? readState() : undefined;
   let action: VoiceAction | undefined;
-  const emit = (phase: VoiceTurnEvent["phase"], text?: string): void => {
+  const emit = (
+    phase: VoiceTurnEvent["phase"],
+    text?: string,
+    approvalRequestId?: string,
+  ): void => {
     if (!signal.aborted)
-      options.emit({ phase, text, ...(action ? { action } : {}) });
+      options.emit({
+        phase,
+        text,
+        ...(approvalRequestId ? { approvalRequestId } : {}),
+        ...(action ? { action } : {}),
+      });
   };
 
+  let streamedReply = "";
+  const stopStreaming =
+    options.requestId && !options.approvalRequestId
+      ? subscribeDaemonEvents((event) => {
+          if (
+            signal.aborted ||
+            event.type !== "voiceReplyUpdated" ||
+            event.payload.chat_id !== chatId ||
+            event.payload.turn_id !== options.requestId
+          )
+            return;
+          const text = event.payload.text;
+          if (!text.startsWith(streamedReply) || text === streamedReply) return;
+          // A spoken reply keeps any earlier narration held until the model answers.
+          action = options.interrupting ? "status" : undefined;
+          emit("reply_delta", text.slice(streamedReply.length));
+          streamedReply = text;
+        })
+      : undefined;
   let transcript: string;
+  let prompt: string | undefined;
   let addressed: boolean;
   /** Amarbot's own answer: small talk or a progress question. */
   let reply: string | undefined;
   try {
+    const voiceArgs: [
+      string?,
+      string?,
+      import("@/generated/protocol").VoicePlaybackContext?,
+    ] = options.playbackContext
+      ? [
+          options.approvalRequestId,
+          options.approvalRequestId ? undefined : options.requestId,
+          options.playbackContext,
+        ]
+      : options.approvalRequestId
+        ? [options.approvalRequestId]
+        : options.requestId
+          ? [undefined, options.requestId]
+          : [];
+    let clientTranscript: string | undefined;
+    if (options.transcribe) {
+      try {
+        clientTranscript = await options.transcribe(options.audio, signal);
+      } catch (error) {
+        if (signal.aborted) return;
+        console.warn(
+          `Direct transcription failed; sending audio to the daemon: ${errorMessage(error)}`,
+        );
+      }
+      if (signal.aborted) return;
+      if (clientTranscript === "")
+        return emit("error", "No speech was recognized. Try speaking again.");
+    }
     // The daemon judges intent beside transcription: one round trip.
     const result = await daemonApi.transcribeAudio(
-      await blobBase64(options.audio),
+      clientTranscript === undefined ? await blobBase64(options.audio) : "",
       options.audio.type,
       undefined,
       options.checkIntent ? chatId : undefined,
       chatId,
       options.interrupting,
+      ...voiceArgs,
+      ...(clientTranscript === undefined
+        ? []
+        : [
+            ...Array<undefined>(3 - voiceArgs.length).fill(undefined),
+            clientTranscript,
+          ]),
     );
     transcript = result.text.trim();
+    prompt = result.intent?.prompt;
     // A daemon without the check omits intent; the speech goes through.
     addressed = result.intent?.addressed ?? true;
     reply = result.intent?.reply?.trim() || undefined;
@@ -113,6 +189,8 @@ export async function runBrowserVoiceTurn(options: {
           ? "No speech was recognized. Try speaking again."
           : "The transcription service could not process the recording. Try speaking again.",
     );
+  } finally {
+    stopStreaming?.();
   }
   if (signal.aborted) return;
   if (isSilenceTranscript(transcript)) {
@@ -124,10 +202,16 @@ export async function runBrowserVoiceTurn(options: {
   }
   if (reply) {
     emit("transcript", transcript);
+    if (
+      streamedReply &&
+      reply.startsWith(streamedReply) &&
+      reply !== streamedReply
+    )
+      emit("reply_delta", reply.slice(streamedReply.length));
     return emit("reply", reply);
   }
   if (action === "status" || action === "stop_work" || action === "replace") {
-    const state = await (snapshot ??= readState());
+    const state = await (snapshot ?? readState());
     if (signal.aborted) return;
     const turn = state?.turn;
     if (action === "status") {
@@ -188,7 +272,7 @@ export async function runBrowserVoiceTurn(options: {
         requestId,
         chatId,
         agentId,
-        transcript,
+        prompt ?? transcript,
         [],
         options.configValues ?? [],
         voiceContext,
@@ -204,12 +288,15 @@ export async function runBrowserVoiceTurn(options: {
     const deadline = Date.now() + turnTimeoutMs;
     let identity: Identity | undefined;
     let phase: string | undefined;
-    let spoken = "";
     let failures = 0;
-    const setPhase = (next: VoiceTurnEvent["phase"]) => {
+    const setPhase = (
+      next: VoiceTurnEvent["phase"],
+      text?: string,
+      approvalRequestId?: string,
+    ) => {
       if (phase === next) return;
       phase = next;
-      emit(next);
+      emit(next, text, approvalRequestId);
     };
     while (!signal.aborted) {
       if (Date.now() > deadline) {
@@ -272,12 +359,12 @@ export async function runBrowserVoiceTurn(options: {
         }
       }
 
-      const reply = replyText(detail, identity);
       const current =
         turn?.user_message_id === identity.userMessageId ? turn : undefined;
       // A later turn replacing ours means ours already ended.
       const status = current?.status ?? "completed";
       if (status === "completed") {
+        const reply = replyText(detail, identity);
         if (reply === undefined || !reply) {
           return emit(
             "error",
@@ -286,10 +373,8 @@ export async function runBrowserVoiceTurn(options: {
               : "The agent did not return a spoken reply.",
           );
         }
-        if (reply.startsWith(spoken) && reply.length > spoken.length) {
-          emit("reply_delta", reply.slice(spoken.length));
-        }
-        return emit("reply", reply);
+        const summary = await summarizeAgentReply(transcript, reply, signal);
+        return emit("reply", summary);
       }
       if (status === "cancelled") return emit("interrupted");
       if (status === "failed") {
@@ -300,22 +385,18 @@ export async function runBrowserVoiceTurn(options: {
       }
 
       const pending = snapshot.pending_requests;
+      const approval = pending.find((request) => request.kind === "approval");
       setPhase(
-        pending.some((request) => request.kind === "approval")
+        approval
           ? "approval_required"
           : pending.some((request) => request.kind === "input")
             ? "input_required"
             : phase === "approval_required" || phase === "input_required"
               ? "agent_resumed"
               : (phase as VoiceTurnEvent["phase"]),
+        approval?.spoken_notice,
+        approval?.spoken_notice ? approval.request_id : undefined,
       );
-      if (reply?.startsWith(spoken)) {
-        const cut = sentenceBoundary(reply.slice(spoken.length));
-        if (cut) {
-          emit("reply_delta", reply.slice(spoken.length, spoken.length + cut));
-          spoken = reply.slice(0, spoken.length + cut);
-        }
-      }
       await sleep(readIntervalMs);
       await waitForWake(idleReadMs);
     }
@@ -353,7 +434,7 @@ export async function withdrawVoiceTurn(
     .then(() => true)
     .catch(() => false);
   if (removed) return;
-  const detail = (await daemonApi.getChat(chatId, false, false, {
+  const detail = (await daemonApi.getChat(chatId, true, false, {
     messageLimit: 1,
   })) as ChatDetail;
   const { run_id: runId, turn } = detail.session_state;
@@ -368,7 +449,7 @@ export async function withdrawVoiceTurn(
     throw new Error("The earlier voice prompt could not be stopped.");
 }
 
-/** Assistant text after the voice prompt from the same run, as the Go peer reads it. */
+/** Assistant text after the voice prompt from the same run. */
 function replyText(detail: ChatDetail, identity: Identity): string | undefined {
   let found = false;
   const replies: string[] = [];

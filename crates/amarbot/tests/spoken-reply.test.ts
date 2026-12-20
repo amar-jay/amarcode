@@ -33,3 +33,14 @@ test("a shorter fence or a different marker inside code cannot resume narration"
   expect(speakable("```\n~~~\nDo not speak this.\n")).toBe("");
   expect(speakable("````\nContinue here.")).toBe("Continue here.");
 });
+
+test("keeps incomplete links out of speech and speaks table cells without pipes", () => {
+  const speakable = createSpokenReplyFormatter();
+  expect(speakable("See [crates/daemon](file:///home/")).toBe("");
+  expect(speakable("workspace/crates/daemon).\n")).toBe("See daemon.");
+  expect(speakable("| Component | Purpose |\n| --- | --- |\n")).toBe(
+    "Component, Purpose",
+  );
+  expect(speakable("| Daemon | Runs sessions |")).toBe("");
+  expect(speakable("", true)).toBe("Daemon, Runs sessions");
+});

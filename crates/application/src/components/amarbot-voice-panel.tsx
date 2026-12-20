@@ -1,5 +1,11 @@
+import {
+  matchesShortcut,
+  PUSH_TO_TALK_SHORTCUT,
+  shortcutHint,
+} from "@/lib/app-shortcuts";
 import { ambientVoiceAtom } from "@/state/preferences";
-import { voicePresence, progress } from "@/lib/voice-presence";
+import { voicePresence } from "@/lib/voice-presence";
+import { createDirectTranscriber } from "@/lib/amarbot-direct-transcription";
 import { createPortal } from "react-dom";
 import { voiceHeaderHostAtom } from "@/state/chat-header";
 import {
@@ -43,28 +49,24 @@ import type {
 import { subagentRequester } from "@/state/subagents";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
-  connectVoiceConversation,
   connectRecordingConversation,
   createBrowserSpeechPlayback,
   createStreamingSpeechPlayback,
   speechCaptureSupported,
   voiceContext,
-  VoiceOfferError,
   type VoiceConversation,
-  type VoiceOfferExchange,
   type VoiceConversationOptions,
-  type VoiceTurnEvent,
   type SpeechPlaybackOptions,
 } from "@amarcode/amarbot";
-import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import {
   AudioLines,
+  ChevronDown,
   Mic,
   MicOff,
-  OctagonX,
+  MicVocal,
   Phone,
   PhoneOff,
-  SendHorizontal,
   Square,
   VolumeX,
   X,
@@ -78,6 +80,13 @@ import { daemonApi } from "@/api";
 
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { TooltipButton } from "@/components/ui/tooltip-button";
 import {
   Tooltip,
@@ -91,6 +100,7 @@ const SPEECH_ENDPOINT = "https://free.amarcode.amarjay.com/v1/audio/speech";
 
 type VoiceAttempt = {
   presence?: ReturnType<typeof voicePresence>;
+  unsubscribeProgress?: () => void;
   abort: AbortController;
   stream?: MediaStream;
   conversation?: VoiceConversation;
@@ -99,6 +109,7 @@ type VoiceAttempt = {
 };
 
 function dispose(attempt: VoiceAttempt | null) {
+  attempt?.unsubscribeProgress?.();
   attempt?.presence?.cancel();
   attempt?.abort.abort();
   attempt?.conversation?.close();
@@ -107,47 +118,7 @@ function dispose(attempt: VoiceAttempt | null) {
   attempt?.stream?.getTracks().forEach((track) => track.stop());
 }
 
-/** The desktop app starts its bundled peer and relays the offer natively. */
-function desktopOfferExchange(
-  chatId: string,
-  agentId: string,
-): VoiceOfferExchange {
-  return async (offer, signal) => {
-    try {
-      const answer = await invoke<RTCSessionDescriptionInit>("amarbot_offer", {
-        chatId,
-        agentId,
-        offer,
-      });
-      signal.throwIfAborted();
-      return answer;
-    } catch (cause) {
-      if (signal.aborted) throw signal.reason;
-      const failure = cause as { status?: number | null; message?: string };
-      if (typeof failure?.status === "number") {
-        throw new VoiceOfferError(failure.status);
-      }
-      throw new Error(
-        failure?.message ?? "Could not reach the Amarbot voice peer.",
-        { cause },
-      );
-    }
-  };
-}
-
 function voiceConnectionError(cause: unknown): string {
-  if (cause instanceof VoiceOfferError) {
-    switch (cause.status) {
-      case 404:
-        return "Amarbot could not find this chat on the local daemon.";
-      case 409:
-        return "The Amarbot peer is configured for a different chat or agent.";
-      case 500:
-      case 502:
-      case 503:
-        return "Could not reach the local Amarbot peer. Check that it is running.";
-    }
-  }
   if (cause instanceof DOMException) {
     switch (cause.name) {
       case "NotAllowedError":
@@ -224,7 +195,6 @@ export function AmarbotVoicePanel({
       !answeredRequests.has(request.request_id) &&
       (request.kind === "approval" || request.kind === "input"),
   );
-  const stopRequest = useRef<string | undefined>(undefined);
   // The agent's ACP options as Amarbot wants them. Before a session starts,
   // they preview the options seen last time.
   const [sessionConfig, setSessionConfig] = useState<SessionConfigOption[]>(
@@ -252,12 +222,15 @@ export function AmarbotVoicePanel({
     "idle",
   );
   const [phase, setPhase] = useState<VoicePhase>("ready");
+  const [inputMode, setInputMode] = useState<"push-to-talk" | "hands-free">(
+    "push-to-talk",
+  );
   const [handsFree, setHandsFree] = useState(false);
+  const pushToTalk = inputMode === "push-to-talk";
   const [changingMode, setChangingMode] = useState(false);
   const [recording, setRecording] = useState(false);
+  const talkHold = useRef<number | "space" | undefined>(undefined);
   const [microphoneMuted, setMicrophoneMuted] = useState(false);
-  const [agentCanStop, setAgentCanStop] = useState(false);
-  const [stoppingAgent, setStoppingAgent] = useState(false);
   const [replyReconnecting, setReplyReconnecting] = useState(false);
   const [hasSpeechPlayback, setHasSpeechPlayback] = useState(true);
   const [playingReply, setPlayingReply] = useState(false);
@@ -387,6 +360,7 @@ export function AmarbotVoicePanel({
   }
 
   function disconnect() {
+    talkHold.current = undefined;
     const session = attempt.current;
     attempt.current = null;
     dispose(session);
@@ -396,15 +370,13 @@ export function AmarbotVoicePanel({
     setAnsweredRequests(new Set());
     setStatus("idle");
     setPhase("ready");
+    setInputMode("push-to-talk");
     setHandsFree(false);
     setChangingMode(false);
     setRecording(false);
     setMicrophoneMuted(false);
-    setAgentCanStop(false);
-    setStoppingAgent(false);
     setReplyReconnecting(false);
     setPlayingReply(false);
-    stopRequest.current = undefined;
   }
 
   async function connect() {
@@ -477,10 +449,8 @@ export function AmarbotVoicePanel({
       }
       const connection = await daemonApi.getConnection();
       if (attempt.current !== session) return;
-      // The local WebRTC peer only exists beside a desktop's own daemon.
-      // Elsewhere (web, or desktop on a remote daemon), record each turn in
-      // the browser and run it over the daemon connection.
-      const browserTurns = !isTauri() || connection.remote;
+      // Every client records each turn in the browser and runs it over the
+      // daemon connection, local or remote.
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("This window cannot access a microphone.");
       }
@@ -514,58 +484,69 @@ export function AmarbotVoicePanel({
       session.presence = voicePresence(
         playback,
         audio,
-        async () =>
-          progress(
-            (await daemonApi.getChat(chatId, true, true, {
-              messageLimit: 8,
-            })) as ChatDetail,
-          ),
+        undefined,
         setNotice,
         syncPlaying,
       );
+      let progressTarget: { runId: string; messageId: string } | undefined;
+      session.unsubscribeProgress = subscribeDaemonEvents((event) => {
+        if (attempt.current !== session) return;
+        if (event.type === "sessionStateUpdated") {
+          const { snapshot } = event.payload;
+          if (snapshot.chat_id !== chatId) return;
+          const next =
+            snapshot.run_id &&
+            snapshot.turn?.status === "started" &&
+            !snapshot.pending_requests.length
+              ? {
+                  runId: snapshot.run_id,
+                  messageId: snapshot.turn.user_message_id,
+                }
+              : undefined;
+          if (
+            next?.runId !== progressTarget?.runId ||
+            next?.messageId !== progressTarget?.messageId
+          ) {
+            session.presence?.progress(undefined);
+          }
+          progressTarget = next;
+        } else if (
+          event.type === "voiceProgressUpdated" &&
+          event.payload.chat_id === chatId &&
+          event.payload.run_id === progressTarget?.runId &&
+          event.payload.user_message_id === progressTarget.messageId
+        ) {
+          session.presence?.progress(event.payload.text ?? undefined);
+        }
+      });
       session.presence.ambient(ambient);
       setVoiceChatId(chatId);
       // Start the agent session now so it is configured before the first turn.
       void daemonApi.discoverCommands(chatId, agentId).catch(() => {});
-      const target = new URLSearchParams({
-        chat_id: chatId,
-        agent_id: agentId,
-      });
-      const useRecording =
-        browserTurns || typeof RTCPeerConnection !== "function";
       const options: VoiceConversationOptions = {
-        ...(isTauri()
-          ? { exchangeOffer: desktopOfferExchange(chatId, agentId) }
-          : { offerUrl: `/amarbot/offer?${target}` }),
         microphone,
         signal: session.abort.signal,
-        handsFree: true,
         playback: session.presence.playback,
         // Approvals Amarbot answers itself need no spoken notice.
         announceRequest: (phase) =>
           phase !== "approval_required" ||
           permissionModeRef.current !== "full-agentic",
-        onDisconnect() {
+        onTurnTiming(timing) {
           if (attempt.current !== session) return;
-          disconnect();
-          setError("The voice connection was lost. Start voice to reconnect.");
+          performance.measure(`amarbot:${timing.phase}`, {
+            end: performance.now(),
+            duration: timing.elapsedMs,
+            detail: { turnId: timing.turnId, source: timing.source },
+          });
         },
         onControlError(message) {
           if (attempt.current === session) setError(message);
-        },
-        onInterruptAcknowledgement(event) {
-          if (attempt.current !== session || stopRequest.current !== event.id)
-            return;
-          stopRequest.current = undefined;
-          setStoppingAgent(false);
-          if (!event.accepted)
-            setError("The voice request could not be stopped. Check the chat.");
         },
         onHandsFreeError() {
           if (attempt.current !== session) return;
           setHandsFree(false);
           setError(
-            "Hands-free mode stopped. You can still use the microphone button.",
+            "Hands-free listening stopped. Use the mic to try again.",
           );
         },
         onTurn(event) {
@@ -576,10 +557,7 @@ export function AmarbotVoicePanel({
               setError("");
               setIgnoredSpeech(undefined);
               setPhase("listening");
-              setAgentCanStop(false);
-              setStoppingAgent(false);
               setReplyReconnecting(false);
-              stopRequest.current = undefined;
               break;
             case "transcribing":
               setRecording(false);
@@ -591,11 +569,9 @@ export function AmarbotVoicePanel({
               break;
             case "agent_queued":
             case "agent_queue_paused":
-              setAgentCanStop(!useRecording);
               setPhase(event.phase);
               break;
             case "agent_started":
-              setAgentCanStop(!useRecording);
               setPhase("waiting");
               break;
             case "reply_delta":
@@ -635,83 +611,50 @@ export function AmarbotVoicePanel({
               }
               setPhase("ready");
               setRecording(false);
-              setAgentCanStop(false);
-              setStoppingAgent(false);
               setReplyReconnecting(false);
-              stopRequest.current = undefined;
               break;
           }
         },
       };
-      const conversation = useRecording
-        ? await connectRecordingConversation({
-            ...options,
-            // Prompts are queued under their turn IDs, desktop and web alike.
-            withdraw: (turnId) => withdrawVoiceTurn(chatId, turnId),
-            async submit(
-              turnId,
-              blob,
-              signal,
-              emit,
-              source,
-              interrupting,
-              withdrawEarlier,
-            ) {
-              if (browserTurns) {
-                return runBrowserVoiceTurn({
-                  chatId,
-                  agentId,
-                  audio: blob,
-                  signal,
-                  checkIntent: source === "voice_activity",
-                  interrupting,
-                  requestId: turnId,
-                  withdrawEarlier,
-                  configValues: assignmentsFromOptions(
-                    sessionConfigRef.current,
-                  ),
-                  emit: (event) =>
-                    emit({ ...event, type: "turn", turnId, elapsedMs: 0 }),
-                });
-              }
-              const audio = new Uint8Array(await blob.arrayBuffer());
-              signal.throwIfAborted();
-              const onEvent = new Channel<Omit<VoiceTurnEvent, "type">>();
-              onEvent.onmessage = (event) => {
-                if (!signal.aborted) emit({ ...event, type: "turn" });
-              };
-              const cancel = () => {
-                void invoke("amarbot_cancel_recording", { turnId }).catch(
-                  () => {},
-                );
-              };
-              signal.addEventListener("abort", cancel, { once: true });
-              try {
-                // Send the bytes as the raw IPC body; identifiers travel
-                // as percent-encoded headers beside them.
-                await invoke("amarbot_recording", audio, {
-                  headers: {
-                    "amarbot-chat-id": encodeURIComponent(chatId),
-                    "amarbot-agent-id": encodeURIComponent(agentId),
-                    "amarbot-turn-id": encodeURIComponent(turnId),
-                    "amarbot-source": source,
-                    ...(interrupting ? { "amarbot-interrupting": "1" } : {}),
-                    "amarbot-media-type": encodeURIComponent(blob.type),
-                    "amarbot-channel": encodeURIComponent(onEvent.toJSON()),
-                  },
-                });
-              } catch (error) {
-                throw new Error(
-                  (error as { message?: string })?.message ??
-                    "Amarbot could not submit the recording.",
-                  { cause: error },
-                );
-              } finally {
-                signal.removeEventListener("abort", cancel);
-              }
-            },
-          })
-        : await connectVoiceConversation(options);
+      // A remote daemon only relays audio to the transcription gateway, so
+      // send it there directly and give the daemon just the text.
+      const directTranscription = connection.remote
+        ? createDirectTranscriber(chatId)
+        : undefined;
+      const conversation = await connectRecordingConversation({
+        ...options,
+        // Prompts are queued under their turn IDs, desktop and web alike.
+        withdraw: (turnId) => withdrawVoiceTurn(chatId, turnId),
+        async submit(
+          turnId,
+          blob,
+          signal,
+          emit,
+          source,
+          interrupting,
+          withdrawEarlier,
+          approvalRequestId,
+          playbackContext,
+        ) {
+          // Refresh hints so the next turn sees this exchange.
+          return runBrowserVoiceTurn({
+            chatId,
+            agentId,
+            audio: blob,
+            signal,
+            checkIntent: source === "voice_activity",
+            interrupting,
+            requestId: turnId,
+            approvalRequestId,
+            playbackContext,
+            withdrawEarlier,
+            transcribe: directTranscription?.transcribe,
+            configValues: assignmentsFromOptions(sessionConfigRef.current),
+            emit: (event) =>
+              emit({ ...event, type: "turn", turnId, elapsedMs: 0 }),
+          }).finally(() => directTranscription?.refresh());
+        },
+      });
       session.conversation = conversation;
       if (attempt.current !== session) {
         dispose(session);
@@ -726,46 +669,116 @@ export function AmarbotVoicePanel({
     }
   }
 
-  async function toggleHandsFree() {
+  async function setHandsFreeListening(enabled: boolean) {
     const session = attempt.current;
-    if (!session?.conversation || changingMode) return;
+    if (!session?.conversation || changingMode || enabled === handsFree) return;
     setChangingMode(true);
     setError("");
     try {
-      await session.conversation.setHandsFreeEnabled(!handsFree);
-      if (attempt.current === session) setHandsFree(!handsFree);
+      await session.conversation.setHandsFreeEnabled(enabled);
+      if (attempt.current === session) setHandsFree(enabled);
     } catch {
       if (attempt.current === session)
-        setError("Could not enable hands-free mode.");
+        setError(
+          enabled
+            ? "Could not start hands-free listening."
+            : "Could not pause hands-free listening.",
+        );
     } finally {
       if (attempt.current === session) setChangingMode(false);
     }
   }
 
-  function toggleRecording() {
-    const session = attempt.current;
-    const conversation = session?.conversation;
-    if (!conversation || microphoneMuted) return;
+  function startTalking(owner: number | "space") {
+    const conversation = attempt.current?.conversation;
+    if (
+      !conversation ||
+      microphoneMuted ||
+      !pushToTalk ||
+      changingMode ||
+      talkHold.current !== undefined
+    )
+      return false;
+    talkHold.current = owner;
     setError("");
-    const stopping = recording;
-    setRecording(!stopping);
-    setPhase(stopping ? "transcribing" : "listening");
     try {
-      if (stopping) conversation.finishSpeaking();
-      else conversation.startSpeaking();
+      conversation.startSpeaking();
+      setRecording(true);
+      setPhase("listening");
+      return true;
     } catch {
-      if (attempt.current === session) {
-        setRecording(stopping);
-        setPhase("ready");
-        setError("Could not send microphone controls. Reconnect to Amarbot.");
-      }
+      talkHold.current = undefined;
+      setError("Could not start recording. Reconnect to Amarbot.");
+      return false;
     }
   }
+
+  function releaseTalk(owner: number | "space", cancelled = false) {
+    if (talkHold.current !== owner) return;
+    talkHold.current = undefined;
+    const conversation = attempt.current?.conversation;
+    if (!conversation) return;
+    setRecording(false);
+    setPhase(cancelled ? "ready" : "transcribing");
+    try {
+      if (cancelled) conversation.interruptResponse();
+      else conversation.finishSpeaking();
+    } catch {
+      setPhase("ready");
+      setError("Could not finish recording. Reconnect to Amarbot.");
+    }
+  }
+
+  const talkShortcut = shortcutHint(PUSH_TO_TALK_SHORTCUT.id);
+  const onTalkKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.code !== "Space" && event.key !== " ") return;
+    if (talkHold.current === "space") {
+      event.preventDefault();
+      return;
+    }
+    if (!matchesShortcut(event, PUSH_TO_TALK_SHORTCUT)) return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        (!target.closest("[data-push-to-talk]") &&
+          target.closest(
+            "input, textarea, select, button, a, [role='button'], [role='textbox'], [role='combobox'], [role='menu']",
+          )))
+    )
+      return;
+    if (startTalking("space")) event.preventDefault();
+  });
+  const onTalkKeyUp = useEffectEvent((event: KeyboardEvent) => {
+    const releasedSpace = event.code === "Space" || event.key === " ";
+    const releasedControl = event.key === "Control" && !event.ctrlKey;
+    if (talkHold.current !== "space" || !(releasedSpace || releasedControl))
+      return;
+    event.preventDefault();
+    releaseTalk("space");
+  });
+  const cancelTalkHold = useEffectEvent(() => {
+    const owner = talkHold.current;
+    if (owner !== undefined) releaseTalk(owner, true);
+  });
+
+  useEffect(() => {
+    if (status !== "connected") return;
+    window.addEventListener("keydown", onTalkKeyDown);
+    window.addEventListener("keyup", onTalkKeyUp, true);
+    window.addEventListener("blur", cancelTalkHold);
+    return () => {
+      window.removeEventListener("keydown", onTalkKeyDown);
+      window.removeEventListener("keyup", onTalkKeyUp, true);
+      window.removeEventListener("blur", cancelTalkHold);
+    };
+  }, [status]);
 
   function toggleMicrophoneMuted() {
     const session = attempt.current;
     if (!session?.conversation) return;
     const muted = !microphoneMuted;
+    if (muted) talkHold.current = undefined;
     setMicrophoneMuted(muted);
     session.stream?.getAudioTracks().forEach((track) => {
       track.enabled = !muted;
@@ -778,19 +791,17 @@ export function AmarbotVoicePanel({
   }
 
   function stopVoiceTurn() {
+    talkHold.current = undefined;
     const conversation = attempt.current?.conversation;
     if (!conversation) return;
     setPhase("ready");
     setRecording(false);
-    setAgentCanStop(false);
-    setStoppingAgent(false);
     setReplyReconnecting(false);
-    stopRequest.current = undefined;
     try {
       attempt.current?.presence?.silence();
       conversation.interruptResponse();
     } catch {
-      setError("Could not notify the peer that the voice turn stopped.");
+      setError("Could not stop the voice turn.");
     }
   }
 
@@ -816,25 +827,7 @@ export function AmarbotVoicePanel({
     }
   }
 
-  function stopAgent() {
-    if (stopRequest.current) return;
-    try {
-      attempt.current?.presence?.silence();
-      const id = attempt.current?.conversation?.stopAgent();
-      if (!id) {
-        setAgentCanStop(false);
-        return;
-      }
-      setError("");
-      stopRequest.current = id;
-      setStoppingAgent(true);
-    } catch {
-      setError("Could not send the stop request. Check the chat.");
-    }
-  }
-
   const connected = status === "connected";
-  const queued = phase === "agent_queued" || phase === "agent_queue_paused";
   const personaState: OrbTurn = !connected
     ? status
     : phase === "listening" || recording
@@ -847,15 +840,22 @@ export function AmarbotVoicePanel({
             ? "muted"
             : phase;
   const description = connected
-    ? replyReconnecting
-      ? "Reconnecting to the agent’s reply"
-      : phase === "ready" && playingReply
-        ? "Playing reply"
-        : phase === "ready" && microphoneMuted
-          ? "Microphone muted"
-          : phase === "ready" && handsFree
-            ? "Speak to start a turn"
-            : notice || phaseLabels[phase]
+    ? recording
+      ? "Listening… Release to send"
+      : replyReconnecting
+        ? "Reconnecting to the agent’s reply"
+        : phase === "ready" && playingReply
+          ? "Playing reply"
+          : phase === "ready" && microphoneMuted
+            ? "Microphone muted"
+            : phase === "ready" && handsFree
+              ? "Speak to start a turn"
+              : phase === "ready" && !pushToTalk
+                ? "Hands-free paused"
+                : notice ||
+                  (phase === "ready"
+                    ? `Hold the mic or ${talkShortcut} to talk`
+                    : phaseLabels[phase])
     : status === "connecting"
       ? "Connecting…"
       : `Talk to ${agentName}`;
@@ -885,36 +885,81 @@ export function AmarbotVoicePanel({
     />
   );
 
+  const modeLabel = pushToTalk ? "Push to talk" : "Hands-free";
+  const micLabel = pushToTalk
+    ? recording
+      ? "Release to send"
+      : `Hold to talk (${talkShortcut})`
+    : handsFree
+      ? "Pause hands-free listening"
+      : "Start hands-free listening";
   const inputControls = (
-    <>
+    <ButtonGroup aria-label="Microphone input">
       <TooltipButton
         type="button"
-        size={background ? "sm" : "icon-lg"}
-        aria-label="Hands-free"
-        aria-pressed={handsFree}
-        title={handsFree ? "Turn off hands-free" : "Turn on hands-free"}
-        variant={handsFree ? "default" : "outline"}
-        disabled={changingMode || recording}
-        onClick={() => void toggleHandsFree()}
+        size={background ? "icon" : "icon-lg"}
+        data-push-to-talk={pushToTalk ? "" : undefined}
+        aria-label={micLabel}
+        aria-keyshortcuts={pushToTalk ? "Control+Space" : undefined}
+        aria-pressed={pushToTalk ? recording : handsFree}
+        title={micLabel}
+        variant={recording || handsFree ? "default" : "outline"}
+        disabled={changingMode || (microphoneMuted && !handsFree)}
+        className={cn(pushToTalk && "touch-none select-none")}
+        onClick={() => {
+          if (!pushToTalk) void setHandsFreeListening(!handsFree);
+        }}
+        onPointerDown={(event) => {
+          if (!pushToTalk || event.button !== 0 || !event.isPrimary) return;
+          event.currentTarget.focus();
+          if (startTalking(event.pointerId)) {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            event.preventDefault();
+          }
+        }}
+        onPointerUp={(event) => releaseTalk(event.pointerId)}
+        onPointerCancel={(event) => releaseTalk(event.pointerId, true)}
+        onLostPointerCapture={(event) => releaseTalk(event.pointerId, true)}
+        onContextMenu={(event) => {
+          if (pushToTalk) event.preventDefault();
+        }}
       >
-        <AudioLines />
-        {background && "Hands-free"}
+        {pushToTalk ? <MicVocal /> : <AudioLines />}
       </TooltipButton>
-      {!handsFree && (
-        <TooltipButton
-          type="button"
-          size={background ? "sm" : "icon-lg"}
-          aria-label={recording ? "Send recording" : "Listen"}
-          title={recording ? "Send recording" : "Listen"}
-          variant={recording ? "default" : "outline"}
-          disabled={microphoneMuted || changingMode}
-          onClick={toggleRecording}
-        >
-          {recording ? <SendHorizontal /> : <Mic />}
-          {background && (recording ? "Send" : "Listen")}
-        </TooltipButton>
-      )}
-    </>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size={background ? "sm" : "lg"}
+            aria-label={`Voice input mode: ${modeLabel}`}
+            disabled={changingMode || recording}
+          >
+            {modeLabel}
+            <ChevronDown />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="z-80">
+          <DropdownMenuRadioGroup
+            value={inputMode}
+            onValueChange={(value) => {
+              if (value !== "push-to-talk" && value !== "hands-free") return;
+              setInputMode(value);
+              void setHandsFreeListening(
+                value === "hands-free" && !microphoneMuted,
+              );
+            }}
+          >
+            <DropdownMenuRadioItem value="push-to-talk">
+              Push to talk
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="hands-free">
+              Hands-free
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </ButtonGroup>
   );
   const muteButton = (
     <TooltipButton
@@ -1116,26 +1161,6 @@ export function AmarbotVoicePanel({
                     onClick={stopVoiceTurn}
                   >
                     <Square />
-                  </TooltipButton>
-                )}
-                {agentCanStop && (
-                  <TooltipButton
-                    type="button"
-                    variant="outline"
-                    size="icon-lg"
-                    className="text-destructive hover:text-destructive"
-                    aria-label={queued ? "Cancel prompt" : "Stop agent"}
-                    title={
-                      stoppingAgent
-                        ? "Sending stop…"
-                        : queued
-                          ? "Cancel prompt"
-                          : "Stop agent"
-                    }
-                    disabled={stoppingAgent}
-                    onClick={stopAgent}
-                  >
-                    <OctagonX />
                   </TooltipButton>
                 )}
                 {endButton}

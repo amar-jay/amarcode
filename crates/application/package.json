@@ -9,7 +9,7 @@
     "tsc": "tsc -b",
     "test": "vitest run",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
+    "tauri:dev": "bun ../../scripts/dev-desktop.ts",
     "tauri:build": "tauri build",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

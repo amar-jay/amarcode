@@ -16,6 +16,18 @@ pub struct EventLine {
 #[serde(tag = "type", content = "payload", rename_all = "camelCase")]
 #[ts(tag = "type", content = "payload", rename_all = "camelCase")]
 pub enum EditorEvent {
+    VoiceReplyUpdated {
+        chat_id: String,
+        turn_id: String,
+        /// Cumulative complete sentences so dropped events can be recovered.
+        text: String,
+    },
+    VoiceProgressUpdated {
+        chat_id: String,
+        run_id: String,
+        user_message_id: String,
+        text: Option<String>,
+    },
     SessionStateUpdated {
         snapshot: crate::ChatSessionSnapshot,
     },

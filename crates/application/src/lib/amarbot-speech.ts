@@ -3,7 +3,11 @@ import { speechChunks, type SpeechPlaybackOptions } from "@amarcode/amarbot";
 
 /** Play locally synthesized WAV segments when the Linux webview has no TTS engine. */
 export function createDesktopSpeechPlayback(options: SpeechPlaybackOptions) {
-  const queue: { text: string; onStarted?: () => void }[] = [];
+  const queue: {
+    text: string;
+    onStarted?: () => void;
+    onEnded?: () => void;
+  }[] = [];
   const context = new AudioContext();
   let source: AudioBufferSourceNode | undefined;
   let turn: string | undefined;
@@ -75,6 +79,7 @@ export function createDesktopSpeechPlayback(options: SpeechPlaybackOptions) {
         node.disconnect();
         source = undefined;
         busy = false;
+        item.onEnded?.();
         if (queue.length) void speakNext();
         else setPlaying(false);
       };
@@ -87,23 +92,37 @@ export function createDesktopSpeechPlayback(options: SpeechPlaybackOptions) {
     }
   }
 
-  function enqueue(text: string, id: string, onStarted?: () => void) {
+  function enqueue(
+    text: string,
+    id: string,
+    onStarted?: () => void,
+    onEnded?: () => void,
+  ) {
     if (!text.trim()) return;
     if (turn !== id) {
       stop();
       turn = id;
     }
-    speechChunks(text).forEach((segment, index) =>
-      queue.push({ text: segment, onStarted: index ? undefined : onStarted }),
+    speechChunks(text).forEach((segment, index, chunks) =>
+      queue.push({
+        text: segment,
+        onStarted: index ? undefined : onStarted,
+        onEnded: index === chunks.length - 1 ? onEnded : undefined,
+      }),
     );
     void speakNext();
   }
 
   return {
     enqueue,
-    play(text: string, id: string, onStarted?: () => void) {
+    play(
+      text: string,
+      id: string,
+      onStarted?: () => void,
+      onEnded?: () => void,
+    ) {
       stop();
-      enqueue(text, id, onStarted);
+      enqueue(text, id, onStarted, onEnded);
     },
     stop,
     resume: () => context.resume(),

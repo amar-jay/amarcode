@@ -63,6 +63,29 @@ fn handle_inbound(
             }
             // 2. apply product state + 3. EVENTS
             apply_notification(inner, run_id, chat_id, event, &envelope)?;
+            inner
+                .voice_conversations
+                .observe(chat_id, run_id, &envelope);
+            if crate::service::voice_intent::is_voice_activity(&envelope) {
+                let snapshot = inner
+                    .state
+                    .lock()
+                    .map_err(|_| Error::msg("session lock poisoned"))?
+                    .snapshot(chat_id);
+                if snapshot.run_id.as_deref() == Some(run_id) {
+                    if let Some(turn) = &snapshot.turn {
+                        let _ = inner.events.send(EditorEvent::VoiceProgressUpdated {
+                            chat_id: chat_id.to_owned(),
+                            run_id: run_id.to_owned(),
+                            user_message_id: turn.user_message_id.clone(),
+                            text: inner
+                                .voice_conversations
+                                .progress(&snapshot)
+                                .map(str::to_owned),
+                        });
+                    }
+                }
+            }
         }
         AcpInbound::Request { id, method, params } => {
             let envelope = RpcEnvelope {
@@ -84,6 +107,11 @@ fn handle_inbound(
                 return Ok(());
             }
 
+            if run_owns_chat(inner, run_id, chat_id)? {
+                inner
+                    .voice_conversations
+                    .observe(chat_id, run_id, &envelope);
+            }
             let request_id = new_pending_request_id();
             let pending = PendingAgentRequest {
                 request_id: request_id.clone(),
@@ -694,6 +722,7 @@ mod tests {
             prompt_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             state: std::sync::Mutex::new(std::collections::HashMap::new().into()),
 
+            voice_conversations: Default::default(),
             terminals: Default::default(),
         };
 
@@ -772,6 +801,7 @@ mod tests {
             prompt_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             state: std::sync::Mutex::new(std::collections::HashMap::new().into()),
 
+            voice_conversations: Default::default(),
             terminals: Default::default(),
         };
 
@@ -899,6 +929,7 @@ mod tests {
             prompt_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             state: std::sync::Mutex::new(std::collections::HashMap::new().into()),
 
+            voice_conversations: Default::default(),
             terminals: Default::default(),
         };
 
@@ -1038,6 +1069,7 @@ mod tests {
             events,
             prompt_locks: Mutex::new(HashMap::new()),
 
+            voice_conversations: Default::default(),
             terminals: Default::default(),
             state: Mutex::new(
                 HashMap::from([(

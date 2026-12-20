@@ -79,261 +79,12 @@ try {
   });
   await page.goto(origin);
 
-  const result = await page.evaluate(async () => {
-    const { connectVoiceConversation } = await import("/src/index.ts");
-    const audio = new AudioContext();
-    const raw = await (await fetch("/tests/fixtures/speech.s16le")).arrayBuffer();
-    const pcm = new Int16Array(raw);
-    const speechBuffer = audio.createBuffer(1, pcm.length, 16_000);
-    const channel = speechBuffer.getChannelData(0);
-    for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i]! / 32768;
-
-    const microphone = audio.createMediaStreamDestination();
-    const speech = audio.createBufferSource();
-    speech.buffer = speechBuffer;
-    speech.loop = true;
-    const level = audio.createGain();
-    speech.connect(level).connect(microphone);
-    level.gain.value = 0;
-    speech.start();
-
-    const server = new RTCPeerConnection();
-    const incoming = audio.createAnalyser();
-    const silentMonitor = audio.createGain();
-    silentMonitor.gain.value = 0;
-    incoming.connect(silentMonitor).connect(audio.destination);
-    const events: {
-      type: string;
-      phase?: string;
-      turnId?: string;
-      targetId?: string;
-    }[] = [];
-    const audioSink = new Audio();
-    audioSink.muted = true;
-    let playbackError: unknown;
-    server.ontrack = ({ track }) => {
-      const stream = new MediaStream([track]);
-      audioSink.srcObject = stream;
-      void audioSink.play().catch((error: unknown) => {
-        playbackError = error;
-      });
-      audio.createMediaStreamSource(stream).connect(incoming);
-    };
-    let control: RTCDataChannel | undefined;
-    server.ondatachannel = ({ channel: dc }) => {
-      control = dc;
-      dc.onmessage = ({ data }) => events.push(JSON.parse(data));
-    };
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (input, init) => {
-      if (input !== "/offer") return originalFetch(input, init);
-      await server.setRemoteDescription(JSON.parse(String(init?.body)));
-      const answer = await server.createAnswer();
-      await server.setLocalDescription(answer);
-      if (server.iceGatheringState !== "complete") {
-        await new Promise<void>((resolve) => {
-          function changed() {
-            if (server.iceGatheringState !== "complete") return;
-            server.removeEventListener("icegatheringstatechange", changed);
-            resolve();
-          }
-          server.addEventListener("icegatheringstatechange", changed);
-          changed();
-        });
-      }
-      return Response.json(server.localDescription);
-    };
-
-    const samples = new Float32Array(incoming.fftSize);
-    function signalLevel() {
-      incoming.getFloatTimeDomainData(samples);
-      return Math.sqrt(
-        samples.reduce((sum, sample) => sum + sample * sample, 0) /
-          samples.length,
-      );
-    }
-    function setLevel(value: number) {
-      level.gain.setValueAtTime(value, audio.currentTime);
-    }
-    const nap = (ms: number) =>
-      new Promise<void>((resolve) => setTimeout(resolve, ms));
-    async function until(predicate: () => boolean, label: string) {
-      const deadline = performance.now() + 5000;
-      while (!predicate() && performance.now() < deadline) await nap(20);
-      if (!predicate()) throw new Error(`Timed out waiting for ${label}`);
-    }
-
-    const source = microphone.stream.getAudioTracks()[0];
-    if (!source) throw new Error("Failed to create a synthetic microphone");
-    const abort = new AbortController();
-    let playing = false;
-    const spoken: string[] = [];
-    function play(text: string) {
-      playing = true;
-      spoken.push(text);
-    }
-    try {
-      await audio.resume();
-      const conversation = await connectVoiceConversation({
-        offerUrl: "/offer",
-        microphone: source,
-        handsFree: { bargeIn: true },
-        signal: abort.signal,
-        playback: {
-          play,
-          enqueue: play,
-          stop: () => {
-            playing = false;
-          },
-          isPlaying: () => playing,
-        },
-      });
-      await conversation.setHandsFreeEnabled(true);
-      await nap(200);
-      const idleEvents = events.length;
-
-      setLevel(1);
-      await until(
-        () => events.some((event) => event.phase === "started"),
-        "hands-free speech start",
-      );
-      try {
-        await until(
-          () => signalLevel() > 0.01,
-          "audio RTP at the receiving peer",
-        );
-      } catch (error) {
-        const stats = [...(await server.getStats()).values()].filter(
-          (report) => report.type === "inbound-rtp",
-        );
-        throw new Error(
-          `${error}. Audio sink: ${String(playbackError)}. Receiver stats: ${JSON.stringify(stats)}`,
-        );
-      }
-      const first = events.find((event) => event.phase === "started")?.turnId;
-
-      conversation.setMicrophoneMuted(true);
-      await until(
-        () =>
-          events.some(
-            (event) => event.type === "interrupt" && event.targetId === first,
-          ),
-        "mute interrupt",
-      );
-      await until(() => signalLevel() < 0.002, "silence at the receiving peer");
-      await nap(300);
-      const startsWhileMuted = events.filter(
-        (event) => event.phase === "started",
-      ).length;
-      const mutedLevel = signalLevel();
-
-      conversation.setMicrophoneMuted(false);
-      await until(
-        () => events.filter((event) => event.phase === "started").length === 2,
-        "a new turn after unmuting",
-      );
-      const second = events
-        .filter((event) => event.phase === "started")
-        .at(-1)?.turnId;
-      await nap(300);
-      setLevel(0);
-      await until(
-        () =>
-          events.some(
-            (event) => event.phase === "ended" && event.turnId === second,
-          ),
-        "silence ending the second turn",
-      );
-      if (!control || !second)
-        throw new Error("Reply channel or turn is missing");
-      function sendReply(text: string) {
-        control?.send(
-          JSON.stringify({
-            type: "turn",
-            turnId: second,
-            phase: "reply_delta",
-            elapsedMs: 1,
-            text,
-          }),
-        );
-      }
-      sendReply("I am still working on your request.");
-      await until(() => playing, "reply entering playback");
-      const beforeBargeIn = events.length;
-      setLevel(1);
-      await until(
-        () =>
-          !playing &&
-          events.filter((event) => event.phase === "started").length === 3,
-        "speech interrupting playback and opening a third turn",
-      );
-      sendReply("This superseded reply must stay silent.");
-      await nap(300);
-      const bargeIn = events.slice(beforeBargeIn);
-
-      setLevel(0);
-      await conversation.setHandsFreeEnabled(false);
-      await until(() => signalLevel() < 0.002, "silence before push-to-talk");
-      const starts = () =>
-        events.filter((event) => event.phase === "started").length;
-      const beforeManual = starts();
-      setLevel(1);
-      await nap(250);
-      if (starts() !== beforeManual || signalLevel() > 0.002) {
-        throw new Error("Microphone audio escaped before push-to-talk started");
-      }
-      const manual = conversation.startSpeaking();
-      await until(
-        () =>
-          events.some(
-            (event) => event.phase === "started" && event.turnId === manual,
-          ) && signalLevel() > 0.01,
-        "push-to-talk start and audio at the receiving peer",
-      );
-      await nap(350);
-      conversation.finishSpeaking();
-      await until(
-        () =>
-          events.some(
-            (event) => event.phase === "ended" && event.turnId === manual,
-          ) && signalLevel() < 0.002,
-        "push-to-talk end and silence at the receiving peer",
-      );
-      return {
-        idleEvents,
-        startsWhileMuted,
-        mutedLevel,
-        first,
-        second,
-        bargeIn,
-        spoken,
-      };
-    } finally {
-      abort.abort();
-      source.stop();
-      server.close();
-      audioSink.pause();
-      audioSink.srcObject = null;
-      speech.stop();
-      await audio.close();
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  assert.equal(result.idleEvents, 0);
-  assert.equal(result.startsWhileMuted, 1);
-  assert(result.mutedLevel < 0.002);
-  assert(result.first && result.second && result.first !== result.second);
-  assert.equal(result.bargeIn[0]?.phase, "started");
-  assert.notEqual(result.bargeIn[0]?.turnId, result.second);
-  assert(!result.bargeIn.some((event) => event.type === "interrupt"));
-  assert.deepEqual(result.spoken, ["I am still working on your request."]);
-  console.log("Amarbot browser audio, barge-in, and push-to-talk test passed");
-
   const recorded = await page.evaluate(async () => {
     const { connectRecordingConversation } = await import("/src/index.ts");
     const audio = new AudioContext();
-    const raw = await (await fetch("/tests/fixtures/speech.s16le")).arrayBuffer();
+    const raw = await (
+      await fetch("/tests/fixtures/speech.s16le")
+    ).arrayBuffer();
     const pcm = new Int16Array(raw);
     const speechBuffer = audio.createBuffer(1, pcm.length, 16_000);
     const channel = speechBuffer.getChannelData(0);
@@ -365,14 +116,20 @@ try {
         `Recording transport timed out: ${JSON.stringify(events)}`,
       );
     }
+    const firstAudioMs: number[] = [];
     const conversation = await connectRecordingConversation({
       microphone: source,
       voiceActivity: { bargeIn: true },
       onTurn: (event) => events.push(event),
+      onTurnTiming(timing) {
+        if (timing.phase === "playback_started")
+          firstAudioMs.push(timing.elapsedMs);
+      },
       playback: {
-        play(text) {
+        play(text, _id, started) {
           playing = true;
           spoken.push(text);
+          started?.();
         },
         stop() {
           playing = false;
@@ -409,6 +166,22 @@ try {
     });
     try {
       await audio.resume();
+      gain.gain.value = 1;
+      const mutedTurn = conversation.startSpeaking();
+      await nap(300);
+      conversation.setMicrophoneMuted(true);
+      gain.gain.value = 0;
+      await nap(250);
+      if (
+        uploads.length ||
+        !events.some(
+          (event) =>
+            event.turnId === mutedTurn && event.phase === "interrupted",
+        )
+      )
+        throw new Error("Muting did not discard the in-progress recording");
+      conversation.setMicrophoneMuted(false);
+      events.length = 0;
       await conversation.setHandsFreeEnabled(true);
       await nap(250);
       gain.gain.value = 1;
@@ -419,11 +192,19 @@ try {
       gain.gain.value = 1;
       await until(
         () =>
-          cancelled === 1 &&
+          !playing &&
           events.filter(({ phase }) => phase === "listening").length === 2,
       );
+      const cancelledDuringBargeIn = cancelled;
       conversation.close();
-      return { uploads, cancelled, spoken, playing };
+      return {
+        uploads,
+        cancelledDuringBargeIn,
+        cancelled,
+        spoken,
+        playing,
+        firstAudioMs,
+      };
     } finally {
       conversation.close();
       source.stop();
@@ -434,10 +215,70 @@ try {
   assert.equal(recorded.uploads.length, 1);
   assert.equal(recorded.uploads[0]!.type, "audio/wav");
   assert(recorded.uploads[0]!.bytes > 44);
+  assert.equal(recorded.cancelledDuringBargeIn, 0);
   assert.equal(recorded.cancelled, 1);
+  assert.equal(recorded.firstAudioMs.length, 1);
+  assert(recorded.firstAudioMs[0]! >= 0);
   assert.deepEqual(recorded.spoken, ["Here is the reply."]);
   assert.equal(recorded.playing, false);
   console.log("Amarbot recording transport and barge-in test passed");
+
+  const opus = await page.evaluate(async () => {
+    const { encodeOggOpus } = await import("/src/ogg-opus.ts");
+    const raw = await (
+      await fetch("/tests/fixtures/speech.s16le")
+    ).arrayBuffer();
+    const pcm = new Int16Array(raw);
+    const started = performance.now();
+    const file = await encodeOggOpus(pcm, 16_000);
+    const encodeMs = performance.now() - started;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Chromium's own Ogg demuxer is the round-trip check.
+    const decoded = await new AudioContext().decodeAudioData(
+      bytes.slice().buffer,
+    );
+    // The last page's granule (minus pre-skip) is the stream's duration.
+    let last = bytes.length - 4;
+    while (
+      last > 0 &&
+      String.fromCharCode(...bytes.subarray(last, last + 4)) !== "OggS"
+    )
+      last--;
+    const pages = new DataView(bytes.buffer);
+    const granuleSeconds =
+      (Number(pages.getBigUint64(last + 6, true)) -
+        pages.getUint16(28 + 10, true)) /
+      48_000;
+    return {
+      granuleSeconds,
+      type: file.type,
+      magic: String.fromCharCode(...bytes.subarray(0, 4)),
+      head: String.fromCharCode(...bytes.subarray(28, 36)),
+      bytes: bytes.length,
+      wavBytes: 44 + pcm.length * 2,
+      seconds: pcm.length / 16_000,
+      decodedSeconds: decoded.duration,
+      encodeMs,
+    };
+  });
+  assert.equal(opus.type, "audio/ogg");
+  assert.equal(opus.magic, "OggS");
+  assert.equal(opus.head, "OpusHead");
+  assert(
+    opus.bytes * 5 < opus.wavBytes,
+    `Opus ${opus.bytes} B vs WAV ${opus.wavBytes} B`,
+  );
+  assert(
+    Math.abs(opus.granuleSeconds - opus.seconds) < 0.05,
+    `Ogg duration ${opus.granuleSeconds}s of ${opus.seconds}s`,
+  );
+  assert(
+    Math.abs(opus.decodedSeconds - opus.seconds) < 0.05,
+    `decoded ${opus.decodedSeconds}s of ${opus.seconds}s`,
+  );
+  console.log(
+    `Amarbot Opus encoding test passed (${opus.bytes} B vs ${opus.wavBytes} B WAV, ${opus.seconds.toFixed(2)} s, encoded in ${opus.encodeMs.toFixed(0)} ms)`,
+  );
 } finally {
   await browser.close();
   modules.stop(true);

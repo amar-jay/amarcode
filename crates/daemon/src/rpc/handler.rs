@@ -175,6 +175,16 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
         methods::RESPOND_PERMISSION | methods::RESPOND_INPUT => {
             Ok(DispatchOutcome::Result(respond_agent(app, params).await?))
         }
+        methods::TRANSCRIPTION_HINTS => {
+            let p: crate::protocol::rpc::TranscriptionHintsParams = parse_params(params)?;
+            let vocabulary =
+                tokio::task::block_in_place(|| transcription_vocabulary(app, &p.chat_id));
+            Ok(DispatchOutcome::Result(serde_json::to_value(
+                crate::protocol::rpc::TranscriptionHints {
+                    prompt: crate::service::transcription::vocabulary_prompt(&vocabulary),
+                },
+            )?))
+        }
         methods::TRANSCRIBE_AUDIO => Ok(DispatchOutcome::Result(
             transcribe_audio_rpc(app, params).await?,
         )),
@@ -288,7 +298,13 @@ fn get_chat(app: &App, params: Value) -> Result<Value> {
         }
         let mut value = chat_detail_json(&detail)?;
         value["prompt_queue"] = serde_json::to_value(app.prompt_queue.state(&p.chat_id)?)?;
-        value["session_state"] = serde_json::to_value(app.sessions.session_snapshot(&p.chat_id)?)?;
+        let mut snapshot = app.sessions.session_snapshot(&p.chat_id)?;
+        snapshot.voice_progress = app
+            .sessions
+            .voice_conversations()
+            .progress(&snapshot)
+            .map(str::to_owned);
+        value["session_state"] = serde_json::to_value(snapshot)?;
         value["session_commands"] =
             serde_json::to_value(app.sessions.session_commands(&p.chat_id)?)?;
         to_value(value)
@@ -624,12 +640,38 @@ async fn cancel_subagent(app: &App, params: Value) -> Result<Value> {
     })
 }
 
+/// Whisper output for a long utterance is a few kilobytes; this only
+/// rejects abuse of the text path.
+const MAX_CLIENT_TRANSCRIPT_BYTES: usize = 16 * 1024;
+
+/// Recognition hints from the chat's workspace and its recent messages.
+fn transcription_vocabulary(app: &App, chat_id: &str) -> String {
+    app.chats
+        .get_with_message_page(chat_id, 6, None)
+        .ok()
+        .map(|detail| {
+            let recent: Vec<String> = detail
+                .messages
+                .into_iter()
+                .map(|m| m.message.content)
+                .collect();
+            crate::service::transcription_vocabulary::vocabulary(
+                std::path::Path::new(&detail.chat.workspace_path),
+                &recent,
+            )
+        })
+        .unwrap_or_default()
+}
+
 async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
-    let p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
+    let mut p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
     let intent_chat_id = p.intent_chat_id.clone();
     // The client reports whether a voice reply is playing, held, or paused;
     // whether the agent is busy is read from the chat itself.
-    let speaking = p.interrupting;
+    let playback_context = p.playback_context.clone();
+    let speaking = playback_context
+        .as_ref()
+        .map_or(p.interrupting, |playback| playback.speaking);
     let screen = intent_chat_id.is_some();
     let state_chat_id = intent_chat_id.clone().or_else(|| p.context_chat_id.clone());
     let agent = state_chat_id
@@ -641,29 +683,38 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
         speaking,
         screen,
     };
-    // Hands-free speech is always judged; push-to-talk only over work or a reply.
-    let judged_chat_id = state_chat_id.filter(|_| screen || context.interrupting());
-    let text = tokio::task::block_in_place(|| {
-        let context = p.context_chat_id.as_ref().or(p.intent_chat_id.as_ref());
-        let detail = context.and_then(|id| app.chats.get_with_message_page(id, 6, None).ok());
-        let vocabulary = detail
-            .map(|detail| {
-                let recent: Vec<String> = detail
-                    .messages
-                    .into_iter()
-                    .map(|m| m.message.content)
-                    .collect();
-                crate::service::transcription_vocabulary::vocabulary(
-                    std::path::Path::new(&detail.chat.workspace_path),
-                    &recent,
-                )
-            })
-            .unwrap_or_default();
-        crate::service::transcription::transcribe_audio_with_vocabulary(p, &vocabulary)
-    })?;
+    let judged_chat_id = state_chat_id;
+    let approval = judged_chat_id
+        .as_deref()
+        .zip(p.approval_request_id.as_deref())
+        .and_then(|(chat_id, id)| voice_approval(app, chat_id, id));
+    let approval_requested = p.approval_request_id.is_some();
+    let voice_turn_id = p
+        .voice_turn_id
+        .clone()
+        .filter(|id| !id.is_empty() && id.len() <= 128);
+    // A remote client transcribes with the gateway directly so audio never
+    // crosses the tunnel; it then sends only the text.
+    let text = match p.transcript.take().map(|text| text.trim().to_owned()) {
+        Some(text) if text.is_empty() => return Err(Error::msg("No speech was transcribed.")),
+        Some(text) if text.len() > MAX_CLIENT_TRANSCRIPT_BYTES => {
+            return Err(Error::msg("Transcript is too long."))
+        }
+        Some(text) => text,
+        None => tokio::task::block_in_place(|| {
+            let context = p
+                .context_chat_id
+                .clone()
+                .or_else(|| p.intent_chat_id.clone());
+            let vocabulary = context
+                .map(|id| transcription_vocabulary(app, &id))
+                .unwrap_or_default();
+            crate::service::transcription::transcribe_audio_with_vocabulary(p, &vocabulary)
+        })?,
+    };
     // Judge intent here, beside transcription, so a remote client makes one
     // round trip. Without readable chat history, judge the speech alone.
-    let intent = judged_chat_id.map(|chat_id| {
+    let mut intent = judged_chat_id.as_ref().map(|chat_id| {
         tokio::task::block_in_place(|| {
             let recent: Vec<crate::protocol::Message> = app
                 .chats
@@ -680,9 +731,62 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
                         .collect()
                 })
                 .unwrap_or_default();
-            crate::service::judge_speech(&recent, &text, context)
+            let run_id = app
+                .sessions
+                .session_snapshot(&chat_id)
+                .ok()
+                .and_then(|snapshot| snapshot.run_id);
+            let mut speech = |text: &str| {
+                if let Some(turn_id) = &voice_turn_id {
+                    let _ = app
+                        .events
+                        .send(crate::protocol::EditorEvent::VoiceReplyUpdated {
+                            chat_id: chat_id.clone(),
+                            turn_id: turn_id.clone(),
+                            text: text.to_owned(),
+                        });
+                }
+            };
+            app.sessions.voice_conversations().judge(
+                &chat_id,
+                run_id.as_deref(),
+                &recent,
+                &text,
+                context,
+                approval.as_ref().map(|(_, _, notice)| notice.as_str()),
+                playback_context.as_ref(),
+                (voice_turn_id.is_some() && !approval_requested)
+                    .then_some(&mut speech as &mut dyn FnMut(&str)),
+            )
         })
     });
+    if let Some(decision) = intent.as_mut() {
+        if decision.approve_once || (approval_requested && approval.is_none()) {
+            let approved = decision.approve_once
+                && approval.as_ref().is_some_and(|(id, option, _)| {
+                    judged_chat_id.as_deref().is_some_and(|chat_id| {
+                        voice_approval(app, chat_id, id)
+                            .is_some_and(|(_, current_option, _)| current_option == *option)
+                    }) && tokio::task::block_in_place(|| {
+                        app.sessions.respond_to_agent(
+                            id,
+                            json!({
+                                "outcome": {"outcome": "selected", "optionId": option}
+                            }),
+                        )
+                    })
+                    .is_ok()
+                });
+            decision.approve_once = false;
+            decision.prompt = None;
+            decision.action = None;
+            decision.reply = Some(if approved {
+                "Approved for this request.".into()
+            } else {
+                "I couldn't confirm that approval. Check the pending request in the chat.".into()
+            });
+        }
+    }
     if intent.as_ref().is_some_and(|i| !i.addressed) {
         tracing::info!("hands-free transcript withheld by intent check");
     }
@@ -693,6 +797,41 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
         tracing::info!("voice speech answered by Amarbot");
     }
     to_value(crate::protocol::rpc::TranscribeAudioResult { text, intent })
+}
+
+fn voice_approval(app: &App, chat_id: &str, request_id: &str) -> Option<(String, String, String)> {
+    let snapshot = app.sessions.session_snapshot(chat_id).ok()?;
+    let mut approvals = snapshot
+        .pending_requests
+        .iter()
+        .filter(|request| matches!(request.kind, crate::protocol::SessionRequestKind::Approval));
+    let request = approvals.next()?;
+    if approvals.next().is_some() || request.request_id != request_id {
+        return None;
+    }
+    let pending = app
+        .sessions
+        .pending_requests()
+        .ok()?
+        .into_iter()
+        .find(|pending| {
+            pending.request_id == request_id
+                && pending.chat_id == chat_id
+                && Some(pending.run_id.as_str()) == snapshot.run_id.as_deref()
+        })?;
+    let mut options = pending.params["options"]
+        .as_array()?
+        .iter()
+        .filter(|option| option["kind"] == "allow_once");
+    let option = options.next()?["optionId"].as_str()?.to_owned();
+    if options.next().is_some() || option.is_empty() {
+        return None;
+    }
+    Some((
+        request.request_id.clone(),
+        option,
+        request.spoken_notice.clone()?,
+    ))
 }
 
 /// What the chat's agent is doing, for judging speech. Unreadable state is idle.
@@ -779,4 +918,73 @@ fn parse_params_or_default<T: DeserializeOwned + Default>(params: Value) -> Resu
 
 fn to_value<T: serde::Serialize>(value: T) -> Result<Value> {
     serde_json::to_value(value).map_err(Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn test_app() -> (tempfile::TempDir, App) {
+        let directory = tempfile::tempdir().unwrap();
+        let app = App::new(crate::Config {
+            app_dir: directory.path().to_owned(),
+            db_path: directory.path().join("store.sqlite3"),
+            default_workspace_path: None,
+            transport: crate::config::DaemonTransport::Tcp,
+            daemon_addr: "127.0.0.1:0".into(),
+            acp_registry_source: None,
+            ws_token_file: None,
+            ws_tls_cert: None,
+            ws_tls_key: None,
+            ws_client_ca: None,
+            ws_client_crl: None,
+            e2ee: None,
+            ws_allowed_origins: vec![],
+        })
+        .await
+        .unwrap();
+        (directory, app)
+    }
+
+    fn result(outcome: DispatchOutcome) -> Value {
+        match outcome {
+            DispatchOutcome::Result(value) => value,
+            _ => panic!("expected an RPC result"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_transcript_skips_transcription_and_needs_no_audio() {
+        let (_directory, app) = test_app().await;
+        let reply = dispatch(
+            &app,
+            methods::TRANSCRIBE_AUDIO,
+            json!({ "audio_base64": "", "mime_type": "audio/wav", "transcript": "  Fix the build  " }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result(reply)["text"], "Fix the build");
+        for transcript in [" ".to_owned(), "x".repeat(MAX_CLIENT_TRANSCRIPT_BYTES + 1)] {
+            assert!(dispatch(
+                &app,
+                methods::TRANSCRIBE_AUDIO,
+                json!({ "audio_base64": "", "mime_type": "audio/wav", "transcript": transcript }),
+            )
+            .await
+            .is_err());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transcription_hints_answer_even_without_a_readable_chat() {
+        let (_directory, app) = test_app().await;
+        let reply = dispatch(
+            &app,
+            methods::TRANSCRIPTION_HINTS,
+            json!({ "chat_id": "missing" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result(reply), json!({}));
+    }
 }

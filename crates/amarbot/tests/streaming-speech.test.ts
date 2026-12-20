@@ -96,6 +96,8 @@ test("decodes streamed PCM split on odd byte boundaries", async () => {
   ]);
   const samples = played.flatMap((source) => [...source.buffer!.samples]);
   expect(samples).toEqual([0.5, -0.5, 32767 / 32768]);
+  expect(playback.isPlaying()).toBe(false); // Audio is scheduled but has not started.
+  Object.assign(context, { currentTime: played[0]!.startedAt });
   expect(playback.isPlaying()).toBe(true);
   // Start callbacks fire when the scheduled audio actually begins.
   expect(started).toEqual([]);

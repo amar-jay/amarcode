@@ -1,3 +1,12 @@
+export const PUSH_TO_TALK_SHORTCUT = {
+  id: "push-to-talk",
+  label: "Hold to talk to Amarbot",
+  key: " ",
+  group: "Chat",
+  controlOnly: true,
+  hold: true,
+} as const;
+
 export const APP_SHORTCUTS = [
   { id: "new-chat", label: "New chat", key: "n", group: "Chat" },
   {
@@ -13,6 +22,7 @@ export const APP_SHORTCUTS = [
     key: ".",
     group: "Chat",
   },
+  PUSH_TO_TALK_SHORTCUT,
   { id: "settings", label: "Open settings", key: ",", group: "App" },
   { id: "sidebar", label: "Toggle chat sidebar", key: "b", group: "App" },
   {
@@ -78,8 +88,14 @@ export const APP_SHORTCUTS = [
   },
 ] as const;
 
-export type AppCommand = (typeof APP_SHORTCUTS)[number]["id"];
-type Shortcut = { key: string; mod?: boolean; shift?: boolean };
+type ShortcutEntry = (typeof APP_SHORTCUTS)[number];
+export type AppCommand = Exclude<ShortcutEntry, { hold: true }>["id"];
+type Shortcut = {
+  key: string;
+  mod?: boolean;
+  shift?: boolean;
+  controlOnly?: boolean;
+};
 type KeyEvent = Pick<
   KeyboardEvent,
   | "key"
@@ -103,21 +119,23 @@ export function matchesShortcut(event: KeyEvent, shortcut: Shortcut) {
   const modifier = shortcut.mod !== false;
   return (
     event.key.toLowerCase() === shortcut.key.toLowerCase() &&
-    Boolean(event.ctrlKey || event.metaKey) === modifier &&
-    !(event.ctrlKey && event.metaKey) &&
+    (shortcut.controlOnly
+      ? event.ctrlKey && !event.metaKey
+      : Boolean(event.ctrlKey || event.metaKey) === modifier &&
+        !(event.ctrlKey && event.metaKey)) &&
     event.shiftKey === Boolean(shortcut.shift)
   );
 }
 
-export function shortcutHint(id: AppCommand) {
+export function shortcutHint(id: ShortcutEntry["id"]) {
   const shortcut: Shortcut = APP_SHORTCUTS.find((item) => item.id === id)!;
   const mac =
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/.test(navigator.platform);
   return [
-    shortcut.mod === false ? "" : mac ? "Cmd" : "Ctrl",
+    shortcut.mod === false ? "" : mac && !shortcut.controlOnly ? "Cmd" : "Ctrl",
     shortcut.shift ? "Shift" : "",
-    shortcut.key.toUpperCase(),
+    shortcut.key === " " ? "Space" : shortcut.key.toUpperCase(),
   ]
     .filter(Boolean)
     .join("+");
@@ -173,7 +191,7 @@ export function routeAppShortcut(
   },
 ) {
   const shortcut = APP_SHORTCUTS.find((item) => matchesShortcut(event, item));
-  if (!shortcut) return;
+  if (!shortcut || "hold" in shortcut) return;
   // Reserved app chords must not print, save the page, or reload the webview.
   event.preventDefault();
   if (overlayOpen() && !(shortcut.id === "command-palette" && paletteOpen()))

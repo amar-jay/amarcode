@@ -5,8 +5,7 @@ import {
   voiceContext,
 } from "../src/voice-turn";
 
-// Same cases as pion/voice/reply_test.go and transcript_test.go.
-test("sentence boundaries match the Go peer", () => {
+test("sentence boundaries", () => {
   for (const [text, before] of [
     ["First sentence. Second", "First sentence."],
     [" Second sentence.", " Second sentence."],
@@ -20,7 +19,7 @@ test("sentence boundaries match the Go peer", () => {
   }
 });
 
-test("silence transcripts match the Go peer", async () => {
+test("silence transcripts", () => {
   for (const text of [
     "",
     ".",
@@ -42,34 +41,9 @@ test("silence transcripts match the Go peer", async () => {
   ])
     expect(isSilenceTranscript(text)).toBe(false);
 
-  const go = await Bun.file(
-    new URL("../pion/voice/transcript.go", import.meta.url),
-  ).text();
-  const ts = await Bun.file(
-    new URL("../src/voice-turn.ts", import.meta.url),
-  ).text();
-  const goBlock = /var silenceTranscripts = map\[string\]bool\{([\s\S]*?)\n\}/.exec(go);
-  const tsBlock = /const silenceTranscripts = new Set\(\[([\s\S]*?)\]\);/.exec(ts);
-  expect(goBlock).not.toBeNull();
-  expect(tsBlock).not.toBeNull();
-  const literals = (block: string) =>
-    [...block.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(([literal]) =>
-      JSON.parse(literal),
-    );
-  expect(literals(goBlock![1]!)).toEqual(literals(tsBlock![1]!));
 });
 
-test("voice context matches the Go peer", async () => {
-  const go = await Bun.file(
-    new URL("../pion/voice/transcript.go", import.meta.url),
-  ).text();
-  const declaration =
-    /const voiceContext = ((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)/.exec(go);
-  expect(declaration).not.toBeNull();
-  const parts = [...declaration![1]!.matchAll(/"((?:[^"\\]|\\.)*)"/g)];
-  expect(parts.map(([literal]) => JSON.parse(literal)).join("")).toBe(
-    voiceContext,
-  );
+test("voice context fits the daemon's prompt context limit", () => {
   // The daemon rejects prompt context over 8 KiB.
   expect(new TextEncoder().encode(voiceContext).length).toBeLessThan(8 * 1024);
 });

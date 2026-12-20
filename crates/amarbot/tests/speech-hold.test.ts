@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { createSpeechHold } from "../src/speech-hold";
 
 function fakePlayback() {
-  const queued: { text: string; started?: () => void }[] = [];
+  const queued: { text: string; started?: () => void; ended?: () => void }[] =
+    [];
   let playing = false;
   let stops = 0;
   return {
@@ -13,16 +14,30 @@ function fakePlayback() {
       playing = true;
       queued[index]?.started?.();
     },
+    finish(index: number) {
+      playing = false;
+      queued[index]?.ended?.();
+    },
     idle() {
       playing = false;
     },
     stops: () => stops,
     playback: {
-      play(text: string, _id: string, started?: () => void) {
-        queued.push({ text, started });
+      play(
+        text: string,
+        _id: string,
+        started?: () => void,
+        ended?: () => void,
+      ) {
+        queued.push({ text, started, ended });
       },
-      enqueue(text: string, _id: string, started?: () => void) {
-        queued.push({ text, started });
+      enqueue(
+        text: string,
+        _id: string,
+        started?: () => void,
+        ended?: () => void,
+      ) {
+        queued.push({ text, started, ended });
       },
       stop() {
         stops++;
@@ -151,4 +166,28 @@ test("a new request after barge-in without wait still resumes the reply", () => 
   holding = false;
   expect(hold.apply("prompt")).toBe(false);
   expect(engine.spoken()).toEqual(["Kept."]);
+});
+
+test("reports confirmed playback separately from interrupted and queued speech", () => {
+  const engine = fakePlayback();
+  const hold = createSpeechHold(engine.playback, () => false);
+  hold.say("First sentence.", "a");
+  hold.say("Second sentence.", "a");
+  hold.say("Third sentence.", "a");
+  engine.start(0);
+  engine.finish(0);
+  engine.start(1);
+
+  expect(hold.suspend()).toEqual({
+    speaking: true,
+    completed: "First sentence.",
+    interrupted: "Second sentence.",
+    queued: "Third sentence.",
+  });
+  hold.clear();
+  engine.finish(1); // A stale callback cannot mark an interrupted item complete.
+  expect(hold.suspend()).toMatchObject({
+    speaking: false,
+    completed: "First sentence.",
+  });
 });

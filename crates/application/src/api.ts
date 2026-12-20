@@ -326,6 +326,10 @@ export const daemonApi = {
     nativeInvoke("open_attachment", { chatId, attachmentId, filename }),
   updateChat: (chatId: string, changes: { title: string }): Promise<Chat> =>
     invoke("update_chat", { params: { chat_id: chatId, ...changes } }),
+  transcriptionHints: (
+    params: import("@/generated/protocol").TranscriptionHintsParams,
+  ): Promise<import("@/generated/protocol").TranscriptionHints> =>
+    invoke("transcription_hints", { params }),
   transcribeAudio: (
     audioBase64: string,
     mimeType: string,
@@ -335,6 +339,11 @@ export const daemonApi = {
     contextChatId?: string,
     /** The speech began over agent work or a reply; classify its action. */
     interrupting?: boolean,
+    approvalRequestId?: string,
+    voiceTurnId?: string,
+    playbackContext?: import("@/generated/protocol").VoicePlaybackContext,
+    /** Speech the client already transcribed; the daemon skips transcription. */
+    transcript?: string,
   ): Promise<TranscribeAudioResult> =>
     invoke("transcribe_audio", {
       params: {
@@ -344,6 +353,12 @@ export const daemonApi = {
         ...(intentChatId ? { intent_chat_id: intentChatId } : {}),
         ...(contextChatId ? { context_chat_id: contextChatId } : {}),
         ...(interrupting ? { interrupting: true } : {}),
+        ...(voiceTurnId ? { voice_turn_id: voiceTurnId } : {}),
+        ...(playbackContext ? { playback_context: playbackContext } : {}),
+        ...(transcript !== undefined ? { transcript } : {}),
+        ...(approvalRequestId
+          ? { approval_request_id: approvalRequestId }
+          : {}),
       },
     }),
   deleteChat: (chatId: string): Promise<DeleteChatResult> =>

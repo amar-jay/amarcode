@@ -471,6 +471,7 @@ mod tests {
                 .into(),
             ),
 
+            voice_conversations: Default::default(),
             terminals: Default::default(),
         };
 
@@ -551,6 +552,7 @@ mod append_tests {
             prompt_locks: std::sync::Mutex::new(HashMap::new()),
             state: std::sync::Mutex::new(HashMap::new().into()),
 
+            voice_conversations: Default::default(),
             terminals: Default::default(),
         };
         (inner, "msg-1".to_owned())

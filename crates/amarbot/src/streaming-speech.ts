@@ -1,7 +1,9 @@
-import type { VoiceConversationOptions } from "./conversation";
+import type { VoiceConversationOptions } from "./voice-conversation";
 import { speechChunks } from "./speech-playback";
 
-type Playback = Required<NonNullable<VoiceConversationOptions["playback"]>>;
+type Playback = Required<
+  Omit<NonNullable<VoiceConversationOptions["playback"]>, "narrationContext">
+>;
 
 export interface StreamingSpeechOptions {
   /** OpenAI-compatible speech URL, such as `https://host/v1/audio/speech`. */
@@ -29,7 +31,12 @@ const minimumScheduleSamples = sampleRate / 20;
 /** Headroom between decoding and playback so the first buffer is not clipped. */
 const scheduleLeadSeconds = 0.05;
 
-type Item = { text: string; onStarted?: () => void };
+type Item = {
+  text: string;
+  onStarted?: () => void;
+  onEnded?: () => void;
+  lastSource?: AudioBufferSourceNode;
+};
 
 /**
  * Speak reply chunks with a streaming TTS service. Audio plays as it arrives,
@@ -53,13 +60,20 @@ export function createStreamingSpeechPlayback(
   let usingFallback = false;
   let unavailableUntil = 0;
   let reportedStart = false;
-  const sources = new Set<AudioBufferSourceNode>();
+  const sources = new Map<
+    AudioBufferSourceNode,
+    { start: number; end: number }
+  >();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let nextTime = 0;
   let playing = false;
 
   function streamingPlaying() {
-    return sources.size > 0;
+    if (context.state !== "running") return false;
+    const now = context.currentTime;
+    return [...sources.values()].some(
+      ({ start, end }) => start <= now && now < end,
+    );
   }
 
   function isPlaying() {
@@ -84,7 +98,7 @@ export function createStreamingSpeechPlayback(
     reportedStart = false;
     timers.forEach(clearTimeout);
     timers.clear();
-    for (const source of sources) {
+    for (const source of sources.keys()) {
       source.onended = null;
       try {
         source.stop();
@@ -133,7 +147,9 @@ export function createStreamingSpeechPlayback(
       reportPlaying();
     };
     source.start(startAt);
-    sources.add(source);
+    sources.set(source, { start: startAt, end: nextTime });
+    at(startAt, reportPlaying);
+    item.lastSource = source;
     const onStarted = item.onStarted;
     item.onStarted = undefined;
     const announce = !reportedStart;
@@ -236,7 +252,8 @@ export function createStreamingSpeechPlayback(
     // Let streamed audio finish so the fallback does not talk over it.
     at(nextTime, () => {
       if (current !== generation || !fallback) return;
-      for (const item of items) fallback.enqueue(item.text, id, item.onStarted);
+      for (const item of items)
+        fallback.enqueue(item.text, id, item.onStarted, item.onEnded);
     });
   }
 
@@ -274,6 +291,17 @@ export function createStreamingSpeechPlayback(
           return;
         }
         if (current !== generation) return;
+        const lastSource = item.lastSource;
+        if (item.onEnded && lastSource) {
+          if (!sources.has(lastSource)) item.onEnded();
+          else {
+            const previous = lastSource.onended;
+            lastSource.onended = (event) => {
+              previous?.call(lastSource, event);
+              if (current === generation) item.onEnded?.();
+            };
+          }
+        }
         const next = queue.shift();
         if (next)
           prefetched = {
@@ -286,16 +314,22 @@ export function createStreamingSpeechPlayback(
     }
   }
 
-  function enqueue(text: string, id: string, onStarted?: () => void) {
+  function enqueue(
+    text: string,
+    id: string,
+    onStarted?: () => void,
+    onEnded?: () => void,
+  ) {
     if (!text.trim()) return;
     if (turn !== id) {
       stop();
       turn = id;
       usingFallback = Boolean(fallback) && Date.now() < unavailableUntil;
     }
-    const items = speechChunks(text).map((chunk, index) => ({
+    const items = speechChunks(text).map((chunk, index, chunks) => ({
       text: chunk,
       onStarted: index ? undefined : onStarted,
+      onEnded: index === chunks.length - 1 ? onEnded : undefined,
     }));
     if (usingFallback) {
       handOff(generation, id, items);
@@ -306,9 +340,9 @@ export function createStreamingSpeechPlayback(
   }
 
   return {
-    play(text, id, onStarted) {
+    play(text, id, onStarted, onEnded) {
       stop();
-      enqueue(text, id, onStarted);
+      enqueue(text, id, onStarted, onEnded);
     },
     enqueue,
     stop,

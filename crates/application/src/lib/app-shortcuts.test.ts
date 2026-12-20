@@ -2,6 +2,8 @@ import { expect, test, vi } from "vitest";
 import {
   APP_SHORTCUTS,
   matchesShortcut,
+  PUSH_TO_TALK_SHORTCUT,
+  shortcutHint,
   routeAppShortcut,
   type AppCommand,
 } from "./app-shortcuts";
@@ -127,4 +129,16 @@ test("the command palette uses Mod+K and no longer binds F1", () => {
       matchesShortcut(key("F1", { ctrlKey: false }), item),
     ),
   ).toBe(false);
+});
+
+test("push-to-talk lists Ctrl+Space and leaves hold handling to the voice controls", () => {
+  const event = key(" ");
+  expect(shortcutHint(PUSH_TO_TALK_SHORTCUT.id)).toBe("Ctrl+Space");
+  expect(matchesShortcut(event, PUSH_TO_TALK_SHORTCUT)).toBe(true);
+  expect(matchesShortcut(key(" ", { ctrlKey: false }), PUSH_TO_TALK_SHORTCUT)).toBe(false);
+  expect(matchesShortcut(key(" ", { ctrlKey: false, metaKey: true }), PUSH_TO_TALK_SHORTCUT)).toBe(false);
+  const dispatch = vi.fn();
+  routeAppShortcut(event, () => false, dispatch);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(event.preventDefault).not.toHaveBeenCalled();
 });

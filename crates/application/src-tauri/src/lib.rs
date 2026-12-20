@@ -51,7 +51,6 @@ pub fn run() {
         })
         .manage(daemon::DaemonManager::new())
         .manage(daemon::DaemonClient::new())
-        .manage(amarbot::AmarbotPeer::default())
         .invoke_handler(tauri::generate_handler![
             commands::application::app_check_update,
             commands::application::app_install_update,
@@ -90,6 +89,7 @@ pub fn run() {
             commands::chats::delete_chat,
             commands::sessions::discover_commands,
             commands::sessions::transcribe_audio,
+            commands::sessions::transcription_hints,
             commands::sessions::prompt,
             commands::sessions::enqueue_prompt,
             commands::sessions::update_prompt_queue,
@@ -111,9 +111,6 @@ pub fn run() {
             commands::workspace::read_workspace_file,
             commands::workspace::save_workspace_file,
             commands::events::subscribe_events,
-            amarbot::amarbot_offer,
-            amarbot::amarbot_recording,
-            amarbot::amarbot_cancel_recording,
             amarbot::amarbot_synthesize,
         ])
         .build(tauri::generate_context!())
