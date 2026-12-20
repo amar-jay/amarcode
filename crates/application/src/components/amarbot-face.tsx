@@ -13,7 +13,13 @@ import "./amarbot-face.css";
 const faces = { idle, listening, thinking, speaking, asleep };
 
 /** The animated face, an alternative to the orb with the same states. */
-export function AmarbotFace({ state }: { state: OrbTurn }) {
+export function AmarbotFace({
+  state,
+  className,
+}: {
+  state: OrbTurn;
+  className?: string;
+}) {
   const host = useRef<HTMLSpanElement>(null);
   const motion = orbMotion[state];
   useEffect(() => {
@@ -35,7 +41,7 @@ export function AmarbotFace({ state }: { state: OrbTurn }) {
       ref={host}
       // Remount per state so each loop starts from its first frame.
       key={motion}
-      className="amarbot-face"
+      className={className ? `amarbot-face ${className}` : "amarbot-face"}
       data-state={state}
       data-motion={motion}
       aria-hidden="true"

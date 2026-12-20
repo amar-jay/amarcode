@@ -9,6 +9,13 @@
     transform 0.6s;
 }
 
+.amarbot-face-sidebar {
+  width: 1rem;
+  height: 1rem;
+  color: var(--sidebar-foreground);
+  transform: none;
+}
+
 .amarbot-face > svg {
   display: block;
   width: 100%;

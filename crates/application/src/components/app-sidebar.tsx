@@ -153,12 +153,11 @@ export function AppSidebar({
               <SidebarMenuItem>
                 <SidebarMenuButton
                   aria-label="Amarbot"
-                  className="[&>.amarbot-face]:w-4 [&>.amarbot-face]:scale-125"
                   isActive={voiceOpen}
                   tooltip="Amarbot"
                   onClick={onOpenVoice}
                 >
-                  <AmarbotFace state="idle" />
+                  <AmarbotFace state="idle" className="amarbot-face-sidebar" />
                   <span className="group-data-[collapsible=icon]:hidden">
                     Amarbot
                   </span>
