@@ -573,7 +573,7 @@ async fn create_chat_prompt_store_and_events() {
         .expect("voice message must be persisted before the start event");
     assert_eq!(voice_message.chat_id, chat_id);
     assert_eq!(voice_message.content, "voice prompt");
-    // Context reaches the agent ahead of the request but is never stored.
+    // Context reaches the agent in a separate block from the stored user request.
     let voice_run = voice_turn["run_id"].as_str().expect("voice run id");
     let voice_blocks = {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -612,6 +612,7 @@ async fn create_chat_prompt_store_and_events() {
         .messages(&chat_id)
         .expect("messages")
         .iter()
+        .filter(|message| message.role == amarcode_daemon::protocol::MessageRole::User)
         .all(|message| !message.content.contains("transcribed from speech")));
 
     // Cleanup
