@@ -1,14 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import { speechChunks, type SpeechPlaybackOptions } from "@amarcode/amarbot";
 
-/** Play locally synthesized WAV segments when the Linux webview has no TTS engine. */
-export function createDesktopSpeechPlayback(options: SpeechPlaybackOptions) {
+/**
+ * Play locally synthesized WAV segments when the Linux webview has no TTS
+ * engine. With `audio`, play through its output node in a context the caller
+ * owns and closes.
+ */
+export function createDesktopSpeechPlayback(
+  options: SpeechPlaybackOptions,
+  audio?: { context: AudioContext; output: AudioNode },
+) {
   const queue: {
     text: string;
     onStarted?: () => void;
     onEnded?: () => void;
   }[] = [];
-  const context = new AudioContext();
+  const owned = !audio;
+  const context = audio?.context ?? new AudioContext();
+  const output = audio?.output ?? context.destination;
   let source: AudioBufferSourceNode | undefined;
   let turn: string | undefined;
   let generation = 0;
@@ -73,7 +82,7 @@ export function createDesktopSpeechPlayback(options: SpeechPlaybackOptions) {
         throw new Error("Desktop audio output is suspended.");
       const node = context.createBufferSource();
       node.buffer = buffer;
-      node.connect(context.destination);
+      node.connect(output);
       node.onended = () => {
         if (current !== generation) return;
         node.disconnect();
@@ -128,7 +137,8 @@ export function createDesktopSpeechPlayback(options: SpeechPlaybackOptions) {
     resume: () => context.resume(),
     close() {
       stop();
-      if (context.state !== "closed") void context.close().catch(() => {});
+      if (owned && context.state !== "closed")
+        void context.close().catch(() => {});
     },
     isPlaying: () => playing,
   };

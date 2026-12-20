@@ -310,6 +310,32 @@ test("turn detector hysteresis keeps a turn open above sustainThreshold", () => 
   expect(step(0.1)).toBe("ended");
 });
 
+test("playback keeps counting through its echo tail", () => {
+  const frames = (ms: number) => Math.round(ms / 16);
+  const run = (gapMs: number, bargeIn: boolean) => {
+    const detector = createTurnDetector();
+    let at = 0;
+    const boundaries: string[] = [];
+    const step = (probability: number, playback: boolean) => {
+      const result = detector.observe(probability, at, playback, bargeIn);
+      at += speechFrameSamples;
+      if (result) boundaries.push(result);
+    };
+    for (let i = 0; i < frames(500); i++) step(0.6, true);
+    for (let i = 0; i < frames(gapMs); i++) step(0.1, false);
+    // Echo-like speech right after playback stops, at normal confidence.
+    for (let i = 0; i < frames(160); i++) step(0.7, false);
+    return boundaries;
+  };
+  // Without barge-in, speech inside the hangover cannot open a turn.
+  expect(run(0, false)).toEqual([]);
+  expect(run(200, false)).toEqual([]);
+  // Once the hangover has passed, it opens a turn as usual.
+  expect(run(500, false)).toEqual(["started"]);
+  // With barge-in, the stricter playback bar still applies in the tail.
+  expect(run(0, true)).toEqual([]);
+});
+
 test("TEN VAD instance closes cleanly and returns 0 afterward", async () => {
   const temporary = await loadTenVad();
   expect(temporary.probability(speech.slice(0, speechFrameSamples))).toBeGreaterThanOrEqual(0);

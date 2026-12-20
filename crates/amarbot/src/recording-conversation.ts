@@ -40,9 +40,17 @@ interface RecordingOptions extends Pick<
   | "onTurnTiming"
   | "onControlError"
   | "onHandsFreeError"
+  | "onEchoWarning"
   | "announceRequest"
 > {
   voiceActivity?: VoiceActivityOptions;
+  /**
+   * Capture in the host's audio context, where `reference` carries all of
+   * Amarbot's playback, so capture can see what is being played.
+   */
+  audio?: SpeechInputOptions["audio"];
+  /** Echo cancellation of the referenced playback; see `SpeechInputOptions`. */
+  echoCancellation?: SpeechInputOptions["echoCancellation"];
   /** Creates the speech input; tests replace the Web Audio capture. */
   speechInput?: (
     microphone: MediaStreamTrack,
@@ -86,8 +94,13 @@ export async function connectRecordingConversation(
     options.microphone,
     {
       ...options.voiceActivity,
+      audio: options.audio,
+      echoCancellation: options.echoCancellation,
       onSilentInput: () => {
         if (!closed) options.onControlError?.(silentMicrophoneMessage);
+      },
+      onEchoWarning: (active) => {
+        if (!closed) options.onEchoWarning?.(active);
       },
     },
   );
@@ -488,5 +501,6 @@ export async function connectRecordingConversation(
     stopPlayback,
     interruptResponse,
     close,
+    echo: () => activity.echo,
   };
 }

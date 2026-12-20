@@ -6,8 +6,11 @@ class FakeSource {
   onended: (() => void) | null = null;
   startedAt?: number;
   stopped = false;
+  connectedTo?: unknown;
   constructor(private readonly played: FakeSource[]) {}
-  connect() {}
+  connect(node: unknown) {
+    this.connectedTo = node;
+  }
   disconnect() {}
   start(when: number) {
     this.startedAt = when;
@@ -179,4 +182,23 @@ test("stop aborts in-flight speech and silences scheduled audio", async () => {
   expect(played.every((source) => source.stopped)).toBe(true);
   expect(playback.isPlaying()).toBe(false);
   expect(fallback.stops()).toBeGreaterThan(0);
+});
+
+test("plays into a shared output node and leaves a shared context open", async () => {
+  const { context, played } = fakeContext();
+  let closes = 0;
+  Object.assign(context, { close: async () => void closes++ });
+  const output = { name: "Amarbot output" } as unknown as AudioNode;
+  const playback = createStreamingSpeechPlayback({
+    endpoint: "https://gateway.test/v1/audio/speech",
+    audioContext: context,
+    output,
+    fetch: async () => streamed(pcm(1000, 2000)),
+  });
+  playback.enqueue("Hello.", "turn-1");
+  await tick();
+  expect(played.length).toBeGreaterThan(0);
+  expect(played.every((source) => source.connectedTo === output)).toBe(true);
+  playback.close();
+  expect(closes).toBe(0);
 });

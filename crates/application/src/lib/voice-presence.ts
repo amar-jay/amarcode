@@ -61,10 +61,10 @@ export function progress(detail: ChatDetail) {
 }
 
 // A quiet major chord with a slow swell, generated locally.
-function ambience(context: AudioContext) {
+function ambience(context: AudioContext, output: AudioNode) {
   const volume = context.createGain();
   volume.gain.value = 0;
-  volume.connect(context.destination);
+  volume.connect(output);
   const notes = [196, 246.94, 293.66].map((frequency) => {
     const note = context.createOscillator();
     note.frequency.value = frequency;
@@ -88,6 +88,8 @@ export function voicePresence(
   activity: (() => Promise<string | undefined>) | undefined,
   status: (text: string) => void,
   playingChanged: () => void = () => {},
+  /** Where cues and ambience play; defaults to the speakers. */
+  output: AudioNode | undefined = audio?.destination,
 ) {
   let recovering: AudioBufferSourceNode | undefined;
   let transcribing = false;
@@ -114,7 +116,7 @@ export function voicePresence(
       return;
     const source = audio.createBufferSource();
     source.buffer = buffer;
-    source.connect(audio.destination);
+    source.connect(output ?? audio.destination);
     source.onended = () => {
       source.disconnect();
       if (recovering === source) {
@@ -151,7 +153,7 @@ export function voicePresence(
   }
   function sync() {
     if (enabled && waiting && ambientReady && audio && !engine?.isPlaying()) {
-      fade ??= ambience(audio);
+      fade ??= ambience(audio, output ?? audio.destination);
     } else {
       fade?.();
       fade = undefined;
@@ -183,7 +185,7 @@ export function voicePresence(
     const token = generation;
     engine?.play(
       text,
-      "presence-" + current,
+      `presence-${  current}`,
       () => {
         if (token === generation) speakingNotice = text;
       },

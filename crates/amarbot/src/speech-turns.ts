@@ -4,11 +4,14 @@ export interface VoiceActivityOptions {
   /** Silence after speech that ends a hands-free turn. */
   silenceMs?: number;
   /**
-   * Let speech interrupt a reply while it plays. Without echo cancellation
-   * the microphone hears the reply itself, so this defaults to whether the
-   * microphone reports echo cancellation.
+   * Let speech interrupt a reply while it plays. The microphone hears the
+   * reply itself, and a track that reports echo cancellation may still pass
+   * Amarbot's playback through (WebKitGTK 2.52 does), so the reported
+   * setting is not trusted. `"auto"`, the default, allows it only while
+   * Amarbot's own echo canceller measures the echo of what is playing as
+   * under control; without a playback reference that never happens.
    */
-  bargeIn?: boolean;
+  bargeIn?: boolean | "auto";
 }
 
 const frameMs = (speechFrameSamples / speechSampleRate) * 1000;
@@ -35,6 +38,12 @@ export const speechThreshold = 0.5;
 const sustainThreshold = 0.35;
 /** While a reply plays, only confident speech can interrupt it. */
 const playbackThreshold = 0.8;
+/**
+ * Playback still counts this long after it stops: the last audio reaches the
+ * speakers and returns through the microphone after output latency, input
+ * latency, and room reverb, which together can approach a few hundred ms.
+ */
+export const playbackHangoverMs = 400;
 /** Voiced frames needed to open a turn, and the window they must fall in. */
 const attackFrames = 5;
 const playbackAttackFrames = 12;
@@ -52,8 +61,11 @@ export function createTurnDetector(options: VoiceActivityOptions = {}) {
   if (!Number.isFinite(silenceMs) || silenceMs < 200 || silenceMs > 10_000)
     throw new RangeError("Invalid Amarbot voice activity settings");
   const silenceSamples = msToSamples(silenceMs);
+  const hangoverSamples = msToSamples(playbackHangoverMs);
 
   let active = false;
+  /** End of the last frame observed while playback was active. */
+  let playbackEnd = -Infinity;
   let recent: { voiced: boolean; at: number }[] = [];
   let onset = 0;
   let lastVoiced = 0;
@@ -73,10 +85,12 @@ export function createTurnDetector(options: VoiceActivityOptions = {}) {
     reset() {
       active = false;
       recent = [];
+      playbackEnd = -Infinity;
     },
     /**
      * Observe the frame starting at sample `at`. `playbackActive` raises the
      * bar for opening a turn; `bargeIn` false ignores speech during playback.
+     * Both last `playbackHangoverMs` beyond playback, for its echo tail.
      */
     observe(
       probability: number,
@@ -85,6 +99,8 @@ export function createTurnDetector(options: VoiceActivityOptions = {}) {
       bargeIn = true,
     ): "started" | "ended" | undefined {
       const end = at + speechFrameSamples;
+      if (playbackActive) playbackEnd = end;
+      else playbackActive = end - playbackEnd < hangoverSamples;
       if (active) {
         if (probability >= sustainThreshold) lastVoiced = end;
         if (end - lastVoiced < silenceSamples) return;

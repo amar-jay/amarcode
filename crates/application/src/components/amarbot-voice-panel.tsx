@@ -6,6 +6,11 @@ import {
 import { ambientVoiceAtom } from "@/state/preferences";
 import { voicePresence } from "@/lib/voice-presence";
 import { createDirectTranscriber } from "@/lib/amarbot-direct-transcription";
+import {
+  echoDeviceKey,
+  loadEchoDelay,
+  saveEchoDelay,
+} from "@/lib/amarbot-echo-memory";
 import { createPortal } from "react-dom";
 import { voiceHeaderHostAtom } from "@/state/chat-header";
 import {
@@ -52,25 +57,28 @@ import {
   connectRecordingConversation,
   createBrowserSpeechPlayback,
   createStreamingSpeechPlayback,
+  createVoiceAudio,
   speechCaptureSupported,
   voiceContext,
   type VoiceConversation,
   type VoiceConversationOptions,
   type SpeechPlaybackOptions,
+  type VoiceAudio,
 } from "@amarcode/amarbot";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   AudioLines,
-  ChevronDown,
   Mic,
   MicOff,
   MicVocal,
   Phone,
   PhoneOff,
   Square,
+  TriangleAlert,
   VolumeX,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
 import {
   runBrowserVoiceTurn,
@@ -78,15 +86,9 @@ import {
 } from "@/lib/amarbot-browser-turn";
 import { daemonApi } from "@/api";
 
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { TooltipButton } from "@/components/ui/tooltip-button";
 import {
   Tooltip,
@@ -97,6 +99,9 @@ import { cn } from "@/lib/utils";
 
 /** Amarcode's keyless gateway streams Qwen TTS as 24 kHz PCM. */
 const SPEECH_ENDPOINT = "https://free.amarcode.amarjay.com/v1/audio/speech";
+const ECHO_WARNING_TOAST_ID = "amarbot-echo-warning";
+const ECHO_WARNING_MESSAGE =
+  "Echo detected. Lower your microphone or speaker volume, or use headphones.";
 
 type VoiceAttempt = {
   presence?: ReturnType<typeof voicePresence>;
@@ -106,15 +111,21 @@ type VoiceAttempt = {
   conversation?: VoiceConversation;
   desktopPlayback?: ReturnType<typeof createDesktopSpeechPlayback>;
   speech?: ReturnType<typeof createStreamingSpeechPlayback>;
+  /** Shared by capture and every Web Audio speech engine. */
+  audio?: VoiceAudio;
+  /** Remembers the echo delay measured this session for these devices. */
+  saveEcho?: () => void;
 };
 
 function dispose(attempt: VoiceAttempt | null) {
+  attempt?.saveEcho?.();
   attempt?.unsubscribeProgress?.();
   attempt?.presence?.cancel();
   attempt?.abort.abort();
   attempt?.conversation?.close();
   attempt?.speech?.close();
   attempt?.desktopPlayback?.close();
+  attempt?.audio?.close();
   attempt?.stream?.getTracks().forEach((track) => track.stop());
 }
 
@@ -238,6 +249,12 @@ export function AmarbotVoicePanel({
   /** Hands-free speech judged not meant for the agent, which can still be sent. */
   const [ignoredSpeech, setIgnoredSpeech] = useState<string>();
   const [error, setError] = useState("");
+  const [echoWarning, setEchoWarning] = useState(false);
+  const [echoWarningDismissed, setEchoWarningDismissed] = useState(false);
+  const backgroundRef = useRef(background);
+  useEffect(() => {
+    backgroundRef.current = background;
+  }, [background]);
   const [unsupported] = useState(voiceUnsupportedReason);
   const active = status !== "idle";
   const reportActive = useEffectEvent((value: boolean) =>
@@ -250,6 +267,7 @@ export function AmarbotVoicePanel({
 
   useEffect(
     () => () => {
+      toast.dismiss(ECHO_WARNING_TOAST_ID);
       const session = attempt.current;
       attempt.current = null;
       dispose(session);
@@ -377,6 +395,9 @@ export function AmarbotVoicePanel({
     setMicrophoneMuted(false);
     setReplyReconnecting(false);
     setPlayingReply(false);
+    setEchoWarning(false);
+    setEchoWarningDismissed(false);
+    toast.dismiss(ECHO_WARNING_TOAST_ID);
   }
 
   async function connect() {
@@ -384,6 +405,9 @@ export function AmarbotVoicePanel({
     const session: VoiceAttempt = { abort: new AbortController() };
     attempt.current = session;
     setError("");
+    setEchoWarning(false);
+    setEchoWarningDismissed(false);
+    toast.dismiss(ECHO_WARNING_TOAST_ID);
     setTranscript("");
     setStatus("connecting");
     try {
@@ -408,6 +432,12 @@ export function AmarbotVoicePanel({
           }
         },
       };
+      // One context for capture and all Web Audio playback, created while
+      // Start voice still has the user's activation, so capture sees what
+      // Amarbot plays on the same clock.
+      const audio =
+        typeof AudioContext === "function" ? createVoiceAudio() : undefined;
+      session.audio = audio;
       const hasBrowserSpeech =
         globalThis.speechSynthesis &&
         typeof SpeechSynthesisUtterance === "function";
@@ -415,23 +445,22 @@ export function AmarbotVoicePanel({
         !hasBrowserSpeech &&
         isTauri() &&
         /linux/i.test(navigator.platform) &&
-        typeof AudioContext === "function"
+        audio
       ) {
-        const desktopPlayback = createDesktopSpeechPlayback(playbackOptions);
-        session.desktopPlayback = desktopPlayback;
-        // Unlock audio while Start voice still has the user's activation.
-        void desktopPlayback.resume().catch(() => {});
+        session.desktopPlayback = createDesktopSpeechPlayback(
+          playbackOptions,
+          audio,
+        );
       }
       const fallbackPlayback = hasBrowserSpeech
         ? createBrowserSpeechPlayback(playbackOptions)
         : session.desktopPlayback;
       // Prefer streamed Qwen speech from the gateway. Local engines take over
       // whenever the service is unreachable or fails.
-      const audio =
-        typeof AudioContext === "function" ? new AudioContext() : undefined;
       const playback = audio
         ? createStreamingSpeechPlayback({
-            audioContext: audio,
+            audioContext: audio.context,
+            output: audio.output,
             endpoint: SPEECH_ENDPOINT,
             fallback: fallbackPlayback,
             onPlayingChange: syncPlaying,
@@ -444,8 +473,6 @@ export function AmarbotVoicePanel({
         session.speech = playback as ReturnType<
           typeof createStreamingSpeechPlayback
         >;
-        // Unlock audio while Start voice still has the user's activation.
-        void session.speech.resume().catch(() => {});
       }
       const connection = await daemonApi.getConnection();
       if (attempt.current !== session) return;
@@ -458,7 +485,9 @@ export function AmarbotVoicePanel({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          // Keep microphone gain fixed: AGC shifts gain between silence and
+          // playback, making the echo path non-stationary for the canceller.
+          autoGainControl: false,
         },
       });
       session.stream = stream;
@@ -478,15 +507,20 @@ export function AmarbotVoicePanel({
         },
         { once: true },
       );
+      // Start echo cancellation from the delay measured last time on this
+      // microphone and speaker; it is measured again either way.
+      const echoKey = await echoDeviceKey(microphone);
+      const initialDelayMs = loadEchoDelay(echoKey);
 
       const chatId = await createVoiceChat();
       if (attempt.current !== session) return;
       session.presence = voicePresence(
         playback,
-        audio,
+        audio?.context,
         undefined,
         setNotice,
         syncPlaying,
+        audio?.output,
       );
       let progressTarget: { runId: string; messageId: string } | undefined;
       session.unsubscribeProgress = subscribeDaemonEvents((event) => {
@@ -548,6 +582,22 @@ export function AmarbotVoicePanel({
           setError(
             "Hands-free listening stopped. Use the mic to try again.",
           );
+        },
+        onEchoWarning(active) {
+          if (attempt.current !== session) return;
+          setEchoWarning(active);
+          if (active) {
+            if (backgroundRef.current) {
+              toast.warning("Echo detected", {
+                id: ECHO_WARNING_TOAST_ID,
+                description:
+                  "Lower your microphone or speaker volume, or use headphones.",
+              });
+            }
+          } else {
+            setEchoWarningDismissed(false);
+            toast.dismiss(ECHO_WARNING_TOAST_ID);
+          }
         },
         onTurn(event) {
           if (attempt.current !== session) return;
@@ -623,6 +673,10 @@ export function AmarbotVoicePanel({
         : undefined;
       const conversation = await connectRecordingConversation({
         ...options,
+        audio: audio?.capture,
+        ...(initialDelayMs === undefined
+          ? {}
+          : { echoCancellation: { initialDelayMs } }),
         // Prompts are queued under their turn IDs, desktop and web alike.
         withdraw: (turnId) => withdrawVoiceTurn(chatId, turnId),
         async submit(
@@ -656,6 +710,11 @@ export function AmarbotVoicePanel({
         },
       });
       session.conversation = conversation;
+      session.saveEcho = () => {
+        const echo = conversation.echo?.();
+        if (echo?.stats.delayMeasured && echo.delayMs !== undefined)
+          saveEchoDelay(echoKey, echo.delayMs);
+      };
       if (attempt.current !== session) {
         dispose(session);
         return;
@@ -854,11 +913,29 @@ export function AmarbotVoicePanel({
                 ? "Hands-free paused"
                 : notice ||
                   (phase === "ready"
-                    ? `Hold the mic or ${talkShortcut} to talk`
+                    ? "Hold the mic to talk"
                     : phaseLabels[phase])
     : status === "connecting"
       ? "Connecting…"
       : `Talk to ${agentName}`;
+
+  // The talk hint names the keyboard shortcut, which mobile devices don't have.
+  const talkHintActive =
+    connected &&
+    pushToTalk &&
+    phase === "ready" &&
+    !playingReply &&
+    !replyReconnecting &&
+    !microphoneMuted &&
+    !notice;
+  const talkHint = (
+    <>
+      <span className="sm:hidden">Hold the mic to talk</span>
+      <span className="hidden sm:inline">
+        Hold the mic or {talkShortcut} to talk
+      </span>
+    </>
+  );
 
   const pendingCard = pendingRequest && (
     <PendingAgentRequestCard
@@ -885,7 +962,6 @@ export function AmarbotVoicePanel({
     />
   );
 
-  const modeLabel = pushToTalk ? "Push to talk" : "Hands-free";
   const micLabel = pushToTalk
     ? recording
       ? "Release to send"
@@ -893,73 +969,79 @@ export function AmarbotVoicePanel({
     : handsFree
       ? "Pause hands-free listening"
       : "Start hands-free listening";
-  const inputControls = (
-    <ButtonGroup aria-label="Microphone input">
-      <TooltipButton
+  function selectInputMode(mode: "push-to-talk" | "hands-free") {
+    setInputMode(mode);
+    void setHandsFreeListening(mode === "hands-free" && !microphoneMuted);
+  }
+  const modeButtons = (
+    <ButtonGroup aria-label="Voice input mode" className="shrink-0">
+      <Button
         type="button"
-        size={background ? "icon" : "icon-lg"}
-        data-push-to-talk={pushToTalk ? "" : undefined}
-        aria-label={micLabel}
-        aria-keyshortcuts={pushToTalk ? "Control+Space" : undefined}
-        aria-pressed={pushToTalk ? recording : handsFree}
-        title={micLabel}
-        variant={recording || handsFree ? "default" : "outline"}
-        disabled={changingMode || (microphoneMuted && !handsFree)}
-        className={cn(pushToTalk && "touch-none select-none")}
-        onClick={() => {
-          if (!pushToTalk) void setHandsFreeListening(!handsFree);
-        }}
-        onPointerDown={(event) => {
-          if (!pushToTalk || event.button !== 0 || !event.isPrimary) return;
-          event.currentTarget.focus();
-          if (startTalking(event.pointerId)) {
-            event.currentTarget.setPointerCapture(event.pointerId);
-            event.preventDefault();
-          }
-        }}
-        onPointerUp={(event) => releaseTalk(event.pointerId)}
-        onPointerCancel={(event) => releaseTalk(event.pointerId, true)}
-        onLostPointerCapture={(event) => releaseTalk(event.pointerId, true)}
-        onContextMenu={(event) => {
-          if (pushToTalk) event.preventDefault();
-        }}
+        size={background ? "sm" : "lg"}
+        variant={pushToTalk ? "default" : "outline"}
+        aria-pressed={pushToTalk}
+        disabled={changingMode || recording}
+        className={cn(
+          background
+            ? "h-7 px-2"
+            : "h-7 px-1.5 text-[10px] sm:h-8 sm:px-2 sm:text-xs",
+        )}
+        onClick={() => selectInputMode("push-to-talk")}
       >
-        {pushToTalk ? <MicVocal /> : <AudioLines />}
-      </TooltipButton>
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="outline"
-            size={background ? "sm" : "lg"}
-            aria-label={`Voice input mode: ${modeLabel}`}
-            disabled={changingMode || recording}
-          >
-            {modeLabel}
-            <ChevronDown />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="z-80">
-          <DropdownMenuRadioGroup
-            value={inputMode}
-            onValueChange={(value) => {
-              if (value !== "push-to-talk" && value !== "hands-free") return;
-              setInputMode(value);
-              void setHandsFreeListening(
-                value === "hands-free" && !microphoneMuted,
-              );
-            }}
-          >
-            <DropdownMenuRadioItem value="push-to-talk">
-              Push to talk
-            </DropdownMenuRadioItem>
-            <DropdownMenuRadioItem value="hands-free">
-              Hands-free
-            </DropdownMenuRadioItem>
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        Push to talk
+      </Button>
+      <Button
+        type="button"
+        size={background ? "sm" : "lg"}
+        variant={!pushToTalk ? "default" : "outline"}
+        aria-pressed={!pushToTalk}
+        disabled={changingMode || recording}
+        className={cn(
+          background
+            ? "h-7 px-2"
+            : "h-7 px-1.5 text-[10px] sm:h-8 sm:px-2 sm:text-xs",
+        )}
+        onClick={() => selectInputMode("hands-free")}
+      >
+        Hands-free
+      </Button>
     </ButtonGroup>
+  );
+  const inputButton = (
+    <TooltipButton
+      type="button"
+      size={background ? "icon" : "icon-lg"}
+      data-push-to-talk={pushToTalk ? "" : undefined}
+      aria-label={micLabel}
+      aria-keyshortcuts={pushToTalk ? "Control+Space" : undefined}
+      aria-pressed={pushToTalk ? recording : handsFree}
+      title={micLabel}
+      variant={recording || handsFree ? "default" : "outline"}
+      disabled={changingMode || (microphoneMuted && !handsFree)}
+      className={cn(
+        background ? "size-7" : "size-7 sm:size-8",
+        pushToTalk && "touch-none select-none",
+      )}
+      onClick={() => {
+        if (!pushToTalk) void setHandsFreeListening(!handsFree);
+      }}
+      onPointerDown={(event) => {
+        if (!pushToTalk || event.button !== 0 || !event.isPrimary) return;
+        event.currentTarget.focus();
+        if (startTalking(event.pointerId)) {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          event.preventDefault();
+        }
+      }}
+      onPointerUp={(event) => releaseTalk(event.pointerId)}
+      onPointerCancel={(event) => releaseTalk(event.pointerId, true)}
+      onLostPointerCapture={(event) => releaseTalk(event.pointerId, true)}
+      onContextMenu={(event) => {
+        if (pushToTalk) event.preventDefault();
+      }}
+    >
+      {pushToTalk ? <MicVocal /> : <AudioLines />}
+    </TooltipButton>
   );
   const muteButton = (
     <TooltipButton
@@ -969,6 +1051,7 @@ export function AmarbotVoicePanel({
       aria-label={microphoneMuted ? "Unmute microphone" : "Mute microphone"}
       aria-pressed={microphoneMuted}
       title={microphoneMuted ? "Unmute microphone" : "Mute microphone"}
+      className={background ? "size-7" : "size-7 sm:size-8"}
       onClick={toggleMicrophoneMuted}
     >
       {microphoneMuted ? <MicOff /> : <Mic />}
@@ -982,10 +1065,38 @@ export function AmarbotVoicePanel({
       aria-label="End voice"
       title="End voice"
       onClick={disconnect}
-      className="text-destructive hover:text-destructive"
+      className={cn(
+        "text-destructive hover:text-destructive",
+        background ? "size-7" : "size-7 sm:size-8",
+      )}
     >
       <PhoneOff />
     </TooltipButton>
+  );
+
+  const showEchoWarning = connected && echoWarning && !echoWarningDismissed;
+  const echoWarningAlert = showEchoWarning && (
+    <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400">
+      <TriangleAlert />
+      <AlertDescription className="pr-6 text-amber-900/90 dark:text-amber-200/90">
+        {ECHO_WARNING_MESSAGE}
+      </AlertDescription>
+      <AlertAction>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Dismiss echo warning"
+          title="Dismiss"
+          onClick={() => {
+            setEchoWarningDismissed(true);
+            toast.dismiss(ECHO_WARNING_TOAST_ID);
+          }}
+        >
+          <X />
+        </Button>
+      </AlertAction>
+    </Alert>
   );
 
   if (background) {
@@ -1004,6 +1115,8 @@ export function AmarbotVoicePanel({
             <AmarbotAvatar state={personaState} />
             {error || pendingRequest ? (
               <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive ring-2 ring-sidebar" />
+            ) : showEchoWarning ? (
+              <span className="absolute top-1 right-1 size-2 rounded-full bg-amber-500 ring-2 ring-sidebar" />
             ) : (
               microphoneMuted && (
                 <MicOff className="absolute right-0.5 bottom-0.5 size-3.5 rounded-full bg-sidebar p-px" />
@@ -1044,15 +1157,26 @@ export function AmarbotVoicePanel({
             <div
               role="group"
               aria-label="Voice controls"
-              className="flex flex-wrap items-center gap-1.5"
+              className="flex min-w-0 items-center justify-between gap-2"
             >
-              {inputControls}
-              <ButtonGroup className="ml-auto">
+              {modeButtons}
+              <ButtonGroup aria-label="Microphone and connection controls">
+                {inputButton}
                 {muteButton}
                 {endButton}
               </ButtonGroup>
             </div>
           )}
+          {echoWarningAlert}
+          {connected &&
+            pushToTalk &&
+            phase === "ready" &&
+            !microphoneMuted &&
+            !notice && (
+              <p className="hidden text-center text-[11px] text-muted-foreground sm:block">
+                Hold the mic or {talkShortcut} to talk
+              </p>
+            )}
         </PopoverContent>
       </Popover>,
       voiceHost,
@@ -1074,7 +1198,7 @@ export function AmarbotVoicePanel({
           role="status"
           className="max-w-full text-balance text-base font-medium [overflow-wrap:anywhere]"
         >
-          {description}
+          {talkHintActive ? talkHint : description}
         </p>
         {error ? (
           <p role="alert" className="text-xs text-destructive">
@@ -1114,9 +1238,9 @@ export function AmarbotVoicePanel({
           )
         )}
       </div>
-      <div className="flex max-w-full flex-col items-center gap-1 rounded-lg border bg-input/20 p-1.5 dark:bg-input/30">
+      <div className="flex w-full min-w-0 max-w-full flex-col items-center gap-1 rounded-lg border bg-input/20 p-1.5 dark:bg-input/30">
         {selectors}
-        <div className="flex w-full min-w-0 items-center justify-between gap-2 border-t pt-1.5">
+        <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 border-t pt-1.5 sm:flex sm:justify-between sm:gap-2">
           <AmarbotSessionOptions
             options={sessionConfig}
             permissionMode={permissionMode}
@@ -1126,14 +1250,15 @@ export function AmarbotVoicePanel({
             }
             onPermissionModeChange={changePermissionMode}
           />
+          {connected && modeButtons}
           <div
             role="group"
-            aria-label="Voice controls"
-            className="flex max-w-full flex-wrap items-center justify-center gap-1.5"
+            aria-label="Microphone, speaker, and connection controls"
+            className="col-span-2 flex min-w-0 justify-end sm:col-auto"
           >
             {connected ? (
-              <>
-                {inputControls}
+              <ButtonGroup className="max-w-full">
+                {inputButton}
                 {muteButton}
                 {hasSpeechPlayback && (
                   <TooltipButton
@@ -1143,6 +1268,7 @@ export function AmarbotVoicePanel({
                     aria-label="Silence reply"
                     title="Silence reply"
                     disabled={!playingReply && phase !== "waiting"}
+                    className="size-7 sm:size-8"
                     onClick={() => {
                       attempt.current?.presence?.silence();
                       attempt.current?.conversation?.stopPlayback();
@@ -1158,13 +1284,14 @@ export function AmarbotVoicePanel({
                     size="icon-lg"
                     aria-label="Stop voice turn"
                     title="Stop voice turn"
+                    className="size-7 sm:size-8"
                     onClick={stopVoiceTurn}
                   >
                     <Square />
                   </TooltipButton>
                 )}
                 {endButton}
-              </>
+              </ButtonGroup>
             ) : status === "connecting" ? (
               <TooltipButton
                 type="button"
@@ -1201,6 +1328,7 @@ export function AmarbotVoicePanel({
           </div>
         </div>
       </div>
+      {echoWarningAlert}
       {pendingCard && <div className="w-full">{pendingCard}</div>}
     </section>
   );

@@ -1,5 +1,10 @@
 import type { SpeechSource } from "./protocol";
 import {
+  createEchoCanceller,
+  type EchoCanceller,
+  type EchoCancellerStats,
+} from "./echo-canceller";
+import {
   createTurnDetector,
   msToSamples,
   speechMarginMs,
@@ -27,7 +32,21 @@ export interface SpeechTurn {
   stop(): SpeechTurnResult;
 }
 
+/** What the echo canceller knows, while capture has a playback reference. */
+export interface EchoStatus {
+  /** Echo of what is playing is measured as under control. */
+  readonly controlled: boolean;
+  /** Barge-in is allowed now: controlled, and playback is referenced. */
+  readonly bargeIn: boolean;
+  /** Echo has remained uncontrolled long enough to advise lowering mic or speaker volume. */
+  readonly echoWarning: boolean;
+  readonly delayMs: number | undefined;
+  readonly stats: EchoCancellerStats;
+}
+
 export interface SpeechInput {
+  /** Present once capture has seen a playback reference. */
+  readonly echo?: EchoStatus;
   /** The microphone delayed by `delayMs`, for streaming transports. */
   readonly outgoing?: MediaStreamTrack;
   readonly delayMs: number;
@@ -55,6 +74,33 @@ export interface SpeechInputOptions extends VoiceActivityOptions {
   model?: () => Promise<SpeechModel>;
   /** The microphone has sent only digital silence for a while. */
   onSilentInput?: () => void;
+  /** Fires when sustained uncontrolled echo appears or clears. */
+  onEchoWarning?: (active: boolean) => void;
+  /**
+   * Every captured frame and its speech probability, for diagnostics, with
+   * the playback reference for the same frame when one is connected.
+   */
+  onFrame?: (
+    samples: Int16Array,
+    probability: number,
+    reference?: Int16Array,
+    /** Barge-in would be allowed for this frame (see `bargeIn: "auto"`). */
+    echoControlled?: boolean,
+    /** The delayed playback reference is still carrying audio in this frame. */
+    referencePlaying?: boolean,
+  ) => void;
+  /**
+   * Cancel the echo of playback seen on the `audio.reference` input before
+   * speech detection and recording. On by default whenever there is a
+   * reference; `initialDelayMs` starts from a delay learned earlier.
+   */
+  echoCancellation?: false | { initialDelayMs?: number };
+  /**
+   * Capture in this audio context instead of a new one; the caller owns and
+   * closes it. `reference` is the node all of Amarbot's playback passes
+   * through on its way to the speakers, so capture sees what is playing.
+   */
+  audio?: { context: AudioContext; reference?: AudioNode };
 }
 
 /** Streaming transports send audio this far behind the microphone. */
@@ -69,6 +115,18 @@ const silentInputMs = 1_500;
  * it from a URL rather than a blob keeps it within `script-src 'self'`.
  */
 const captureModule = new URL("./speech-capture-worklet.js", import.meta.url);
+/** Each context loads the worklet once; registering it twice would throw. */
+const loadedModules = new WeakMap<AudioContext, Promise<void>>();
+
+function loadCaptureModule(context: AudioContext): Promise<void> {
+  let loading = loadedModules.get(context);
+  if (!loading) {
+    loading = context.audioWorklet.addModule(captureModule.href);
+    loadedModules.set(context, loading);
+    loading.catch(() => loadedModules.delete(context));
+  }
+  return loading;
+}
 
 /** Whether this window can run Amarbot's speech capture. */
 export function speechCaptureSupported(): boolean {
@@ -117,9 +175,17 @@ type TurnState = { start: number; open: boolean };
  */
 export function createSpeechTrack(
   model: Pick<SpeechModel, "probability">,
-  options: VoiceActivityOptions & { onSilentInput?: () => void } = {},
+  options: VoiceActivityOptions &
+    Pick<
+      SpeechInputOptions,
+      "onSilentInput" | "onEchoWarning" | "onFrame" | "echoCancellation"
+    > = {},
 ) {
   const detector = createTurnDetector(options);
+  let canceller: EchoCanceller | undefined;
+  let lastEchoWarning = false;
+  const echoBargeIn = () =>
+    canceller !== undefined && canceller.controlled && canceller.referenceRecent;
   const margin = msToSamples(speechMarginMs);
   const frames: Frame[] = [];
   const turns = new Set<TurnState>();
@@ -132,7 +198,7 @@ export function createSpeechTrack(
     | {
         onBoundary: (phase: "started" | "ended") => void;
         playbackActive: () => boolean;
-        bargeIn: boolean;
+        bargeIn: boolean | "auto";
       }
     | undefined;
 
@@ -147,14 +213,54 @@ export function createSpeechTrack(
     get position() {
       return position;
     },
-    push(samples: Int16Array) {
+    get echo(): EchoStatus | undefined {
+      const current = canceller;
+      if (!current) return undefined;
+      return {
+        controlled: current.controlled,
+        bargeIn: echoBargeIn(),
+        echoWarning: current.echoWarning,
+        delayMs: current.delayMs,
+        stats: current.stats,
+      };
+    },
+    push(microphone: Int16Array, reference?: Int16Array) {
       const at = position;
-      position += samples.length;
+      position += microphone.length;
+      if (reference && options.echoCancellation !== false)
+        canceller ??= createEchoCanceller({
+          frameSize: microphone.length,
+          ...(options.echoCancellation?.initialDelayMs !== undefined
+            ? { initialDelayMs: options.echoCancellation.initialDelayMs }
+            : {}),
+        });
+      // Speech detection and recordings use the cancelled signal; the
+      // dead-microphone check below uses what the microphone sent.
+      // An open turn means the user is talking, not echo.
+      const userSpeaking = turns.size > 0 || detector.active;
+      const samples =
+        reference && canceller
+          ? canceller.process(microphone, reference, userSpeaking).slice()
+          : microphone;
+      if (canceller) {
+        const warning = canceller.echoWarning;
+        if (warning !== lastEchoWarning) {
+          lastEchoWarning = warning;
+          options.onEchoWarning?.(warning);
+        }
+      }
       const probability = model.probability(samples);
       frames.push({ at, samples, probability });
       prune();
+      options.onFrame?.(
+        samples,
+        probability,
+        reference,
+        echoBargeIn(),
+        canceller?.referencePlaying ?? false,
+      );
 
-      const silent = samples.every((sample) => sample === 0);
+      const silent = microphone.every((sample) => sample === 0);
       silentSamples = silent ? silentSamples + samples.length : 0;
       if (!silent) reportedSilence = false;
       if (
@@ -170,8 +276,8 @@ export function createSpeechTrack(
       const boundary = detector.observe(
         probability,
         at,
-        listening.playbackActive(),
-        listening.bargeIn,
+        listening.playbackActive() || Boolean(canceller?.referencePlaying),
+        listening.bargeIn === "auto" ? echoBargeIn() : listening.bargeIn,
       );
       if (boundary === "started") pendingOnset = detector.onset;
       else if (boundary === "ended") pendingOnset = undefined;
@@ -180,7 +286,7 @@ export function createSpeechTrack(
     listen(
       onBoundary: (phase: "started" | "ended") => void,
       playbackActive: () => boolean,
-      bargeIn: boolean,
+      bargeIn: boolean | "auto",
     ) {
       detector.reset();
       pendingOnset = undefined;
@@ -270,7 +376,9 @@ export async function createSpeechInput(
   if (!speechCaptureSupported())
     throw new Error("This window cannot run Amarbot's speech detection.");
   const modelLoading = (options.model ?? loadTenVad)();
-  const context = new AudioContext();
+  const owned = !options.audio;
+  const context = options.audio?.context ?? new AudioContext();
+  const reference = options.audio?.reference;
   // Unlock audio while Start voice may still have user activation, without
   // blocking setup if the window policy defers resume until Talk or Hands-free.
   void context.resume().catch(() => {});
@@ -282,21 +390,23 @@ export async function createSpeechInput(
     const input = context.createGain();
     source.connect(input);
 
-    await context.audioWorklet.addModule(captureModule.href);
+    await loadCaptureModule(context);
     model = await modelLoading;
     const capture = new AudioWorkletNode(context, "amarbot-speech-capture", {
-      numberOfInputs: 1,
+      numberOfInputs: reference ? 2 : 1,
       numberOfOutputs: 1,
       outputChannelCount: [1],
       processorOptions: {
         targetRate: model.sampleRate,
         frameSamples: model.frameSamples,
+        reference: Boolean(reference),
       },
     });
     // Render the capture node so engines keep pulling microphone samples.
     const sink = context.createGain();
     sink.gain.value = 0;
     input.connect(capture).connect(sink).connect(context.destination);
+    reference?.connect(capture, 0, 1);
 
     let outgoing: MediaStreamTrack | undefined;
     let destination: MediaStreamAudioDestinationNode | undefined;
@@ -318,13 +428,23 @@ export async function createSpeechInput(
     const loaded = model;
     const track = createSpeechTrack(loaded, options);
     let muted = false;
+    const frameSamples = loaded.frameSamples;
     capture.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-      if (!muted) track.push(new Int16Array(data));
+      if (muted) return;
+      const samples = new Int16Array(data);
+      if (reference)
+        track.push(
+          samples.subarray(0, frameSamples),
+          samples.subarray(frameSamples),
+        );
+      else track.push(samples);
     };
-    const bargeIn =
-      options.bargeIn ?? microphone.getSettings?.().echoCancellation === true;
+    const bargeIn = options.bargeIn ?? "auto";
 
     return {
+      get echo() {
+        return track.echo;
+      },
       outgoing,
       delayMs: outgoingDelayMs,
       resume: () => context.resume(),
@@ -352,15 +472,23 @@ export async function createSpeechInput(
       close() {
         track.stopListening();
         capture.port.onmessage = null;
+        try {
+          reference?.disconnect(capture);
+        } catch {
+          // Already disconnected.
+        }
         capture.disconnect();
+        source.disconnect();
+        input.disconnect();
+        sink.disconnect();
         outgoing?.stop();
         loaded.close();
-        void context.close().catch(() => {});
+        if (owned) void context.close().catch(() => {});
       },
     };
   } catch (error) {
     void modelLoading.then((loaded) => loaded.close()).catch(() => {});
-    void context.close().catch(() => {});
+    if (owned) void context.close().catch(() => {});
     throw error;
   }
 }

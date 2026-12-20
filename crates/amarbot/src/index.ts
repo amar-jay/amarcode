@@ -33,7 +33,28 @@ export {
   encodeWav,
   speechCaptureSupported,
 } from "./speech-input";
-export type { SpeechInput, SpeechTurn, SpeechTurnResult } from "./speech-input";
+export type {
+  EchoStatus,
+  SpeechInput,
+  SpeechTurn,
+  SpeechTurnResult,
+} from "./speech-input";
 export { loadTenVad } from "./ten-vad";
 export type { SpeechModel } from "./ten-vad";
 export { connectRecordingConversation } from "./recording-conversation";
+export { analyzeEchoFrames, runEchoPass } from "./echo-check";
+export type {
+  EchoAnalysis,
+  EchoCancellation,
+  EchoCheckPlayback,
+  EchoFrame,
+  EchoPassResult,
+} from "./echo-check";
+export { createVoiceAudio } from "./voice-audio";
+export type { VoiceAudio } from "./voice-audio";
+export { createEchoCanceller } from "./echo-canceller";
+export type {
+  EchoCanceller,
+  EchoCancellerOptions,
+  EchoCancellerStats,
+} from "./echo-canceller";

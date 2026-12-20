@@ -223,6 +223,141 @@ try {
   assert.equal(recorded.playing, false);
   console.log("Amarbot recording transport and barge-in test passed");
 
+  // Total echo: "playback" routes the speech fixture into the microphone.
+  const echo = await page.evaluate(async () => {
+    const { runEchoPass } = await import("/src/index.ts");
+    const audio = new AudioContext();
+    const raw = await (
+      await fetch("/tests/fixtures/speech.s16le")
+    ).arrayBuffer();
+    const pcm = new Int16Array(raw);
+    const buffer = audio.createBuffer(1, pcm.length, 16_000);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i]! / 32768;
+    const microphone = audio.createMediaStreamDestination();
+    const source = microphone.stream.getAudioTracks()[0];
+    if (!source) throw new Error("Missing synthetic microphone");
+    let node: AudioBufferSourceNode | undefined;
+    const playback = {
+      play(_text: string, _id: string, started?: () => void, ended?: () => void) {
+        node = audio.createBufferSource();
+        node.buffer = buffer;
+        node.connect(microphone);
+        node.onended = () => {
+          node = undefined;
+          ended?.();
+        };
+        node.start();
+        started?.();
+      },
+      stop() {
+        if (!node) return;
+        node.onended = null;
+        node.stop();
+        node = undefined;
+      },
+      isPlaying: () => node !== undefined,
+    };
+    try {
+      await audio.resume();
+      return await runEchoPass({
+        microphone: source,
+        playback,
+        text: "Echo check.",
+        requestedEchoCancellation: false,
+        quietMs: 500,
+        tailMs: 500,
+      });
+    } finally {
+      source.stop();
+      await audio.close();
+    }
+  });
+  assert(echo.playbackMs > 1_000, `playback ${echo.playbackMs} ms`);
+  assert(echo.echoAboveNoiseDb > 20, `echo ${echo.echoAboveNoiseDb} dB`);
+  assert(echo.voicedPlaybackMs > 300, `heard ${echo.voicedPlaybackMs} ms`);
+  assert(echo.falseTurns.normal >= 1, JSON.stringify(echo.falseTurns));
+  console.log(
+    `Amarbot echo check test passed (${echo.echoAboveNoiseDb.toFixed(1)} dB above noise, ${Math.round(echo.voicedPlaybackMs)} ms heard, false turns ${echo.falseTurns.bargeInOff}/${echo.falseTurns.playback}/${echo.falseTurns.normal})`,
+  );
+
+  // Shared audio: playback goes through the voice output node, capture taps
+  // it as a reference. With and without a simulated acoustic echo, the
+  // reference must arrive while the microphone hears only the echo.
+  const shared = await page.evaluate(async () => {
+    const { createVoiceAudio, runEchoPass } = await import("/src/index.ts");
+    const raw = await (
+      await fetch("/tests/fixtures/speech.s16le")
+    ).arrayBuffer();
+    const pcm = new Int16Array(raw);
+    const run = async (echoGain: number) => {
+      const audio = createVoiceAudio();
+      const buffer = audio.context.createBuffer(1, pcm.length, 16_000);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i]! / 32768;
+      const microphone = audio.context.createMediaStreamDestination();
+      const echo = audio.context.createGain();
+      echo.gain.value = echoGain;
+      echo.connect(microphone);
+      const source = microphone.stream.getAudioTracks()[0];
+      if (!source) throw new Error("Missing synthetic microphone");
+      let node: AudioBufferSourceNode | undefined;
+      const playback = {
+        play(_t: string, _id: string, started?: () => void, ended?: () => void) {
+          node = audio.context.createBufferSource();
+          node.buffer = buffer;
+          node.connect(audio.output);
+          node.connect(echo);
+          node.onended = () => {
+            node = undefined;
+            ended?.();
+          };
+          node.start();
+          started?.();
+        },
+        stop() {
+          if (!node) return;
+          node.onended = null;
+          node.stop();
+          node = undefined;
+        },
+        isPlaying: () => node !== undefined,
+      };
+      try {
+        await audio.resume();
+        return await runEchoPass({
+          microphone: source,
+          playback,
+          text: "Echo check.",
+          requestedEchoCancellation: false,
+          audio: audio.capture,
+          quietMs: 500,
+          tailMs: 300,
+        });
+      } finally {
+        source.stop();
+        audio.close();
+      }
+    };
+    return { echo: await run(0.5), silent: await run(0) };
+  });
+  for (const [name, result] of Object.entries(shared))
+    assert(
+      result.referenceDb !== undefined && result.referenceDb > -40,
+      `${name}: reference ${result.referenceDb} dBFS`,
+    );
+  // The simulated echo is the reference at half gain, 6 dB below it before
+  // cancellation; capture's echo canceller removes most of it.
+  assert(
+    shared.echo.playbackDb < shared.echo.referenceDb! - 25,
+    `echo ${shared.echo.playbackDb} dBFS vs reference ${shared.echo.referenceDb} dBFS`,
+  );
+  assert.equal(shared.silent.voicedPlaybackMs, 0, JSON.stringify(shared.silent));
+  assert(shared.silent.playbackDb < -60, JSON.stringify(shared.silent));
+  console.log(
+    `Amarbot shared audio and echo cancellation test passed (reference ${shared.echo.referenceDb!.toFixed(1)} dBFS, echo after cancellation ${shared.echo.playbackDb.toFixed(1)} dBFS, silent mic ${shared.silent.playbackDb.toFixed(1)} dBFS)`,
+  );
+
   const opus = await page.evaluate(async () => {
     const { encodeOggOpus } = await import("/src/ogg-opus.ts");
     const raw = await (

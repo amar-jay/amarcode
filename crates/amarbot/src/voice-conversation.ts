@@ -1,4 +1,5 @@
 import type { InterruptReason, SpeechSource, VoiceTurnEvent } from "./protocol";
+import type { EchoStatus } from "./speech-input";
 
 export type VoiceTurnTiming = {
   turnId: string;
@@ -15,6 +16,8 @@ export interface VoiceConversationOptions {
   onTurn?: (event: VoiceTurnEvent) => void;
   onControlError?: (message: string) => void;
   onHandsFreeError?: (error: unknown) => void;
+  /** Fires when sustained uncontrolled echo appears or clears. */
+  onEchoWarning?: (active: boolean) => void;
   onTurnTiming?: (timing: VoiceTurnTiming) => void;
   /**
    * Whether to speak a notice when the agent needs approval or input. Return
@@ -52,4 +55,6 @@ export interface VoiceConversation {
   stopPlayback(): void;
   interruptResponse(reason?: InterruptReason): void;
   close(): void;
+  /** Echo canceller status, once capture has seen a playback reference. */
+  echo?(): EchoStatus | undefined;
 }

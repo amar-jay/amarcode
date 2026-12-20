@@ -33,6 +33,10 @@ export function AmarbotSessionOptions({
   onConfigChange: (configId: string, value: SessionConfigValue) => void;
   onPermissionModeChange: (mode: PermissionMode) => void;
 }) {
+  const approvalLabel =
+    approvalModes.find((mode) => mode.value === permissionMode)?.label ??
+    "Approvals";
+
   return (
     <div
       aria-label="Voice session options"
@@ -48,18 +52,17 @@ export function AmarbotSessionOptions({
           <PromptInputButton
             size="sm"
             disabled={disabled}
-            tooltip="How Amarbot answers the agent's approval requests"
+            className="gap-0 px-1.5 sm:gap-1 sm:px-2"
+            aria-label={`Approval mode: ${approvalLabel}`}
+            tooltip={`How Amarbot answers approval requests: ${approvalLabel}`}
           >
             {permissionMode === "confirm" ? (
               <ShieldQuestion />
             ) : (
               <ShieldCheck />
             )}
-            <span>
-              {
-                approvalModes.find((mode) => mode.value === permissionMode)
-                  ?.label
-              }
+            <span className="hidden sm:inline">
+              {approvalLabel}
             </span>
           </PromptInputButton>
         </DropdownMenuTrigger>

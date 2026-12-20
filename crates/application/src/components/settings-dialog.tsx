@@ -1,5 +1,6 @@
 import { amarbotFaceAtom, ambientVoiceAtom } from "@/state/preferences";
 import { AgentSetupButton } from "@/components/agent-setup-button";
+import { AmarbotEchoCheck } from "@/components/amarbot-echo-check";
 import { isWeb } from "@/lib/platform";
 import { daemonConnectionGenerationAtom } from "@/state/daemon-events";
 import type {
@@ -398,6 +399,8 @@ function AmarbotPanel() {
           Restore defaults
         </Button>
       </div>
+      {/* A developer measurement for echo cancellation work; never shipped. */}
+      {import.meta.env.DEV && <AmarbotEchoCheck />}
     </div>
   );
 }

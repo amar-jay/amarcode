@@ -20,7 +20,10 @@ export interface StreamingSpeechOptions {
   retryAfterMs?: number;
   /** How long a request may take to return its first audio. */
   firstByteTimeoutMs?: number;
+  /** Play in this context; the caller owns and closes it. */
   audioContext?: AudioContext;
+  /** Where audio goes, such as a shared output node. Defaults to the speakers. */
+  output?: AudioNode;
   fetch?: typeof fetch;
 }
 
@@ -46,7 +49,9 @@ type Item = {
 export function createStreamingSpeechPlayback(
   options: StreamingSpeechOptions,
 ): Playback & { resume(): Promise<void>; close(): void } {
+  const owned = !options.audioContext;
   const context = options.audioContext ?? new AudioContext();
+  const output = options.output ?? context.destination;
   const request = options.fetch ?? globalThis.fetch.bind(globalThis);
   const retryAfterMs = options.retryAfterMs ?? 60_000;
   const firstByteTimeoutMs = options.firstByteTimeoutMs ?? 8_000;
@@ -134,7 +139,7 @@ export function createStreamingSpeechPlayback(
     buffer.getChannelData(0).set(samples);
     const source = context.createBufferSource();
     source.buffer = buffer;
-    source.connect(context.destination);
+    source.connect(output);
     const startAt = Math.max(
       nextTime,
       context.currentTime + scheduleLeadSeconds,
@@ -350,7 +355,8 @@ export function createStreamingSpeechPlayback(
     resume: () => context.resume(),
     close() {
       stop();
-      if (context.state !== "closed") void context.close().catch(() => {});
+      if (owned && context.state !== "closed")
+        void context.close().catch(() => {});
     },
   };
 }
