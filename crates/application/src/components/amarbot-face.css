@@ -30,6 +30,14 @@
   stroke: currentColor;
 }
 
+.amarbot-face-sidebar .frame {
+  display: none;
+}
+
+.amarbot-face-sidebar .face {
+  stroke-width: 16;
+}
+
 .amarbot-face:is(
   [data-motion="asleep"],
   [data-state="muted"],
