@@ -24,7 +24,7 @@ export const voiceContext =
   "- Punctuation, capitalization, and filler words come from the recognizer, not the user.\n" +
   "- If you are not sure what the user said, or a word that changes what you would do is unclear, do not guess. Say what you heard and ask the user to repeat or confirm it before acting, especially before editing files, running commands, or doing anything hard to undo.\n" +
   "- If the message is garbled, cut off, or seems unrelated to the conversation, as from background noise, do not act on it. Briefly ask the user to repeat it.\n" +
-  "- Your reply is read aloud. Lead with a short, conversational answer in plain sentences, and leave code, long lists, and details to the chat.";
+  "- Your reply is read aloud. Give a short, conversational answer that stands on its own. State what you found or changed, the outcome, and any important blocker or uncertainty in plain sentences.";
 
 // Whisper invents these subtitle/outro credits when audio has no speech.
 // Common conversational words such as "thank you" and "bye" are intentionally

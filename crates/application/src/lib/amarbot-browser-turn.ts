@@ -300,6 +300,9 @@ export async function runBrowserVoiceTurn(options: {
     let identity: Identity | undefined;
     let phase: string | undefined;
     let failures = 0;
+    const replyStatus = () => identity
+      ? "The agent started your request. I couldn’t confirm whether it finished."
+      : "The daemon accepted your request. I couldn’t confirm whether the agent started or finished it.";
     const setPhase = (
       next: VoiceTurnEvent["phase"],
       text?: string,
@@ -313,7 +316,7 @@ export async function runBrowserVoiceTurn(options: {
       if (Date.now() > deadline) {
         return emit(
           "error",
-          "Stopped waiting for the voice reply. Check the chat for the agent's reply.",
+          `I stopped waiting for the voice reply. ${replyStatus()}`,
         );
       }
       let detail: ChatDetail;
@@ -329,7 +332,7 @@ export async function runBrowserVoiceTurn(options: {
         if (++failures > 5) {
           return emit(
             "error",
-            "Lost the voice reply stream. Check the chat for the agent's reply.",
+            `I lost the connection while waiting for the voice reply. ${replyStatus()}`,
           );
         }
         if (failures === 1) setPhase("reply_reconnecting");
