@@ -15,10 +15,18 @@ function setup(
     play: vi.fn(),
     enqueue: vi.fn(),
     stop: vi.fn(),
-    isPlaying: () => false,
+    isPlaying: vi.fn(() => false),
   };
   const start = vi.fn(),
     stop = vi.fn();
+  const source = {
+    start, stop, connect: vi.fn(), disconnect: vi.fn(), loop: false,
+    buffer: null as AudioBuffer | null,
+  };
+  const createBuffer = vi.fn((_channels: number, length: number) => {
+    const samples = new Float32Array(length);
+    return { getChannelData: () => samples };
+  });
   const audio = {
     createGain: () => ({
       gain: {
@@ -28,7 +36,8 @@ function setup(
       },
       connect: vi.fn(),
     }),
-    createOscillator: () => ({ start, stop, frequency: {}, connect: vi.fn() }),
+    createBuffer,
+    createBufferSource: () => source,
     currentTime: 0,
   } as unknown as AudioContext;
   const controller = voicePresence(
@@ -41,7 +50,7 @@ function setup(
     controller.turn({ type: "turn", phase, turnId, elapsedMs: 0 });
   turn("listening");
   turn("agent_started");
-  return { engine, controller, turn, start, stop };
+  return { engine, controller, turn, start, stop, source, createBuffer };
 }
 it("keeps fast replies quiet and never stops real playback on terminal events", () => {
   const { controller, turn, engine } = setup();
@@ -61,15 +70,45 @@ it("waits for real activity without tones when ambience is disabled", async () =
   turn("listening", "two");
   expect(engine.stop).toHaveBeenCalled();
 });
-it("stops optional tones on interruption and drops delayed activity", async () => {
-  const { controller, turn, engine, start, stop } = setup();
+it("loops optional music after a delay and stops it on interruption", async () => {
+  const { controller, turn, engine, start, stop, source } = setup();
   controller.ambient(true);
-  vi.advanceTimersByTime(15000);
-  expect(start).toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(start).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(source.loop).toBe(true);
+  const buffer = source.buffer;
+  expect(buffer).not.toBeNull();
+  engine.isPlaying.mockReturnValue(true);
+  controller.sync();
+  expect(stop).toHaveBeenCalledTimes(1);
+  engine.isPlaying.mockReturnValue(false);
+  controller.sync();
+  expect(source.buffer).toBe(buffer);
   turn("reply_delta");
   await vi.advanceTimersByTimeAsync(30000);
   expect(stop).toHaveBeenCalled();
   expect(engine.play).not.toHaveBeenCalled();
+});
+it("rotates through four quiet loops across audible waits and reuses the buffers", () => {
+  const { controller, turn, source, createBuffer } = setup();
+  controller.ambient(true);
+  const tracks = Array.from({ length: 5 }, (_, index) => {
+    const id = String(index);
+    turn("listening", id);
+    turn("agent_started", id);
+    vi.advanceTimersByTime(5000);
+    return source.buffer!;
+  });
+  expect(createBuffer).toHaveBeenCalledTimes(4);
+  expect(new Set(tracks.slice(0, 4)).size).toBe(4);
+  expect(tracks[4]).toBe(tracks[0]);
+  for (const track of tracks.slice(0, 4)) {
+    const samples = track.getChannelData(0);
+    expect(samples.some((sample) => Math.abs(sample) > 0.05)).toBe(true);
+    expect(samples.every((sample) => Number.isFinite(sample) && Math.abs(sample) < 0.5)).toBe(true);
+  }
 });
 it("spaces progress, avoids repetition and respects silence", async () => {
   const { controller, engine } = setup();

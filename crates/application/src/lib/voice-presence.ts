@@ -3,6 +3,7 @@ import missed from "./recovery-missed.wav?inline";
 import again from "./recovery-again.wav?inline";
 import type { VoiceTurnEvent } from "@amarcode/amarbot";
 import type { ChatDetail } from "@/generated/protocol";
+import { renderVoiceAmbience, voiceAmbienceCount } from "./voice-ambience";
 
 type Playback = {
   play(
@@ -60,25 +61,25 @@ export function progress(detail: ChatDetail) {
   }
 }
 
-// A quiet major chord with a slow swell, generated locally.
-function ambience(context: AudioContext, output: AudioNode) {
+function ambience(context: AudioContext, output: AudioNode, buffer: AudioBuffer) {
   const volume = context.createGain();
   volume.gain.value = 0;
   volume.connect(output);
-  const notes = [196, 246.94, 293.66].map((frequency) => {
-    const note = context.createOscillator();
-    note.frequency.value = frequency;
-    note.connect(volume);
-    note.start();
-    return note;
-  });
-  volume.gain.linearRampToValueAtTime(0.009, context.currentTime + 1.5);
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  source.connect(volume);
+  source.onended = () => {
+    source.disconnect();
+    volume.disconnect();
+  };
+  source.start();
+  volume.gain.linearRampToValueAtTime(0.04, context.currentTime + 1.5);
   return () => {
     const now = context.currentTime;
     volume.gain.cancelScheduledValues(now);
     volume.gain.setTargetAtTime(0, now, 0.025);
-    notes.forEach((note) => note.stop(now + 0.15));
-    notes[0].onended = () => volume.disconnect();
+    source.stop(now + 0.15);
   };
 }
 
@@ -142,6 +143,9 @@ export function voicePresence(
   let pendingProgress: string | undefined;
   let generation = 0;
   let ambientReady = false;
+  let ambientBuffer: AudioBuffer | undefined;
+  const ambientTracks: AudioBuffer[] = [];
+  let nextTrack = 0;
   let fade: (() => void) | undefined;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   function later(ms: number, callback: () => void) {
@@ -153,7 +157,12 @@ export function voicePresence(
   }
   function sync() {
     if (enabled && waiting && ambientReady && audio && !engine?.isPlaying()) {
-      fade ??= ambience(audio, output ?? audio.destination);
+      if (!ambientBuffer) {
+        ambientTracks[nextTrack] ??= renderVoiceAmbience(audio, nextTrack);
+        ambientBuffer = ambientTracks[nextTrack];
+        nextTrack = (nextTrack + 1) % voiceAmbienceCount;
+      }
+      fade ??= ambience(audio, output ?? audio.destination, ambientBuffer);
     } else {
       fade?.();
       fade = undefined;
@@ -168,6 +177,7 @@ export function voicePresence(
       playingChanged();
     }
     waiting = ambientReady = false;
+    ambientBuffer = undefined;
     pendingProgress = undefined;
     timers.forEach(clearTimeout);
     timers.clear();
