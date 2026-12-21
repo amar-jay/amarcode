@@ -6,6 +6,7 @@ import {
 } from "@amarcode/amarbot";
 import { summarizeAgentReply } from "./amarbot-agent-summary";
 import { daemonApi } from "@/api";
+import { amarbotLog } from "./amarbot-log";
 import { subscribeDaemonEvents } from "@/state/daemon-events";
 import type {
   ChatDetail,
@@ -145,8 +146,10 @@ export async function runBrowserVoiceTurn(options: {
         clientTranscript = await options.transcribe(options.audio, signal);
       } catch (error) {
         if (signal.aborted) return;
-        console.warn(
-          `Direct transcription failed; sending audio to the daemon: ${errorMessage(error)}`,
+        amarbotLog(
+          "warn",
+          "Direct transcription failed; sending audio to the daemon",
+          { detail: error, chatId },
         );
       }
       if (signal.aborted) return;
@@ -181,6 +184,10 @@ export async function runBrowserVoiceTurn(options: {
   } catch (error) {
     if (signal.aborted) return;
     const message = errorMessage(error);
+    amarbotLog("error", "Transcription request failed", {
+      detail: error,
+      chatId,
+    });
     return emit(
       "error",
       message.includes("unknown method")
@@ -277,8 +284,12 @@ export async function runBrowserVoiceTurn(options: {
         options.configValues ?? [],
         voiceContext,
       );
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
+      amarbotLog("error", "Enqueueing the voice prompt failed", {
+        detail: error,
+        chatId,
+      });
       return emit(
         "error",
         "Could not confirm whether the daemon received the voice prompt. Check the chat.",

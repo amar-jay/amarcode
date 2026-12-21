@@ -317,6 +317,18 @@ export type TranscriptionHints = {
  */
 prompt?: string, };
 
+export type ClientLogLevel = "info" | "warn" | "error";
+
+export type ClientLogParams = { level: ClientLogLevel,
+/**
+ * Which part of the client raised it, e.g. `amarbot`.
+ */
+source: string, message: string,
+/**
+ * Error details: a cause, stack, or state worth keeping.
+ */
+detail?: string, chat_id?: string, };
+
 export type VoiceIntent = {
 /**
  * The model recognized explicit consent for the offered one-time approval.

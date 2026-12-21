@@ -90,6 +90,7 @@ pub fn run() {
             commands::sessions::discover_commands,
             commands::sessions::transcribe_audio,
             commands::sessions::transcription_hints,
+            commands::sessions::client_log,
             commands::sessions::prompt,
             commands::sessions::enqueue_prompt,
             commands::sessions::update_prompt_queue,

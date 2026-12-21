@@ -29,6 +29,14 @@ pub async fn transcription_hints(
 }
 
 #[tauri::command]
+pub async fn client_log(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::ClientLogParams,
+) -> Result<(), String> {
+    client.client_log(params).await.map(|_| ())
+}
+
+#[tauri::command]
 pub async fn transcribe_audio(
     client: State<'_, DaemonClient>,
     params: TranscribeAudioParams,

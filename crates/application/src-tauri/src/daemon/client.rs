@@ -194,6 +194,13 @@ impl DaemonClient {
         self.call(methods::TRANSCRIPTION_HINTS, params).await
     }
 
+    pub async fn client_log(
+        &self,
+        params: amarcode_protocol::rpc::ClientLogParams,
+    ) -> Result<serde_json::Value, String> {
+        self.call(methods::CLIENT_LOG, params).await
+    }
+
     pub async fn transcribe_audio(
         &self,
         params: TranscribeAudioParams,

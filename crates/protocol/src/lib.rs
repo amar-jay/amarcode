@@ -128,6 +128,8 @@ pub fn typescript_bindings() -> String {
         rpc::TranscribeAudioResult::decl(&config),
         rpc::TranscriptionHintsParams::decl(&config),
         rpc::TranscriptionHints::decl(&config),
+        rpc::ClientLogLevel::decl(&config),
+        rpc::ClientLogParams::decl(&config),
         rpc::VoiceIntent::decl(&config),
         rpc::VoiceAction::decl(&config),
         EditorEvent::decl(&config),

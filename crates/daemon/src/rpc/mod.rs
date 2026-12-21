@@ -10,6 +10,7 @@
 //!
 //! No SQL and no ACP stdio in this module tree.
 
+mod client_log;
 pub mod connection;
 pub mod handler;
 pub mod server;

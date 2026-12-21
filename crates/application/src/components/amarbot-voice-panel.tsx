@@ -85,6 +85,7 @@ import {
   withdrawVoiceTurn,
 } from "@/lib/amarbot-browser-turn";
 import { daemonApi } from "@/api";
+import { amarbotLog } from "@/lib/amarbot-log";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -248,7 +249,20 @@ export function AmarbotVoicePanel({
   const [transcript, setTranscript] = useState("");
   /** Hands-free speech judged not meant for the agent, which can still be sent. */
   const [ignoredSpeech, setIgnoredSpeech] = useState<string>();
-  const [error, setError] = useState("");
+  const [error, setErrorState] = useState("");
+  const voiceChatIdRef = useRef(voiceChatId);
+  useEffect(() => {
+    voiceChatIdRef.current = voiceChatId;
+  }, [voiceChatId]);
+  /** Show an error and record it in the daemon log; "" clears it. */
+  function setError(message: string, cause?: unknown) {
+    setErrorState(message);
+    if (message)
+      amarbotLog("error", message, {
+        detail: cause,
+        chatId: voiceChatIdRef.current,
+      });
+  }
   const [echoWarning, setEchoWarning] = useState(false);
   const [echoWarningDismissed, setEchoWarningDismissed] = useState(false);
   const backgroundRef = useRef(background);
@@ -319,7 +333,10 @@ export function AmarbotVoicePanel({
         setSessionConfig(options);
         rememberAmarbotOptions(agentId, options);
       } catch (cause) {
-        console.warn("Could not apply Amarbot session options", cause);
+        amarbotLog("warn", "Could not apply Amarbot session options", {
+          detail: cause,
+          chatId,
+        });
       }
     })();
   }, [voiceChatId, runId, agentId]);
@@ -344,7 +361,10 @@ export function AmarbotVoicePanel({
           setAnsweredRequests((previous) => new Set(previous).add(id));
       })
       .catch((cause: unknown) =>
-        console.warn("Amarbot could not approve the request", cause),
+        amarbotLog("warn", "Amarbot could not approve the request", {
+          detail: cause,
+          chatId: voiceChatId,
+        }),
       );
   }, [voiceChatId, pendingRequest, permissionMode]);
 
@@ -367,8 +387,8 @@ export function AmarbotVoicePanel({
         value,
       );
       if (configuredRun.current === runId) setSessionConfig(result.options);
-    } catch {
-      setError("Could not change the agent option. Try again.");
+    } catch (cause) {
+      setError("Could not change the agent option. Try again.", cause);
     }
   }
 
@@ -465,7 +485,10 @@ export function AmarbotVoicePanel({
             fallback: fallbackPlayback,
             onPlayingChange: syncPlaying,
             onError(message) {
-              console.warn(`Streaming speech unavailable: ${message}`);
+              amarbotLog("warn", "Streaming speech unavailable", {
+                detail: message,
+                chatId: voiceChatIdRef.current,
+              });
             },
           })
         : fallbackPlayback;
@@ -576,16 +599,27 @@ export function AmarbotVoicePanel({
         onControlError(message) {
           if (attempt.current === session) setError(message);
         },
-        onHandsFreeError() {
+        onHandsFreeError(cause) {
           if (attempt.current !== session) return;
           setHandsFree(false);
           setError(
             "Hands-free listening stopped. Use the mic to try again.",
+            cause,
           );
         },
         onEchoWarning(active) {
           if (attempt.current !== session) return;
           setEchoWarning(active);
+          amarbotLog(
+            active ? "warn" : "info",
+            active
+              ? "Echo warning raised: Amarbot hears its own playback"
+              : "Echo warning cleared",
+            {
+              detail: session.conversation?.echo?.(),
+              chatId: voiceChatIdRef.current,
+            },
+          );
           if (active) {
             if (backgroundRef.current) {
               toast.warning("Echo detected", {
@@ -724,7 +758,7 @@ export function AmarbotVoicePanel({
     } catch (cause) {
       if (attempt.current !== session) return;
       disconnect();
-      setError(voiceConnectionError(cause));
+      setError(voiceConnectionError(cause), cause);
     }
   }
 
@@ -736,12 +770,13 @@ export function AmarbotVoicePanel({
     try {
       await session.conversation.setHandsFreeEnabled(enabled);
       if (attempt.current === session) setHandsFree(enabled);
-    } catch {
+    } catch (cause) {
       if (attempt.current === session)
         setError(
           enabled
             ? "Could not start hands-free listening."
             : "Could not pause hands-free listening.",
+          cause,
         );
     } finally {
       if (attempt.current === session) setChangingMode(false);
@@ -765,9 +800,9 @@ export function AmarbotVoicePanel({
       setRecording(true);
       setPhase("listening");
       return true;
-    } catch {
+    } catch (cause) {
       talkHold.current = undefined;
-      setError("Could not start recording. Reconnect to Amarbot.");
+      setError("Could not start recording. Reconnect to Amarbot.", cause);
       return false;
     }
   }
@@ -782,9 +817,9 @@ export function AmarbotVoicePanel({
     try {
       if (cancelled) conversation.interruptResponse();
       else conversation.finishSpeaking();
-    } catch {
+    } catch (cause) {
       setPhase("ready");
-      setError("Could not finish recording. Reconnect to Amarbot.");
+      setError("Could not finish recording. Reconnect to Amarbot.", cause);
     }
   }
 
@@ -844,8 +879,8 @@ export function AmarbotVoicePanel({
     });
     try {
       session.conversation.setMicrophoneMuted(muted);
-    } catch {
-      setError("The microphone is muted. Could not send the stop request.");
+    } catch (cause) {
+      setError("The microphone is muted. Could not send the stop request.", cause);
     }
   }
 
@@ -859,8 +894,8 @@ export function AmarbotVoicePanel({
     try {
       attempt.current?.presence?.silence();
       conversation.interruptResponse();
-    } catch {
-      setError("Could not stop the voice turn.");
+    } catch (cause) {
+      setError("Could not stop the voice turn.", cause);
     }
   }
 
@@ -881,8 +916,8 @@ export function AmarbotVoicePanel({
         voiceContext,
       );
       setTranscript(text);
-    } catch {
-      setError("Could not send that to the agent. Check the chat.");
+    } catch (cause) {
+      setError("Could not send that to the agent. Check the chat.", cause);
     }
   }
 

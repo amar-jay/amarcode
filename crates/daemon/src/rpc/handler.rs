@@ -188,6 +188,10 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
         methods::TRANSCRIBE_AUDIO => Ok(DispatchOutcome::Result(
             transcribe_audio_rpc(app, params).await?,
         )),
+        methods::CLIENT_LOG => {
+            super::client_log::record(parse_params(params)?)?;
+            Ok(DispatchOutcome::Result(json!({})))
+        }
 
         _ => Err(Error::msg(format!("unknown method: {method}"))),
     }
@@ -973,6 +977,26 @@ mod tests {
             .await
             .is_err());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn client_log_records_client_warnings() {
+        let (_directory, app) = test_app().await;
+        let reply = dispatch(
+            &app,
+            methods::CLIENT_LOG,
+            json!({ "level": "warn", "source": "amarbot", "message": "The microphone is sending only silence." }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result(reply), json!({}));
+        assert!(dispatch(
+            &app,
+            methods::CLIENT_LOG,
+            json!({ "level": "fatal", "source": "amarbot", "message": "x" }),
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1,3 +1,5 @@
+import { amarbotLog } from "./amarbot-log";
+
 const gateway = "https://free.amarcode.amarjay.com/api/v1/chat/completions";
 const summaryTimeoutMs = 2_500;
 const maxSpokenLength = 360;
@@ -46,13 +48,32 @@ export async function summarizeAgentReply(
       const text = result.choices?.[0]?.message?.content;
       if (typeof text === "string" && text.trim() && text.trim().length <= maxSpokenLength)
         return text.trim();
+      amarbotLog("warn", "Spoken summary unusable", {
+        detail: typeof text === "string"
+          ? `summary of ${text.trim().length} chars (limit ${maxSpokenLength})`
+          : "no summary text in the gateway response",
+      });
+    } else {
+      amarbotLog("warn", "Spoken summary failed", {
+        detail: `gateway answered HTTP ${response.status}`,
+      });
     }
-  } catch {
+  } catch (cause) {
     // Voice playback can still give a short excerpt when the gateway is unavailable.
+    if (!signal.aborted)
+      amarbotLog("warn", "Spoken summary failed", {
+        detail:
+          cause instanceof DOMException && cause.name === "TimeoutError"
+            ? `no answer within ${summaryTimeoutMs} ms`
+            : cause,
+      });
   }
 
   const opening = reply.split(/\n\s*\n/u, 1)[0]?.trim();
   return opening && opening.length <= maxSpokenLength && !/[\n|`[<>/]/.test(opening)
     ? opening
-    : "The agent finished. Its reply is in the chat.";
+    : (amarbotLog("warn", "Spoken reply fell back to \"reply is in the chat\"", {
+        detail: `agent reply of ${reply.length} chars had no speakable opening`,
+      }),
+      "The agent finished. Its reply is in the chat.");
 }

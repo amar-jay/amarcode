@@ -326,6 +326,10 @@ export const daemonApi = {
     nativeInvoke("open_attachment", { chatId, attachmentId, filename }),
   updateChat: (chatId: string, changes: { title: string }): Promise<Chat> =>
     invoke("update_chat", { params: { chat_id: chatId, ...changes } }),
+  /** Record a client warning or error in the daemon log. */
+  clientLog: (
+    params: import("@/generated/protocol").ClientLogParams,
+  ): Promise<void> => invoke("client_log", { params }),
   transcriptionHints: (
     params: import("@/generated/protocol").TranscriptionHintsParams,
   ): Promise<import("@/generated/protocol").TranscriptionHints> =>

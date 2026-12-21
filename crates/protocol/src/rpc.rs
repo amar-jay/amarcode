@@ -55,6 +55,7 @@ pub mod methods {
     pub const RESPOND_INPUT: &str = "respond_input";
     pub const TRANSCRIBE_AUDIO: &str = "transcribe_audio";
     pub const TRANSCRIPTION_HINTS: &str = "transcription_hints";
+    pub const CLIENT_LOG: &str = "client_log";
 }
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -599,6 +600,34 @@ pub struct TranscribeAudioParams {
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct TranscriptionHintsParams {
     pub chat_id: String,
+}
+
+/// Severity of a client-side event written to the daemon log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientLogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+/// A warning or error raised in a client (such as Amarbot in the app or the
+/// remote web client), recorded in the daemon log so it survives the window.
+/// The daemon answers `{}`; daemons that predate this method reject it, so
+/// clients send it without waiting on the result.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct ClientLogParams {
+    pub level: ClientLogLevel,
+    /// Which part of the client raised it, e.g. `amarbot`.
+    pub source: String,
+    pub message: String,
+    /// Error details: a cause, stack, or state worth keeping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub chat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
