@@ -48,13 +48,35 @@ pub fn launch(executable: &Path, root: &Path, restart: bool) -> Result<(), Strin
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn compatible(manifest: &releases::VerifiedManifest) -> Result<(), String> {
-    if manifest.manifest.protocol_version != amarcode_protocol::PROTOCOL_VERSION {
-        return Err("daemon release has an incompatible protocol version".into());
+fn can_update_to(protocol: u32) -> Result<(), String> {
+    if protocol < amarcode_protocol::PROTOCOL_VERSION {
+        return Err("daemon release has an older protocol version".into());
     }
+    Ok(())
+}
+fn can_update_from(protocol: u32) -> Result<(), String> {
+    if protocol > amarcode_protocol::PROTOCOL_VERSION {
+        return Err("installed daemon has a newer protocol version".into());
+    }
+    Ok(())
+}
+/// A release this daemon may update to. Updates are always requested by the
+/// user, so a release may bring a newer protocol (newer clients need it), but
+/// never an older one, which would strand clients already on this protocol.
+pub(crate) fn compatible(manifest: &releases::VerifiedManifest) -> Result<(), String> {
+    can_update_to(manifest.manifest.protocol_version)?;
     manifest.artifact(releases::platform_target()?)?;
     Ok(())
 }
+/// An installed release this executable may update from or roll back to:
+/// the same protocol or an older one.
+pub(crate) fn updatable_from(release: &releases::InstalledRelease) -> Result<(), String> {
+    can_update_from(release.protocol_version())?;
+    releases::platform_target()?;
+    Ok(())
+}
+/// An installed release this executable can serve clients through: exactly
+/// its own protocol.
 pub(crate) fn compatible_installed(release: &releases::InstalledRelease) -> Result<(), String> {
     if release.protocol_version() != amarcode_protocol::PROTOCOL_VERSION {
         return Err("installed daemon has an incompatible protocol version".into());
@@ -83,7 +105,7 @@ fn installed(config: &Config) -> Result<(PathBuf, releases::InstalledRelease, Pa
     }
     let root = release_root()?;
     let current = releases::load_installed(&root)?;
-    compatible_installed(&current)?;
+    updatable_from(&current)?;
     let executable = current.installed_executable(&root)?;
     if current.version() != env!("CARGO_PKG_VERSION")
         || executable.canonicalize().map_err(|e| e.to_string())?
@@ -241,4 +263,21 @@ pub(crate) fn resume_cancellable(
         launch(&executable, &root, false)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    #[test]
+    fn updates_may_bring_a_newer_protocol_but_never_an_older_one() {
+        let current = amarcode_protocol::PROTOCOL_VERSION;
+        assert!(can_update_to(current).is_ok());
+        assert!(can_update_to(current + 1).is_ok());
+        assert!(can_update_to(current - 1).is_err());
+        // A newer executable may replace or roll back to an older install.
+        assert!(can_update_from(current).is_ok());
+        assert!(can_update_from(current - 1).is_ok());
+        assert!(can_update_from(current + 1).is_err());
+    }
 }

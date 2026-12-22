@@ -73,7 +73,7 @@ pub async fn run(command: Command) -> Result<(), String> {
         }
         Command::CheckUpdate => {
             let current = releases::load_installed(&root)?;
-            super::compatible_installed(&current)?;
+            super::updatable_from(&current)?;
             current.installed_executable(&root)?;
             let latest = releases::fetch_latest(&super::client()?).await?;
             super::compatible(&latest)?;
@@ -88,7 +88,7 @@ pub async fn run(command: Command) -> Result<(), String> {
             let owned = root.clone();
             let (previous, supervisor) = tokio::task::spawn_blocking(move || {
                 let previous = releases::load_installed(&owned)?;
-                super::compatible_installed(&previous)?;
+                super::updatable_from(&previous)?;
                 previous.installed_executable(&owned)?;
                 NativeHost.health(DEFAULT_DAEMON_ADDR, previous.version())?;
                 let bundle = releases::stage_bundle(&owned)?;

@@ -71,10 +71,9 @@ pub(super) fn health_once(address: &str, expected: &str) -> Result<HealthResult,
     let value: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
     let health: HealthResult =
         serde_json::from_value(value["result"].clone()).map_err(|e| e.to_string())?;
-    if health.status != "ok"
-        || health.version != expected
-        || health.protocol_version != amarcode_protocol::PROTOCOL_VERSION
-    {
+    // The exact release version pins its protocol, which may be newer than
+    // this executable's after a cross-protocol update.
+    if health.status != "ok" || health.version != expected {
         return Err("replacement daemon failed its exact version/protocol health check".into());
     }
     Ok(health)
@@ -188,12 +187,15 @@ impl<'a> ManagedState<'a> {
             .directory
             .join(if previous { "previous" } else { "target" });
         let manifest = if previous {
-            releases::load_installed(&path)?
+            let previous = releases::load_installed(&path)?;
+            super::updatable_from(&previous)?;
+            previous
         } else {
             // Network targets always require a signed manifest.
-            releases::InstalledRelease::Signed(releases::load_cached(&path)?)
+            let target = releases::load_cached(&path)?;
+            compatible(&target)?;
+            releases::InstalledRelease::Signed(target)
         };
-        super::compatible_installed(&manifest)?;
         if manifest.version()
             != if previous {
                 &self.previous
