@@ -715,6 +715,12 @@ pub struct VoiceIntent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub prompt: Option<String>,
+    /// What Amarbot says as it hands work off, such as "On it: I'll fix the
+    /// import and rerun the tests." Speak it, then send `prompt` as usual.
+    /// Older daemons omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub acknowledgement: Option<String>,
 }
 
 /// What speech that interrupted the agent or its spoken reply asks for.

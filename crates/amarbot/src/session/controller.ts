@@ -657,7 +657,7 @@ export function createVoiceSession(options: VoiceSessionOptions) {
         );
         update({ transcript: text });
       } catch (cause) {
-        reportError("Could not send that to the agent. Check the chat.", cause);
+        reportError("I couldn't start on that. Check the chat.", cause);
       }
     },
   };

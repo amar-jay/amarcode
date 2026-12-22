@@ -25,6 +25,6 @@ it("states what is known when the reply contains only code", async () => {
   await expect(
     summarizeAgentReply("Run the build", reply, new AbortController().signal),
   ).resolves.toBe(
-    "The agent finished and returned a reply. I couldn’t confirm the outcome from the reply.",
+    "I'm done, but I couldn't put the result into words. It's in the chat.",
   );
 });

@@ -682,7 +682,7 @@ fn approval_notice(details: &serde_json::Value) -> Option<String> {
         return None;
     }
     Some(format!(
-        "The agent is asking for approval for this action: {}.",
+        "I need your approval to continue: {}.",
         title.trim_end_matches('.')
     ))
 }

@@ -24,6 +24,8 @@ const turnPhases = [
   "listening",
   "transcribing",
   "transcript",
+  // Amarbot says what it is about to do; text is the spoken line.
+  "acknowledged",
   "agent_queued",
   "agent_queue_paused",
   "agent_started",

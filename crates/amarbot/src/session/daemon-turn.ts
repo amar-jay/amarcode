@@ -120,6 +120,8 @@ export async function runBrowserVoiceTurn(options: {
       : undefined;
   let transcript: string;
   let prompt: string | undefined;
+  /** What Amarbot says as it sends the work, such as "On it: …". */
+  let acknowledgement: string | undefined;
   let addressed: boolean;
   /** Amarbot's own answer: small talk or a progress question. */
   let reply: string | undefined;
@@ -173,6 +175,7 @@ export async function runBrowserVoiceTurn(options: {
     );
     transcript = result.text.trim();
     prompt = result.intent?.prompt;
+    acknowledgement = result.intent?.acknowledgement?.trim() || undefined;
     // A daemon without the check omits intent; the speech goes through.
     addressed = result.intent?.addressed ?? true;
     reply = result.intent?.reply?.trim() || undefined;
@@ -225,14 +228,14 @@ export async function runBrowserVoiceTurn(options: {
       return emit(
         "reply",
         !state
-          ? "I couldn't check the task status."
+          ? "I couldn't check where things stand."
           : state.pending_requests?.length
-            ? "The agent is waiting for your input."
+            ? "I'm waiting on your answer before I go on."
             : turn?.status === "started"
-              ? "The agent is still working."
+              ? "I'm still working on it."
               : turn?.status === "completed"
-                ? "The task has finished."
-                : "There's no active task.",
+                ? "That's done."
+                : "Nothing's running right now.",
       );
     }
     // Earlier voice prompts go first: cancelling the running task lets the
@@ -259,6 +262,7 @@ export async function runBrowserVoiceTurn(options: {
   emit("transcript", transcript);
   if (action && action !== "prompt" && action !== "replace")
     return emit("ignored", transcript);
+  if (acknowledgement) emit("acknowledged", acknowledgement);
 
   // Listen before submitting so no update can slip between the two.
   let wake: (() => void) | undefined;
@@ -291,7 +295,7 @@ export async function runBrowserVoiceTurn(options: {
       });
       return emit(
         "error",
-        "Could not confirm whether the daemon received the voice prompt. Check the chat.",
+        "I couldn't confirm I got that request. Check the chat.",
       );
     }
 
@@ -301,8 +305,8 @@ export async function runBrowserVoiceTurn(options: {
     let failures = 0;
     const replyStatus = () =>
       identity
-        ? "The agent started your request. I couldn’t confirm whether it finished."
-        : "The daemon accepted your request. I couldn’t confirm whether the agent started or finished it.";
+        ? "I started on that, but I couldn't confirm it finished. Check the chat."
+        : "I took the request, but I couldn't confirm it started. Check the chat.";
     const setPhase = (
       next: VoiceTurnEvent["phase"],
       text?: string,
@@ -358,7 +362,7 @@ export async function runBrowserVoiceTurn(options: {
           if (job?.status === "failed" || job?.status === "interrupted") {
             return emit(
               "error",
-              "The daemon could not start the queued voice prompt. Check the chat.",
+              "I couldn't start that request. Check the chat.",
             );
           }
           if (job?.status === "queued") {
@@ -383,8 +387,8 @@ export async function runBrowserVoiceTurn(options: {
           return emit(
             "error",
             reply === undefined
-              ? "Could not read the agent reply."
-              : "The agent did not return a spoken reply.",
+              ? "I finished, but I couldn't read back the result."
+              : "I finished, but there's nothing to read back.",
           );
         }
         const summary = await summarizeAgentReply(transcript, reply, signal);
@@ -394,7 +398,7 @@ export async function runBrowserVoiceTurn(options: {
       if (status === "failed") {
         return emit(
           "error",
-          "The agent stopped before completing this voice turn.",
+          "I stopped before finishing that.",
         );
       }
 

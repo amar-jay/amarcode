@@ -99,6 +99,22 @@ async function run(
   return events;
 }
 
+/** Like `run`, recording each phase name as it is emitted. */
+async function runCapturing(phases: string[]) {
+  const events: { phase: string; text?: string }[] = [];
+  await runBrowserVoiceTurn({
+    chatId: "chat-1",
+    agentId: "agent-1",
+    audio: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }),
+    signal: new AbortController().signal,
+    emit: (event) => {
+      phases.push(event.phase);
+      events.push(event);
+    },
+  });
+  return events;
+}
+
 describe("runBrowserVoiceTurn", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -285,6 +301,33 @@ describe("runBrowserVoiceTurn", () => {
       [],
       voiceContext,
     );
+  });
+
+  it("says what it is doing before queuing the work, then gives the result", async () => {
+    scriptDaemon("Fix that too", [{ status: "completed", reply: "Done." }]);
+    vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
+      text: "Fix that too",
+      intent: {
+        addressed: true,
+        checked: true,
+        prompt: "Fix the remote audio upload delay.",
+        acknowledgement: " On it: I'll fix the upload delay. ",
+      },
+    });
+    let queuedAfter: string[] = [];
+    const phases: string[] = [];
+    vi.mocked(daemonApi.enqueuePrompt).mockImplementation(async () => {
+      queuedAfter = [...phases];
+      return {} as never;
+    });
+    const events = await runCapturing(phases);
+    expect(queuedAfter).toEqual(["transcript", "acknowledged"]);
+    expect(events).toEqual([
+      { phase: "transcript", text: "Fix that too" },
+      { phase: "acknowledged", text: "On it: I'll fix the upload delay." },
+      { phase: "agent_started", text: undefined },
+      { phase: "reply", text: "Done." },
+    ]);
   });
 
   it("passes the announced approval ID and does not enqueue an approved utterance", async () => {

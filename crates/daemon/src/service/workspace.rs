@@ -493,4 +493,89 @@ mod workspace_diff_tests {
         assert_eq!(automatic.after, unstaged.after);
         fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn voice_snapshot_shows_branch_changes_and_commits() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| assert!(git_output(root, args).unwrap().status.success());
+        assert!(
+            voice_snapshot(&root.to_string_lossy()).is_none(),
+            "not a repository"
+        );
+        git(&["init", "--initial-branch=main"]);
+        fs::write(root.join("app.rs"), "fn main() {}\n").unwrap();
+        git(&["add", "app.rs"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Add the app",
+        ]);
+        fs::write(root.join("app.rs"), "fn main() { run(); }\n").unwrap();
+        fs::write(root.join("new.rs"), "fn run() {}\n").unwrap();
+        let snapshot = voice_snapshot(&root.to_string_lossy()).unwrap();
+        assert_eq!(snapshot["branch"], "main");
+        let paths: Vec<&str> = snapshot["uncommitted_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|change| change["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["app.rs", "new.rs"]);
+        assert!(snapshot["diff_size"]
+            .as_str()
+            .unwrap()
+            .contains("1 file changed"));
+        assert!(snapshot["recent_commits"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("Add the app"));
+        assert!(voice_snapshot("/definitely/missing/folder").is_none());
+    }
+}
+
+/// Changed files Amarbot is shown at most; the rest are counted.
+const VOICE_SNAPSHOT_FILES: usize = 40;
+
+/// What Amarbot can see of the workspace without asking the agent: branch,
+/// uncommitted changes and their size, and recent commits. `None` when the
+/// folder is missing or not a git repository. Cheap: four git commands.
+pub fn voice_snapshot(workspace_path: &str) -> Option<serde_json::Value> {
+    let root = PathBuf::from(workspace_path);
+    if !root.is_dir() {
+        return None;
+    }
+    let text = |args: &[&str]| -> Option<String> {
+        let output = git_output(&root, args).ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let branch = text(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .or_else(|| text(&["rev-parse", "--short", "HEAD"]))?;
+    let changes = workspace_changes(&root).unwrap_or_default();
+    let shown: Vec<_> = changes
+        .iter()
+        .take(VOICE_SNAPSHOT_FILES)
+        .map(|change| serde_json::json!({ "path": change.path, "status": change.status }))
+        .collect();
+    let commits: Vec<String> = text(&["log", "--oneline", "--no-decorate", "-5"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    Some(serde_json::json!({
+        "branch": branch,
+        "uncommitted_changes": shown,
+        "more_changed_files": changes.len().saturating_sub(VOICE_SNAPSHOT_FILES),
+        "diff_size": text(&["diff", "HEAD", "--shortstat"]).filter(|stat| !stat.is_empty()),
+        "recent_commits": commits,
+    }))
 }

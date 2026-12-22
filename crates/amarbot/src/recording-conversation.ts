@@ -372,8 +372,8 @@ export async function connectRecordingConversation(
       ) {
         speak(
           event.phase === "approval_required"
-            ? event.text || "The agent is waiting for your approval."
-            : "The agent has a question for you.",
+            ? event.text || "I need your approval to continue."
+            : "I have a question for you.",
           event.approvalRequestId
             ? () => {
                 announcedApproval = event.approvalRequestId;
@@ -381,6 +381,9 @@ export async function connectRecordingConversation(
             : undefined,
         );
       }
+      // Said before the work starts; the reply that follows is spoken in full.
+      if (audible && event.phase === "acknowledged" && event.text)
+        speak(event.text);
       if (
         audible &&
         (event.phase === "reply_delta" || event.phase === "reply")

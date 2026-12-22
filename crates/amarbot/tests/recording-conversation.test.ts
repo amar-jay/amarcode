@@ -167,6 +167,25 @@ test("new speech keeps a turn that has not reached the daemon and orders the pro
   conversation.close();
 });
 
+test("speaks the handoff line, then the whole reply", async () => {
+  const { submissions, spoken, speak, phase } = await recordingHarness();
+  const id = await speak();
+  const turn = submissions[0]!;
+  turn.emit(phase({ turnId: id, phase: "transcript", text: "Fix the build" }));
+  turn.emit(
+    phase({
+      turnId: id,
+      phase: "acknowledged",
+      text: "On it: I'll fix the build.",
+    }),
+  );
+  turn.emit(phase({ turnId: id, phase: "agent_started" }));
+  turn.emit(
+    phase({ turnId: id, phase: "reply", text: "The build passes now." }),
+  );
+  expect(spoken).toEqual(["On it: I'll fix the build.", "The build passes now."]);
+});
+
 test("holds a detached reply until the newer speech is understood", async () => {
   const { conversation, submissions, spoken, talk, phase } =
     await recordingHarness();

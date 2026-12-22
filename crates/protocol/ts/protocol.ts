@@ -376,7 +376,13 @@ reply?: string,
 /**
  * Technical prompt written by Amarbot for the agent.
  */
-prompt?: string, };
+prompt?: string,
+/**
+ * What Amarbot says as it hands work off, such as "On it: I'll fix the
+ * import and rerun the tests." Speak it, then send `prompt` as usual.
+ * Older daemons omit it.
+ */
+acknowledgement?: string, };
 
 export type VoiceAction = "status" | "prompt" | "backchannel" | "pause" | "resume" | "stop_speaking" | "stop_work" | "replace";
 

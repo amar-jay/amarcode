@@ -98,12 +98,12 @@ const phaseLabels: Record<VoicePhase, string> = {
   ready: "Ready to listen",
   listening: "Listening",
   transcribing: "Transcribing",
-  waiting: "Waiting for the agent",
-  agent_queued: "Voice prompt queued",
+  waiting: "Working on it",
+  agent_queued: "Queued after the current work",
   agent_queue_paused: "Queue paused. Resume it in the chat.",
-  replying: "Agent replying",
-  approval_required: "The agent needs your approval",
-  input_required: "The agent has a question",
+  replying: "Replying",
+  approval_required: "Needs your approval",
+  input_required: "Has a question for you",
 };
 
 export function AmarbotVoicePanel({

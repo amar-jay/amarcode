@@ -734,13 +734,19 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
     // round trip. Without readable chat history, judge the speech alone.
     let mut intent = judged_chat_id.as_ref().map(|chat_id| {
         tokio::task::block_in_place(|| {
-            let recent: Vec<crate::protocol::Message> = app
+            let detail = app
                 .chats
                 .get_with_message_page(
                     &chat_id,
                     crate::service::voice_intent::VOICE_INTENT_CONTEXT_MESSAGES,
                     None,
                 )
+                .ok();
+            // What Amarbot can answer from without asking the agent.
+            let workspace = detail.as_ref().and_then(|detail| {
+                crate::service::workspace::voice_snapshot(&detail.chat.workspace_path)
+            });
+            let recent: Vec<crate::protocol::Message> = detail
                 .map(|detail| {
                     detail
                         .messages
@@ -773,6 +779,7 @@ async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
                 context,
                 approval.as_ref().map(|(_, _, notice)| notice.as_str()),
                 playback_context.as_ref(),
+                workspace.as_ref(),
                 (voice_turn_id.is_some() && !approval_requested)
                     .then_some(&mut speech as &mut dyn FnMut(&str)),
             )
