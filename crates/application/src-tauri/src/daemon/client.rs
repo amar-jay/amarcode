@@ -208,6 +208,27 @@ impl DaemonClient {
         self.call(methods::RESTORE_VOICE_MEMORY, params).await
     }
 
+    pub async fn voice_context(
+        &self,
+        params: amarcode_protocol::rpc::VoiceContextParams,
+    ) -> Result<amarcode_protocol::rpc::VoiceContext, String> {
+        self.call(methods::VOICE_CONTEXT, params).await
+    }
+
+    pub async fn record_voice_exchange(
+        &self,
+        params: amarcode_protocol::rpc::RecordVoiceExchangeParams,
+    ) -> Result<serde_json::Value, String> {
+        self.call(methods::RECORD_VOICE_EXCHANGE, params).await
+    }
+
+    pub async fn approve_voice_request(
+        &self,
+        params: amarcode_protocol::rpc::ApproveVoiceRequestParams,
+    ) -> Result<amarcode_protocol::rpc::ApproveVoiceRequestResult, String> {
+        self.call(methods::APPROVE_VOICE_REQUEST, params).await
+    }
+
     pub async fn client_log(
         &self,
         params: amarcode_protocol::rpc::ClientLogParams,

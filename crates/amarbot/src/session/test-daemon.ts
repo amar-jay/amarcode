@@ -16,6 +16,20 @@ export function installTestDaemon() {
     updatePromptQueue: vi.fn<AmarbotDaemon["updatePromptQueue"]>(),
     transcriptionHints: vi.fn<AmarbotDaemon["transcriptionHints"]>(),
     getVoiceMemory: vi.fn<AmarbotDaemon["getVoiceMemory"]>(),
+    voiceContext: vi.fn<AmarbotDaemon["voiceContext"]>(async () => ({
+      agent: "idle",
+      messages: [],
+      workspace: null,
+      activity: [],
+      plan: null,
+      memory: { recent: [], older: [], constraints: [] },
+    })),
+    recordVoiceExchange: vi.fn<AmarbotDaemon["recordVoiceExchange"]>(
+      async () => {},
+    ),
+    approveVoiceRequest: vi.fn<AmarbotDaemon["approveVoiceRequest"]>(
+      async () => ({ approved: true }),
+    ),
     restoreVoiceMemory: vi.fn<AmarbotDaemon["restoreVoiceMemory"]>(),
     clientLog: vi.fn<AmarbotDaemon["clientLog"]>(async () => {}),
     discoverCommands: vi.fn<AmarbotDaemon["discoverCommands"]>(

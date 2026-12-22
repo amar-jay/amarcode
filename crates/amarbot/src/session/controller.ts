@@ -11,7 +11,8 @@ import {
   type VoiceConversation,
   type VoiceTurnEvent,
 } from "../engine";
-import { runBrowserVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
+import { narrateProgress } from "./brain";
+import { runVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
 import { createDesktopSpeechPlayback } from "./desktop-speech";
 import { createDirectTranscriber } from "./direct-transcription";
 import { echoDeviceKey, loadEchoDelay, saveEchoDelay } from "./echo-memory";
@@ -131,7 +132,6 @@ function connectionError(cause: unknown): string {
 
 type Attempt = {
   presence?: ReturnType<typeof voicePresence>;
-  unsubscribeProgress?: () => void;
   abort: AbortController;
   stream?: MediaStream;
   conversation?: VoiceConversation;
@@ -145,7 +145,6 @@ type Attempt = {
 
 function release(attempt: Attempt | null) {
   attempt?.saveEcho?.();
-  attempt?.unsubscribeProgress?.();
   attempt?.presence?.cancel();
   attempt?.abort.abort();
   attempt?.conversation?.close();
@@ -382,46 +381,26 @@ export function createVoiceSession(options: VoiceSessionOptions) {
       if (attempt !== session) return;
       /** Each turn's transcript, until its reply arrives. */
       const transcripts = new Map<string, string>();
+      // While work runs, Amarbot says what it is doing now and then.
+      let narrated: string | undefined;
       session.presence = voicePresence(
         playback,
         audio?.context,
-        undefined,
+        async () => {
+          const line = await narrateProgress({
+            chatId,
+            last: narrated,
+            signal: session.abort.signal,
+          });
+          if (line) narrated = line;
+          return line;
+        },
         (notice) => {
           if (attempt === session) update({ notice });
         },
         syncPlaying,
         audio?.output,
       );
-      let progressTarget: { runId: string; messageId: string } | undefined;
-      session.unsubscribeProgress = amarbotDaemon().subscribeEvents((event) => {
-        if (attempt !== session) return;
-        if (event.type === "sessionStateUpdated") {
-          const { snapshot } = event.payload;
-          if (snapshot.chat_id !== chatId) return;
-          const next =
-            snapshot.run_id &&
-            snapshot.turn?.status === "started" &&
-            !snapshot.pending_requests.length
-              ? {
-                  runId: snapshot.run_id,
-                  messageId: snapshot.turn.user_message_id,
-                }
-              : undefined;
-          if (
-            next?.runId !== progressTarget?.runId ||
-            next?.messageId !== progressTarget?.messageId
-          )
-            session.presence?.progress(undefined);
-          progressTarget = next;
-        } else if (
-          event.type === "voiceProgressUpdated" &&
-          event.payload.chat_id === chatId &&
-          event.payload.run_id === progressTarget?.runId &&
-          event.payload.user_message_id === progressTarget.messageId
-        ) {
-          session.presence?.progress(event.payload.text ?? undefined);
-        }
-      });
       session.presence.ambient(ambient);
       update({ chatId });
       // Start the agent session now so it is configured before the first turn.
@@ -487,7 +466,7 @@ export function createVoiceSession(options: VoiceSessionOptions) {
           approvalRequestId,
           playbackContext,
         ) {
-          return runBrowserVoiceTurn({
+          return runVoiceTurn({
             chatId,
             agentId: options.agentId,
             audio: blob,

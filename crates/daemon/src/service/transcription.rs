@@ -315,12 +315,6 @@ mod tests {
             mime_type: mime.into(),
             language: None,
             context_chat_id: None,
-            intent_chat_id: None,
-            interrupting: false,
-            approval_request_id: None,
-            voice_turn_id: None,
-            playback_context: None,
-            transcript: None,
         };
         assert!(transcribe_audio(params("", "audio/webm"))
             .unwrap_err()

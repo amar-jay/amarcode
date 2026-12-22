@@ -1,16 +1,18 @@
 import type {
+  ApproveVoiceRequestResult,
   CancelResult,
   ClientLogParams,
   EditorEvent,
   GetChatResult,
   PromptAttachment,
   PromptQueueState,
+  RecordVoiceExchangeParams,
   SessionConfigAssignment,
   TranscribeAudioResult,
   TranscriptionHints,
   TranscriptionHintsParams,
+  VoiceContext,
   VoiceMemorySnapshot,
-  VoicePlaybackContext,
 } from "@amarcode/protocol";
 
 /**
@@ -22,14 +24,18 @@ export interface AmarbotDaemon {
     audioBase64: string,
     mimeType: string,
     language?: string,
-    intentChatId?: string,
     contextChatId?: string,
-    interrupting?: boolean,
-    approvalRequestId?: string,
-    voiceTurnId?: string,
-    playbackContext?: VoicePlaybackContext,
-    transcript?: string,
   ): Promise<TranscribeAudioResult>;
+  /** Everything Amarbot sees besides the user's words. */
+  voiceContext(
+    chatId: string,
+    approvalRequestId?: string,
+  ): Promise<VoiceContext>;
+  recordVoiceExchange(params: RecordVoiceExchangeParams): Promise<void>;
+  approveVoiceRequest(
+    chatId: string,
+    requestId: string,
+  ): Promise<ApproveVoiceRequestResult>;
   enqueuePrompt(
     requestId: string,
     chatId: string,

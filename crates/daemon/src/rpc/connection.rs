@@ -231,12 +231,6 @@ fn event_matches(
     filter: &SubscribeEventsParams,
     store: &Store,
 ) -> Result<bool> {
-    if let Some(turn) = &filter.voice_turn_id {
-        return Ok(
-            matches!(event, EditorEvent::VoiceReplyUpdated { chat_id, turn_id, .. }
-            if turn_id == turn && filter.chat_id.as_ref() == Some(chat_id)),
-        );
-    }
     if filter.chat_id.is_none() && filter.run_id.is_none() && filter.session_id.is_none() {
         return Ok(true);
     }
@@ -247,16 +241,11 @@ fn event_matches(
             run_id: snapshot.run_id.clone(),
             session_id: None,
         },
-        EditorEvent::VoiceReplyUpdated { chat_id, .. } | EditorEvent::ChatUpdated { chat_id } => {
-            EventScope {
-                chat_id: Some(chat_id.clone()),
-                ..EventScope::default()
-            }
-        }
-        EditorEvent::VoiceProgressUpdated {
-            chat_id, run_id, ..
-        }
-        | EditorEvent::TurnUpdated {
+        EditorEvent::ChatUpdated { chat_id } => EventScope {
+            chat_id: Some(chat_id.clone()),
+            ..EventScope::default()
+        },
+        EditorEvent::TurnUpdated {
             chat_id, run_id, ..
         }
         | EditorEvent::ContextRestoration {
@@ -570,7 +559,6 @@ mod tests {
         assert!(event_matches(
             &event,
             &SubscribeEventsParams {
-                voice_turn_id: None,
                 chat_id: Some("chat-1".into()),
                 run_id: Some("run-1".into()),
                 session_id: None,
@@ -578,33 +566,6 @@ mod tests {
             &store,
         )
         .expect("filter event"));
-    }
-
-    #[test]
-    fn voice_reply_subscription_matches_only_the_named_chat_and_turn() {
-        let store = Store::open(std::path::Path::new(":memory:")).expect("store");
-        let filter = SubscribeEventsParams {
-            voice_turn_id: Some("voice-1".into()),
-            chat_id: Some("chat-1".into()),
-            run_id: None,
-            session_id: None,
-        };
-        for (chat, turn, matches) in [
-            ("chat-1", "voice-1", true),
-            ("chat-2", "voice-1", false),
-            ("chat-1", "voice-2", false),
-        ] {
-            let event = EditorEvent::VoiceReplyUpdated {
-                chat_id: chat.into(),
-                turn_id: turn.into(),
-                text: "First sentence.".into(),
-            };
-            assert_eq!(event_matches(&event, &filter, &store).unwrap(), matches);
-        }
-        let event = EditorEvent::ChatUpdated {
-            chat_id: "chat-1".into(),
-        };
-        assert!(!event_matches(&event, &filter, &store).unwrap());
     }
 
     #[test]
@@ -661,7 +622,6 @@ mod tests {
             .expect("create message");
 
         let session_filter = SubscribeEventsParams {
-            voice_turn_id: None,
             chat_id: None,
             run_id: None,
             session_id: Some("session-1".into()),
@@ -682,7 +642,6 @@ mod tests {
         assert!(!event_matches(
             &message_event,
             &SubscribeEventsParams {
-                voice_turn_id: None,
                 chat_id: Some("another-chat".into()),
                 ..SubscribeEventsParams::default()
             },

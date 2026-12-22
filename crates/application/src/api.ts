@@ -349,32 +349,41 @@ export const daemonApi = {
     audioBase64: string,
     mimeType: string,
     language?: string,
-    /** Also judge whether the speech is meant for the agent in this chat. */
-    intentChatId?: string,
+    /** Chat whose workspace and recent terms guide recognition. */
     contextChatId?: string,
-    /** The speech began over agent work or a reply; classify its action. */
-    interrupting?: boolean,
-    approvalRequestId?: string,
-    voiceTurnId?: string,
-    playbackContext?: import("@/generated/protocol").VoicePlaybackContext,
-    /** Speech the client already transcribed; the daemon skips transcription. */
-    transcript?: string,
   ): Promise<TranscribeAudioResult> =>
     invoke("transcribe_audio", {
       params: {
         audio_base64: audioBase64,
         mime_type: mimeType,
         language: language ?? null,
-        ...(intentChatId ? { intent_chat_id: intentChatId } : {}),
         ...(contextChatId ? { context_chat_id: contextChatId } : {}),
-        ...(interrupting ? { interrupting: true } : {}),
-        ...(voiceTurnId ? { voice_turn_id: voiceTurnId } : {}),
-        ...(playbackContext ? { playback_context: playbackContext } : {}),
-        ...(transcript !== undefined ? { transcript } : {}),
+      },
+    }),
+  /** Everything Amarbot sees besides the user's words, for one chat. */
+  voiceContext: (
+    chatId: string,
+    approvalRequestId?: string,
+  ): Promise<import("@/generated/protocol").VoiceContext> =>
+    invoke("voice_context", {
+      params: {
+        chat_id: chatId,
         ...(approvalRequestId
           ? { approval_request_id: approvalRequestId }
           : {}),
       },
+    }),
+  /** Add an exchange to Amarbot's memory with the state for the next turn. */
+  recordVoiceExchange: (
+    params: import("@/generated/protocol").RecordVoiceExchangeParams,
+  ): Promise<void> => invoke("record_voice_exchange", { params }),
+  /** Accept once the approval the user consented to by voice. */
+  approveVoiceRequest: (
+    chatId: string,
+    requestId: string,
+  ): Promise<import("@/generated/protocol").ApproveVoiceRequestResult> =>
+    invoke("approve_voice_request", {
+      params: { chat_id: chatId, request_id: requestId },
     }),
   deleteChat: (chatId: string): Promise<DeleteChatResult> =>
     invoke("delete_chat", { chatId }),

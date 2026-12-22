@@ -8,6 +8,7 @@ export type {
   InterruptReason,
   SpeechSource,
   VoiceAction,
+  VoicePlaybackContext,
   VoiceTurnEvent,
 } from "./protocol";
 

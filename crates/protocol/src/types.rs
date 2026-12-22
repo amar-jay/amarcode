@@ -225,10 +225,6 @@ pub struct MessageDetail {
 /// Authoritative runtime state. Revisions are comparable only within one daemon instance.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct ChatSessionSnapshot {
-    /// Recent scoped ACP activity suitable for a spoken progress update.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub voice_progress: Option<String>,
     pub daemon_instance_id: String,
     pub chat_id: String,
     #[ts(type = "number")]

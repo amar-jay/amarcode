@@ -51,7 +51,7 @@ pub struct SessionManager {
 }
 
 impl SessionManager {
-    pub(crate) fn voice_conversations(&self) -> &crate::service::voice_intent::VoiceConversations {
+    pub(crate) fn voice_conversations(&self) -> &crate::service::voice_context::VoiceConversations {
         &self.inner.voice_conversations
     }
 

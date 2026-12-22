@@ -66,26 +66,6 @@ fn handle_inbound(
             inner
                 .voice_conversations
                 .observe(chat_id, run_id, &envelope);
-            if crate::service::voice_intent::is_voice_activity(&envelope) {
-                let snapshot = inner
-                    .state
-                    .lock()
-                    .map_err(|_| Error::msg("session lock poisoned"))?
-                    .snapshot(chat_id);
-                if snapshot.run_id.as_deref() == Some(run_id) {
-                    if let Some(turn) = &snapshot.turn {
-                        let _ = inner.events.send(EditorEvent::VoiceProgressUpdated {
-                            chat_id: chat_id.to_owned(),
-                            run_id: run_id.to_owned(),
-                            user_message_id: turn.user_message_id.clone(),
-                            text: inner
-                                .voice_conversations
-                                .progress(&snapshot)
-                                .map(str::to_owned),
-                        });
-                    }
-                }
-            }
         }
         AcpInbound::Request { id, method, params } => {
             let envelope = RpcEnvelope {

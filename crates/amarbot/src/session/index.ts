@@ -9,8 +9,14 @@ export {
   type AmarbotHost,
 } from "./host";
 export { amarbotLog, describeDetail } from "./log";
-export { summarizeAgentReply } from "./agent-summary";
-export { runBrowserVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
+export {
+  decide,
+  narrateProgress,
+  reportResult,
+  type BrainDecision,
+  type SpeechSituation,
+} from "./brain";
+export { runVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
 export {
   createDirectTranscriber,
   TRANSCRIPTION_ENDPOINT,
@@ -48,4 +54,4 @@ export {
   type VoiceSessionOptions,
   type VoiceSessionState,
 } from "./controller";
-export { progress as voiceProgress, voicePresence } from "./presence";
+export { voicePresence } from "./presence";

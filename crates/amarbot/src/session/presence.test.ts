@@ -1,7 +1,6 @@
 import { afterEach, it, expect, vi } from "vitest";
-import { voicePresence, progress } from "./presence";
+import { voicePresence } from "./presence";
 import type { VoiceTurnEvent } from "../engine";
-import type { ChatDetail } from "@amarcode/protocol";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -126,10 +125,8 @@ it("spaces progress, avoids repetition and respects silence", async () => {
   await vi.advanceTimersByTimeAsync(40000);
   expect(engine.play).toHaveBeenCalledTimes(1);
 });
-it("plays only the latest pushed progress and discards it on interruption", async () => {
-  const { controller, engine, turn } = setup(null);
-  controller.progress("Reading files.");
-  controller.progress("Running tests.");
+it("speaks Amarbot's narration and drops it on interruption", async () => {
+  const { controller, engine, turn } = setup(async () => "Running tests.");
   await vi.advanceTimersByTimeAsync(7_000);
   expect(engine.play).toHaveBeenCalledExactlyOnceWith(
     "Running tests.",
@@ -146,35 +143,11 @@ it("plays only the latest pushed progress and discards it on interruption", asyn
   expect(controller.playback?.narrationContext().completed?.text).toBe(
     "Running tests.",
   );
-  controller.progress("Finished running tests.");
   turn("listening", "two");
   await vi.advanceTimersByTimeAsync(20_000);
   expect(engine.play).toHaveBeenCalledTimes(1);
   expect(engine.stop).toHaveBeenCalled();
 });
-it("ignores completed tools even when an earlier event says running", () => {
-  const detail = {
-    session_state: { turn: { user_message_id: "u" } },
-    messages: [
-      { message: { id: "u" } },
-      {
-        message: { role: "assistant" },
-        parts: ["in_progress", "completed"].map((status) => ({
-          kind: "tool_call",
-          content_json: JSON.stringify({
-            toolCallId: "t",
-            kind: "read",
-            status,
-          }),
-        })),
-      },
-    ],
-  } as unknown as ChatDetail;
-  expect(progress(detail)).toBeUndefined();
-  detail.messages[1]!.parts.pop();
-  expect(progress(detail)).toContain("reading");
-});
-
 it("cancels slow cues on fresh speech and distinguishes repeated failures", async () => {
   vi.useFakeTimers();
   const status = vi.fn();

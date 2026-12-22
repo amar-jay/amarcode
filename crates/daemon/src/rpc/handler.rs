@@ -202,6 +202,18 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
                     .restore(&p.chat_id, p.memory),
             )?))
         }
+        methods::VOICE_CONTEXT => Ok(DispatchOutcome::Result(tokio::task::block_in_place(
+            || voice_context(app, params),
+        )?)),
+        methods::RECORD_VOICE_EXCHANGE => {
+            app.sessions
+                .voice_conversations()
+                .record(parse_params(params)?)?;
+            Ok(DispatchOutcome::Result(json!({})))
+        }
+        methods::APPROVE_VOICE_REQUEST => Ok(DispatchOutcome::Result(tokio::task::block_in_place(
+            || approve_voice_request(app, params),
+        )?)),
         methods::CLIENT_LOG => {
             super::client_log::record(parse_params(params)?)?;
             Ok(DispatchOutcome::Result(json!({})))
@@ -316,12 +328,7 @@ fn get_chat(app: &App, params: Value) -> Result<Value> {
         }
         let mut value = chat_detail_json(&detail)?;
         value["prompt_queue"] = serde_json::to_value(app.prompt_queue.state(&p.chat_id)?)?;
-        let mut snapshot = app.sessions.session_snapshot(&p.chat_id)?;
-        snapshot.voice_progress = app
-            .sessions
-            .voice_conversations()
-            .progress(&snapshot)
-            .map(str::to_owned);
+        let snapshot = app.sessions.session_snapshot(&p.chat_id)?;
         value["session_state"] = serde_json::to_value(snapshot)?;
         value["session_commands"] =
             serde_json::to_value(app.sessions.session_commands(&p.chat_id)?)?;
@@ -658,9 +665,68 @@ async fn cancel_subagent(app: &App, params: Value) -> Result<Value> {
     })
 }
 
-/// Whisper output for a long utterance is a few kilobytes; this only
-/// rejects abuse of the text path.
-const MAX_CLIENT_TRANSCRIPT_BYTES: usize = 16 * 1024;
+/// What Amarbot sees besides the user's words, in one call: the agent's
+/// state, recent messages, the workspace, the agent's activity and plan,
+/// Amarbot's memory, and the announced approval if it can still be accepted.
+fn voice_context(app: &App, params: Value) -> Result<Value> {
+    use crate::service::voice_context::{VOICE_CONTEXT_MESSAGES, VOICE_CONTEXT_MESSAGE_CHARS};
+    let p: crate::protocol::rpc::VoiceContextParams = parse_params(params)?;
+    let detail = app
+        .chats
+        .get_with_message_page(&p.chat_id, VOICE_CONTEXT_MESSAGES, None)?;
+    let run_id = app
+        .sessions
+        .session_snapshot(&p.chat_id)
+        .ok()
+        .and_then(|snapshot| snapshot.run_id);
+    let voice = app.sessions.voice_conversations();
+    let (activity, plan) = voice.work_context(&p.chat_id, run_id.as_deref());
+    let messages = detail
+        .messages
+        .iter()
+        .filter_map(|item| {
+            let role = match item.message.role {
+                crate::protocol::MessageRole::User => "user",
+                crate::protocol::MessageRole::Assistant => "assistant",
+                _ => return None,
+            };
+            let text = item.message.content.trim();
+            (!text.is_empty()).then(|| crate::protocol::rpc::VoiceContextMessage {
+                role: role.into(),
+                text: text.chars().take(VOICE_CONTEXT_MESSAGE_CHARS).collect(),
+            })
+        })
+        .collect();
+    to_value(crate::protocol::rpc::VoiceContext {
+        agent: voice_agent_state(app, &p.chat_id),
+        messages,
+        workspace: crate::service::workspace::voice_snapshot(&detail.chat.workspace_path)
+            .unwrap_or(Value::Null),
+        activity,
+        plan: plan.unwrap_or_default(),
+        memory: voice.working_memory(&p.chat_id),
+        approval: p.approval_request_id.and_then(|id| {
+            voice_approval(app, &p.chat_id, &id).map(|(request_id, _, notice)| {
+                crate::protocol::rpc::VoiceApproval { request_id, notice }
+            })
+        }),
+    })
+}
+
+/// Accept the announced approval once, only if it is still the single
+/// pending request with one "allow once" option.
+fn approve_voice_request(app: &App, params: Value) -> Result<Value> {
+    let p: crate::protocol::rpc::ApproveVoiceRequestParams = parse_params(params)?;
+    let approved = voice_approval(app, &p.chat_id, &p.request_id).is_some_and(|(id, option, _)| {
+        app.sessions
+            .respond_to_agent(
+                &id,
+                json!({ "outcome": { "outcome": "selected", "optionId": option } }),
+            )
+            .is_ok()
+    });
+    to_value(crate::protocol::rpc::ApproveVoiceRequestResult { approved })
+}
 
 /// Recognition hints from the chat's workspace and its recent messages.
 fn transcription_vocabulary(app: &App, chat_id: &str) -> String {
@@ -682,146 +748,16 @@ fn transcription_vocabulary(app: &App, chat_id: &str) -> String {
 }
 
 async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
-    let mut p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
-    let intent_chat_id = p.intent_chat_id.clone();
-    // The client reports whether a voice reply is playing, held, or paused;
-    // whether the agent is busy is read from the chat itself.
-    let playback_context = p.playback_context.clone();
-    let speaking = playback_context
-        .as_ref()
-        .map_or(p.interrupting, |playback| playback.speaking);
-    let screen = intent_chat_id.is_some();
-    let state_chat_id = intent_chat_id.clone().or_else(|| p.context_chat_id.clone());
-    let agent = state_chat_id
-        .as_deref()
-        .map(|chat_id| tokio::task::block_in_place(|| voice_agent_state(app, chat_id)))
-        .unwrap_or(crate::service::AgentState::Idle);
-    let context = crate::service::SpeechContext {
-        agent,
-        speaking,
-        screen,
-    };
-    let judged_chat_id = state_chat_id;
-    let approval = judged_chat_id
-        .as_deref()
-        .zip(p.approval_request_id.as_deref())
-        .and_then(|(chat_id, id)| voice_approval(app, chat_id, id));
-    let approval_requested = p.approval_request_id.is_some();
-    let voice_turn_id = p
-        .voice_turn_id
-        .clone()
-        .filter(|id| !id.is_empty() && id.len() <= 128);
-    // A remote client transcribes with the gateway directly so audio never
-    // crosses the tunnel; it then sends only the text.
-    let text = match p.transcript.take().map(|text| text.trim().to_owned()) {
-        Some(text) if text.is_empty() => return Err(Error::msg("No speech was transcribed.")),
-        Some(text) if text.len() > MAX_CLIENT_TRANSCRIPT_BYTES => {
-            return Err(Error::msg("Transcript is too long."))
-        }
-        Some(text) => text,
-        None => tokio::task::block_in_place(|| {
-            let context = p
-                .context_chat_id
-                .clone()
-                .or_else(|| p.intent_chat_id.clone());
-            let vocabulary = context
-                .map(|id| transcription_vocabulary(app, &id))
-                .unwrap_or_default();
-            crate::service::transcription::transcribe_audio_with_vocabulary(p, &vocabulary)
-        })?,
-    };
-    // Judge intent here, beside transcription, so a remote client makes one
-    // round trip. Without readable chat history, judge the speech alone.
-    let mut intent = judged_chat_id.as_ref().map(|chat_id| {
-        tokio::task::block_in_place(|| {
-            let detail = app
-                .chats
-                .get_with_message_page(
-                    &chat_id,
-                    crate::service::voice_intent::VOICE_INTENT_CONTEXT_MESSAGES,
-                    None,
-                )
-                .ok();
-            // What Amarbot can answer from without asking the agent.
-            let workspace = detail.as_ref().and_then(|detail| {
-                crate::service::workspace::voice_snapshot(&detail.chat.workspace_path)
-            });
-            let recent: Vec<crate::protocol::Message> = detail
-                .map(|detail| {
-                    detail
-                        .messages
-                        .into_iter()
-                        .map(|item| item.message)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let run_id = app
-                .sessions
-                .session_snapshot(&chat_id)
-                .ok()
-                .and_then(|snapshot| snapshot.run_id);
-            let mut speech = |text: &str| {
-                if let Some(turn_id) = &voice_turn_id {
-                    let _ = app
-                        .events
-                        .send(crate::protocol::EditorEvent::VoiceReplyUpdated {
-                            chat_id: chat_id.clone(),
-                            turn_id: turn_id.clone(),
-                            text: text.to_owned(),
-                        });
-                }
-            };
-            app.sessions.voice_conversations().judge(
-                &chat_id,
-                run_id.as_deref(),
-                &recent,
-                &text,
-                context,
-                approval.as_ref().map(|(_, _, notice)| notice.as_str()),
-                playback_context.as_ref(),
-                workspace.as_ref(),
-                (voice_turn_id.is_some() && !approval_requested)
-                    .then_some(&mut speech as &mut dyn FnMut(&str)),
-            )
-        })
-    });
-    if let Some(decision) = intent.as_mut() {
-        if decision.approve_once || (approval_requested && approval.is_none()) {
-            let approved = decision.approve_once
-                && approval.as_ref().is_some_and(|(id, option, _)| {
-                    judged_chat_id.as_deref().is_some_and(|chat_id| {
-                        voice_approval(app, chat_id, id)
-                            .is_some_and(|(_, current_option, _)| current_option == *option)
-                    }) && tokio::task::block_in_place(|| {
-                        app.sessions.respond_to_agent(
-                            id,
-                            json!({
-                                "outcome": {"outcome": "selected", "optionId": option}
-                            }),
-                        )
-                    })
-                    .is_ok()
-                });
-            decision.approve_once = false;
-            decision.prompt = None;
-            decision.action = None;
-            decision.reply = Some(if approved {
-                "Approved for this request.".into()
-            } else {
-                "I couldn't confirm that approval. Check the pending request in the chat.".into()
-            });
-        }
-    }
-    if intent.as_ref().is_some_and(|i| !i.addressed) {
-        tracing::info!("hands-free transcript withheld by intent check");
-    }
-    if let Some(action) = intent.as_ref().and_then(|i| i.action) {
-        tracing::info!(?action, ?agent, speaking, "voice interruption classified");
-    }
-    if intent.as_ref().is_some_and(|i| i.reply.is_some()) {
-        tracing::info!("voice speech answered by Amarbot");
-    }
-    to_value(crate::protocol::rpc::TranscribeAudioResult { text, intent })
+    let p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
+    let text = tokio::task::block_in_place(|| {
+        let vocabulary = p
+            .context_chat_id
+            .as_deref()
+            .map(|id| transcription_vocabulary(app, id))
+            .unwrap_or_default();
+        crate::service::transcription::transcribe_audio_with_vocabulary(p, &vocabulary)
+    })?;
+    to_value(crate::protocol::rpc::TranscribeAudioResult { text })
 }
 
 fn voice_approval(app: &App, chat_id: &str, request_id: &str) -> Option<(String, String, String)> {
@@ -860,9 +796,9 @@ fn voice_approval(app: &App, chat_id: &str, request_id: &str) -> Option<(String,
 }
 
 /// What the chat's agent is doing, for judging speech. Unreadable state is idle.
-fn voice_agent_state(app: &App, chat_id: &str) -> crate::service::AgentState {
+fn voice_agent_state(app: &App, chat_id: &str) -> crate::protocol::rpc::VoiceAgentState {
+    use crate::protocol::rpc::VoiceAgentState as AgentState;
     use crate::protocol::TurnStatus;
-    use crate::service::AgentState;
     let snapshot = app.sessions.session_snapshot(chat_id).ok();
     let queued = app
         .prompt_queue
@@ -979,25 +915,75 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_client_transcript_skips_transcription_and_needs_no_audio() {
-        let (_directory, app) = test_app().await;
-        let reply = dispatch(
+    async fn voice_context_records_exchanges_and_guards_approvals() {
+        let (directory, app) = test_app().await;
+        let chat = result(
+            dispatch(
+                &app,
+                methods::CREATE_CHAT,
+                json!({ "workspace_path": directory.path().to_string_lossy() }),
+            )
+            .await
+            .unwrap(),
+        );
+        let chat_id = chat["id"].as_str().unwrap().to_owned();
+        let context = |approval: Option<&str>| {
+            let app = &app;
+            let chat_id = chat_id.clone();
+            let approval = approval.map(str::to_owned);
+            async move {
+                result(
+                    dispatch(
+                        app,
+                        methods::VOICE_CONTEXT,
+                        json!({ "chat_id": chat_id, "approval_request_id": approval }),
+                    )
+                    .await
+                    .unwrap(),
+                )
+            }
+        };
+        let empty = context(None).await;
+        assert_eq!(empty["agent"], "idle");
+        assert_eq!(empty["messages"], json!([]));
+        // The temporary folder is not a git repository.
+        assert_eq!(empty["workspace"], Value::Null);
+        assert_eq!(empty["memory"]["recent"], json!([]));
+
+        dispatch(
             &app,
-            methods::TRANSCRIBE_AUDIO,
-            json!({ "audio_base64": "", "mime_type": "audio/wav", "transcript": "  Fix the build  " }),
+            methods::RECORD_VOICE_EXCHANGE,
+            json!({
+                "chat_id": chat_id,
+                "exchange": { "user": "fix the build", "reply": "Fix the failing build." },
+                "constraints": ["No new dependencies"],
+                "handoff": "Fix the failing build."
+            }),
         )
         .await
         .unwrap();
-        assert_eq!(result(reply)["text"], "Fix the build");
-        for transcript in [" ".to_owned(), "x".repeat(MAX_CLIENT_TRANSCRIPT_BYTES + 1)] {
-            assert!(dispatch(
+        let memory = context(None).await["memory"].clone();
+        assert_eq!(memory["recent"][0]["user"], "fix the build");
+        assert_eq!(memory["constraints"], json!(["No new dependencies"]));
+        assert_eq!(memory["handoff"], "Fix the failing build.");
+
+        // An approval that is not pending is neither offered nor accepted.
+        assert!(context(Some("missing")).await.get("approval").is_none());
+        let approved = result(
+            dispatch(
                 &app,
-                methods::TRANSCRIBE_AUDIO,
-                json!({ "audio_base64": "", "mime_type": "audio/wav", "transcript": transcript }),
+                methods::APPROVE_VOICE_REQUEST,
+                json!({ "chat_id": chat_id, "request_id": "missing" }),
             )
             .await
-            .is_err());
-        }
+            .unwrap(),
+        );
+        assert_eq!(approved, json!({ "approved": false }));
+        assert!(
+            dispatch(&app, methods::VOICE_CONTEXT, json!({ "chat_id": "nope" }))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -2,7 +2,6 @@ import slow from "./recovery-slow.wav?inline";
 import missed from "./recovery-missed.wav?inline";
 import again from "./recovery-again.wav?inline";
 import type { VoiceTurnEvent } from "../engine";
-import type { ChatDetail } from "@amarcode/protocol";
 import { renderVoiceAmbience, voiceAmbienceCount } from "./ambience";
 
 type Playback = {
@@ -21,45 +20,6 @@ type Playback = {
   isPlaying(): boolean;
   stop(): void;
 };
-
-export function progress(detail: ChatDetail) {
-  const turn = detail.session_state.turn;
-  if (!turn) return;
-  const index = detail.messages.findIndex(
-    (m) => m.message.id === turn.user_message_id,
-  );
-  if (index < 0) return;
-  const seen = new Set<string>();
-  for (const message of detail.messages.slice(index + 1).reverse()) {
-    if (message.message.role === "user") return;
-    for (const part of [...message.parts].reverse()) {
-      if (part.kind !== "tool_call") continue;
-      try {
-        const tool = JSON.parse(part.content_json);
-        const id = tool.toolCallId ?? tool.tool_call_id;
-        if (!id || seen.has(id) || !tool.status) continue;
-        seen.add(id);
-        if (tool.status !== "in_progress") continue;
-        switch (tool.kind) {
-          case "read":
-            return "I'm reading through the files.";
-          case "search":
-            return "I'm searching the workspace.";
-          case "edit":
-            return "I'm making changes to the files.";
-          case "execute":
-            return /\b(test|tests|pytest|vitest|jest)\b/i.test(tool.title ?? "")
-              ? "I'm running tests."
-              : "I'm running a command.";
-          case "fetch":
-            return "I'm fetching information.";
-        }
-      } catch {
-        /* Ignore incomplete tool metadata. */
-      }
-    }
-  }
-}
 
 function ambience(
   context: AudioContext,
@@ -144,7 +104,6 @@ export function voicePresence(
   let speakingNotice: string | undefined;
   let completedNotice: { text: string; at: number } | undefined;
   let last = "";
-  let pendingProgress: string | undefined;
   let generation = 0;
   let ambientReady = false;
   let ambientBuffer: AudioBuffer | undefined;
@@ -184,7 +143,6 @@ export function voicePresence(
     }
     waiting = ambientReady = false;
     ambientBuffer = undefined;
-    pendingProgress = undefined;
     timers.forEach(clearTimeout);
     timers.clear();
     if (cue) engine?.stop();
@@ -222,9 +180,7 @@ export function voicePresence(
       sync();
     });
     async function check() {
-      const text = activity
-        ? await activity().catch(() => undefined)
-        : pendingProgress;
+      const text = await activity?.().catch(() => undefined);
       if (token !== generation) return;
       if (text) say(text);
       later(20000, check);
@@ -233,9 +189,6 @@ export function voicePresence(
   }
   return {
     sync,
-    progress(text: string | undefined) {
-      if (waiting && !quiet) pendingProgress = text;
-    },
     recovering: () => Boolean(recovering),
     ambient(value: boolean) {
       enabled = value;

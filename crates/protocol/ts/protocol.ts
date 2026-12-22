@@ -88,11 +88,7 @@ export type MessageDetail = { message: Message, parts: Array<MessagePart>, agent
  */
 model?: string | null, };
 
-export type ChatSessionSnapshot = {
-/**
- * Recent scoped ACP activity suitable for a spoken progress update.
- */
-voice_progress?: string, daemon_instance_id: string, chat_id: string, revision: number, run_id: string | null, agent_id: string | null, run_status: RunStatus | null, turn: SessionTurnSnapshot | null, pending_requests: Array<SessionPendingRequest>, error_message: string | null, error_kind: AgentFailureKind | null, context_restoration: string | null,
+export type ChatSessionSnapshot = { daemon_instance_id: string, chat_id: string, revision: number, run_id: string | null, agent_id: string | null, run_status: RunStatus | null, turn: SessionTurnSnapshot | null, pending_requests: Array<SessionPendingRequest>, error_message: string | null, error_kind: AgentFailureKind | null, context_restoration: string | null,
 /**
  * ACP subagent (child) sessions announced during the live run.
  */
@@ -173,11 +169,7 @@ remote_auth_required: boolean, status: string, version: string, protocol_version
 
 export type VersionResult = { version: string, protocol_version: number, };
 
-export type SubscribeEventsParams = {
-/**
- * Limit this subscription to reply deltas for one voice turn.
- */
-voice_turn_id?: string, chat_id: string | null, run_id: string | null, session_id: string | null, };
+export type SubscribeEventsParams = { chat_id: string | null, run_id: string | null, session_id: string | null, };
 
 export type InstallAgentParams = { agent_id: string, };
 
@@ -268,46 +260,13 @@ export type RespondAgentParams = { request_id: string, result: JsonValue | null,
 
 export type RespondAgentResult = { ok: boolean, request_id: string, };
 
-export type VoicePlaybackContext = { speaking: boolean, completed?: string, interrupted?: string, queued?: string, };
-
 export type TranscribeAudioParams = {
-/**
- * Speech the client already transcribed. The daemon skips
- * transcription and ignores `audio_base64` and `mime_type`. Older
- * daemons ignore this field, so send it only after `transcription_hints`
- * succeeds.
- */
-transcript?: string, playback_context?: VoicePlaybackContext,
-/**
- * Correlates optional streamed Amarbot speech with the current capture.
- */
-voice_turn_id?: string,
-/**
- * Exact approval request announced before the user began speaking.
- */
-approval_request_id?: string,
 /**
  * Chat whose workspace and recent technical terms guide recognition.
  */
-context_chat_id?: string, audio_base64: string, mime_type: string, language: string | null,
-/**
- * Also judge whether the speech is meant for the agent in this chat,
- * using its recent messages, and report it as `intent`.
- */
-intent_chat_id?: string,
-/**
- * The speech began while the agent was working or a voice reply was
- * playing. The daemon then also classifies what the user wants done
- * with that work and reports it as `intent.action`; `context_chat_id`
- * (or `intent_chat_id`) names the chat.
- */
-interrupting?: boolean, };
+context_chat_id?: string, audio_base64: string, mime_type: string, language: string | null, };
 
-export type TranscribeAudioResult = { text: string,
-/**
- * Present when `intent_chat_id` was given. Older daemons omit it.
- */
-intent?: VoiceIntent, };
+export type TranscribeAudioResult = { text: string, };
 
 export type TranscriptionHintsParams = { chat_id: string, };
 
@@ -349,45 +308,69 @@ export type GetVoiceMemoryParams = { chat_id: string, };
 
 export type RestoreVoiceMemoryParams = { chat_id: string, memory: VoiceMemorySnapshot, };
 
-export type VoiceIntent = {
-/**
- * The model recognized explicit consent for the offered one-time approval.
- */
-approve_once?: boolean,
-/**
- * False only when the speech was judged not meant for the agent.
- */
-addressed: boolean,
-/**
- * False when the check failed or timed out.
- */
-checked: boolean,
-/**
- * Present when the speech interrupted work or a reply, whether the
- * client said so or the daemon saw the agent busy. Older daemons omit it.
- */
-action?: VoiceAction,
-/**
- * Amarbot's own short spoken answer, for small talk and questions it
- * can answer from the conversation and the agent's state. When present,
- * speak it and send nothing to the agent. Older daemons omit it.
- */
-reply?: string,
-/**
- * Technical prompt written by Amarbot for the agent.
- */
-prompt?: string,
-/**
- * What Amarbot says as it hands work off, such as "On it: I'll fix the
- * import and rerun the tests." Speak it, then send `prompt` as usual.
- * Older daemons omit it.
- */
-acknowledgement?: string, };
+export type VoiceAgentState = "idle" | "working" | "waiting" | "finished";
 
-export type VoiceAction = "status" | "prompt" | "backchannel" | "pause" | "resume" | "stop_speaking" | "stop_work" | "replace";
-
-export type EditorEvent = { "type": "voiceReplyUpdated", "payload": { chat_id: string, turn_id: string,
+export type VoiceContextParams = { chat_id: string,
 /**
- * Cumulative complete sentences so dropped events can be recovered.
+ * The approval request Amarbot announced before the user spoke, to be
+ * checked and described in `approval`.
  */
-text: string, } } | { "type": "voiceProgressUpdated", "payload": { chat_id: string, run_id: string, user_message_id: string, text: string | null, } } | { "type": "sessionStateUpdated", "payload": { snapshot: ChatSessionSnapshot, } } | { "type": "chatUpdated", "payload": { chat_id: string, } } | { "type": "runUpdated", "payload": { run_id: string, status: RunStatus, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "turnUpdated", "payload": { chat_id: string, run_id: string, user_message_id: string, request_id?: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "contextRestoration", "payload": { chat_id: string, run_id: string, source: string, } } | { "type": "contextUsageUpdated", "payload": { chat_id: string, run_id: string, usage: ContextUsage, } } | { "type": "messageUpdated", "payload": { message_id: string, status: MessageStatus, } } | { "type": "messagePartAdded", "payload": { message_id: string, ordinal: number, kind: MessagePartKind, } } | { "type": "approvalRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "questionRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "workspaceFilesChanged", "payload": { workspace_path: string, paths: Array<string>, } } | { "type": "agentConnectionChanged", "payload": { agent_id: string, connected: boolean, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "agentAuthRequired", "payload": { agent_id: string, run_id: string | null, methods: JsonValue, } } | { "type": "sessionCommandsUpdated", "payload": { chat_id: string, catalog: SessionCommands, } } | { "type": "sessionConfigUpdated", "payload": { chat_id: string, options: Array<SessionConfigOption>, } } | { "type": "subagentUpdated", "payload": { chat_id: string, run_id: string, subagent: SubagentSession, } } | { "type": "subagentSessionUpdate", "payload": { chat_id: string, run_id: string, session_id: string, update: JsonValue, } };
+approval_request_id?: string, };
+
+export type VoiceContextMessage = {
+/**
+ * `user` or `assistant`.
+ */
+role: string, text: string, };
+
+export type VoiceApproval = { request_id: string,
+/**
+ * What was announced, described from the tool title.
+ */
+notice: string, };
+
+export type VoiceWorkingMemory = { recent: Array<VoiceExchange>, older: Array<VoiceExchange>, summary?: string, constraints: Array<string>,
+/**
+ * The utterance Amarbot asked about and its open question.
+ */
+clarification?: VoiceExchange,
+/**
+ * The last prompt Amarbot sent the agent.
+ */
+handoff?: string, };
+
+export type VoiceContext = { agent: VoiceAgentState,
+/**
+ * Recent chat messages, oldest first.
+ */
+messages: Array<VoiceContextMessage>,
+/**
+ * Branch, uncommitted changes, diff size, and recent commits; null
+ * outside a git repository.
+ */
+workspace: JsonValue,
+/**
+ * Tool activity of the current or last request, oldest first.
+ */
+activity: Array<JsonValue>,
+/**
+ * The agent's current or last plan; null if it has none.
+ */
+plan: JsonValue, memory: VoiceWorkingMemory,
+/**
+ * Present only when the announced approval is still the one pending
+ * request and can be accepted once.
+ */
+approval?: VoiceApproval, };
+
+export type RecordVoiceExchangeParams = { chat_id: string, exchange: VoiceExchange,
+/**
+ * The full set of standing user constraints after this exchange.
+ */
+constraints: Array<string>, clarification?: VoiceExchange, handoff?: string, };
+
+export type ApproveVoiceRequestParams = { chat_id: string, request_id: string, };
+
+export type ApproveVoiceRequestResult = { approved: boolean, };
+
+export type EditorEvent = { "type": "sessionStateUpdated", "payload": { snapshot: ChatSessionSnapshot, } } | { "type": "chatUpdated", "payload": { chat_id: string, } } | { "type": "runUpdated", "payload": { run_id: string, status: RunStatus, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "turnUpdated", "payload": { chat_id: string, run_id: string, user_message_id: string, request_id?: string, status: TurnStatus, stop_reason: string | null, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "contextRestoration", "payload": { chat_id: string, run_id: string, source: string, } } | { "type": "contextUsageUpdated", "payload": { chat_id: string, run_id: string, usage: ContextUsage, } } | { "type": "messageUpdated", "payload": { message_id: string, status: MessageStatus, } } | { "type": "messagePartAdded", "payload": { message_id: string, ordinal: number, kind: MessagePartKind, } } | { "type": "approvalRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "questionRequired", "payload": { run_id: string, request_id: string, details: JsonValue, } } | { "type": "workspaceFilesChanged", "payload": { workspace_path: string, paths: Array<string>, } } | { "type": "agentConnectionChanged", "payload": { agent_id: string, connected: boolean, error_message: string | null, error_kind: AgentFailureKind | null, } } | { "type": "agentAuthRequired", "payload": { agent_id: string, run_id: string | null, methods: JsonValue, } } | { "type": "sessionCommandsUpdated", "payload": { chat_id: string, catalog: SessionCommands, } } | { "type": "sessionConfigUpdated", "payload": { chat_id: string, options: Array<SessionConfigOption>, } } | { "type": "subagentUpdated", "payload": { chat_id: string, run_id: string, subagent: SubagentSession, } } | { "type": "subagentSessionUpdate", "payload": { chat_id: string, run_id: string, session_id: string, update: JsonValue, } };

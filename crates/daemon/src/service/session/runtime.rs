@@ -50,7 +50,6 @@ impl SessionState {
             self.snapshots
                 .entry(chat_id.to_owned())
                 .or_insert_with(|| ChatSessionSnapshot {
-                    voice_progress: None,
                     daemon_instance_id: self.instance_id.clone(),
                     chat_id: chat_id.to_owned(),
                     revision: 0,
@@ -89,7 +88,6 @@ impl SessionState {
         self.snapshots
             .entry(chat_id.to_owned())
             .or_insert_with(|| ChatSessionSnapshot {
-                voice_progress: None,
                 daemon_instance_id: self.instance_id.clone(),
                 chat_id: chat_id.to_owned(),
                 revision: 0,

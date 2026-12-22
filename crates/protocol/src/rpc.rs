@@ -58,6 +58,9 @@ pub mod methods {
     pub const CLIENT_LOG: &str = "client_log";
     pub const GET_VOICE_MEMORY: &str = "get_voice_memory";
     pub const RESTORE_VOICE_MEMORY: &str = "restore_voice_memory";
+    pub const VOICE_CONTEXT: &str = "voice_context";
+    pub const RECORD_VOICE_EXCHANGE: &str = "record_voice_exchange";
+    pub const APPROVE_VOICE_REQUEST: &str = "approve_voice_request";
 }
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -210,10 +213,6 @@ pub struct GetDaemonUpdateParams {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct SubscribeEventsParams {
-    /// Limit this subscription to reply deltas for one voice turn.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub voice_turn_id: Option<String>,
     #[serde(default)]
     pub chat_id: Option<String>,
     #[serde(default)]
@@ -537,44 +536,11 @@ pub struct CancelResult {
     pub chat_id: String,
 }
 
-/// What the client observed just before the user began speaking.
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-pub struct VoicePlaybackContext {
-    pub speaking: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub completed: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub interrupted: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub queued: Option<String>,
-}
-
 /// Audio is sent base64-encoded so it can travel over the JSON-line RPC.
 /// The daemon never persists it; it is forwarded to the configured
 /// OpenAI-compatible provider and dropped.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct TranscribeAudioParams {
-    /// Speech the client already transcribed. The daemon skips
-    /// transcription and ignores `audio_base64` and `mime_type`. Older
-    /// daemons ignore this field, so send it only after `transcription_hints`
-    /// succeeds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub transcript: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub playback_context: Option<VoicePlaybackContext>,
-    /// Correlates optional streamed Amarbot speech with the current capture.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub voice_turn_id: Option<String>,
-    /// Exact approval request announced before the user began speaking.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub approval_request_id: Option<String>,
     /// Chat whose workspace and recent technical terms guide recognition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -583,18 +549,6 @@ pub struct TranscribeAudioParams {
     pub mime_type: String,
     #[serde(default)]
     pub language: Option<String>,
-    /// Also judge whether the speech is meant for the agent in this chat,
-    /// using its recent messages, and report it as `intent`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub intent_chat_id: Option<String>,
-    /// The speech began while the agent was working or a voice reply was
-    /// playing. The daemon then also classifies what the user wants done
-    /// with that work and reports it as `intent.action`; `context_chat_id`
-    /// (or `intent_chat_id`) names the chat.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub interrupting: bool,
 }
 
 /// Lets a remote client transcribe speech itself, with the same recognition
@@ -644,6 +598,121 @@ pub struct RestoreVoiceMemoryParams {
     pub memory: VoiceMemorySnapshot,
 }
 
+/// What the agent in a chat is doing, read from the chat's runtime state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceAgentState {
+    /// No request has run, or the last one ended without completing.
+    Idle,
+    /// A request is running or queued.
+    Working,
+    /// The agent is waiting for the user's approval or answer.
+    Waiting,
+    /// The last request finished.
+    Finished,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct VoiceContextParams {
+    pub chat_id: String,
+    /// The approval request Amarbot announced before the user spoke, to be
+    /// checked and described in `approval`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval_request_id: Option<String>,
+}
+
+/// One chat message as Amarbot reads it.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct VoiceContextMessage {
+    /// `user` or `assistant`.
+    pub role: String,
+    pub text: String,
+}
+
+/// The single pending approval Amarbot may accept by voice.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct VoiceApproval {
+    pub request_id: String,
+    /// What was announced, described from the tool title.
+    pub notice: String,
+}
+
+/// Amarbot's working memory for a chat, split for the prompt: exchanges
+/// still kept verbatim, older ones already folded into `summary` (kept for
+/// lookup), and the state carried between turns.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct VoiceWorkingMemory {
+    pub recent: Vec<VoiceExchange>,
+    pub older: Vec<VoiceExchange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    pub constraints: Vec<String>,
+    /// The utterance Amarbot asked about and its open question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clarification: Option<VoiceExchange>,
+    /// The last prompt Amarbot sent the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<String>,
+}
+
+/// Everything Amarbot sees besides the user's words, gathered in one call so
+/// a client can fetch it while the user is still speaking.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct VoiceContext {
+    pub agent: VoiceAgentState,
+    /// Recent chat messages, oldest first.
+    pub messages: Vec<VoiceContextMessage>,
+    /// Branch, uncommitted changes, diff size, and recent commits; null
+    /// outside a git repository.
+    #[ts(type = "JsonValue")]
+    pub workspace: Value,
+    /// Tool activity of the current or last request, oldest first.
+    #[ts(type = "Array<JsonValue>")]
+    pub activity: Vec<Value>,
+    /// The agent's current or last plan; null if it has none.
+    #[ts(type = "JsonValue")]
+    pub plan: Value,
+    pub memory: VoiceWorkingMemory,
+    /// Present only when the announced approval is still the one pending
+    /// request and can be accepted once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval: Option<VoiceApproval>,
+}
+
+/// Append one exchange to Amarbot's memory and set the state carried to the
+/// next turn. The daemon answers `{}`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct RecordVoiceExchangeParams {
+    pub chat_id: String,
+    pub exchange: VoiceExchange,
+    /// The full set of standing user constraints after this exchange.
+    pub constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub clarification: Option<VoiceExchange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub handoff: Option<String>,
+}
+
+/// Accept, once, the approval the user consented to by voice. The daemon
+/// checks it is still the single pending request before answering it.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct ApproveVoiceRequestParams {
+    pub chat_id: String,
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct ApproveVoiceRequestResult {
+    pub approved: bool,
+}
+
 /// Severity of a client-side event written to the daemon log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -683,67 +752,6 @@ pub struct TranscriptionHints {
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct TranscribeAudioResult {
     pub text: String,
-    /// Present when `intent_chat_id` was given. Older daemons omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub intent: Option<VoiceIntent>,
-}
-
-/// Whether transcribed speech is meant for the agent.
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-pub struct VoiceIntent {
-    /// The model recognized explicit consent for the offered one-time approval.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub approve_once: bool,
-    /// False only when the speech was judged not meant for the agent.
-    pub addressed: bool,
-    /// False when the check failed or timed out.
-    pub checked: bool,
-    /// Present when the speech interrupted work or a reply, whether the
-    /// client said so or the daemon saw the agent busy. Older daemons omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub action: Option<VoiceAction>,
-    /// Amarbot's own short spoken answer, for small talk and questions it
-    /// can answer from the conversation and the agent's state. When present,
-    /// speak it and send nothing to the agent. Older daemons omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub reply: Option<String>,
-    /// Technical prompt written by Amarbot for the agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub prompt: Option<String>,
-    /// What Amarbot says as it hands work off, such as "On it: I'll fix the
-    /// import and rerun the tests." Speak it, then send `prompt` as usual.
-    /// Older daemons omit it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub acknowledgement: Option<String>,
-}
-
-/// What speech that interrupted the agent or its spoken reply asks for.
-/// Anything unclear is `prompt`, which never cancels work.
-///
-/// - `prompt`: a request or question, queued after the current work.
-/// - `backchannel`: "mm-hmm" or "okay"; keep talking.
-/// - `pause`: "wait" or "hold on"; pause the reply and keep it for later.
-/// - `resume`: "go on" or "continue"; resume a paused reply.
-/// - `stop_speaking`: "stop talking"; drop the spoken reply, keep working.
-/// - `stop_work`: "cancel that"; cancel the agent's current work.
-/// - `replace`: "forget that, do this instead"; cancel, then send this.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum VoiceAction {
-    Status,
-    Prompt,
-    Backchannel,
-    Pause,
-    Resume,
-    StopSpeaking,
-    StopWork,
-    Replace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]

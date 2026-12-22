@@ -1,17 +1,19 @@
-import { amarbotDaemon } from "./host";
-import {
-  isSilenceTranscript,
-  voiceContext,
-  type VoiceAction,
-  type VoiceTurnEvent,
-} from "../engine";
-import { summarizeAgentReply } from "./agent-summary";
-import { amarbotLog } from "./log";
 import type {
   ChatDetail,
   EditorEvent,
   SessionConfigAssignment,
+  VoiceContext,
 } from "@amarcode/protocol";
+import {
+  isSilenceTranscript,
+  voiceContext,
+  type VoiceAction,
+  type VoicePlaybackContext,
+  type VoiceTurnEvent,
+} from "../engine";
+import { decide, reportResult } from "./brain";
+import { amarbotDaemon } from "./host";
+import { amarbotLog } from "./log";
 
 type Emit = (
   event: Omit<VoiceTurnEvent, "type" | "turnId" | "elapsedMs">,
@@ -30,14 +32,16 @@ const wakeEvents = new Set<EditorEvent["type"]>([
   "sessionStateUpdated",
   "chatUpdated",
 ]);
+const approvalUnconfirmed =
+  "I couldn't confirm that approval. Check the pending request in the chat.";
 
 /**
- * Run one recorded voice turn over the daemon RPC connection: the daemon
- * transcribes the audio (or `transcribe` does it on the client, so a remote
- * daemon receives only text). The transcript is queued as a prompt and the
- * completed reply is summarized for playback on desktop and web.
+ * Run one recorded voice turn: transcribe it (on the client for a remote
+ * daemon, otherwise in the daemon) while fetching Amarbot's context, let
+ * Amarbot's brain decide, then answer, control work, or queue the work and
+ * read out its result when it finishes.
  */
-export async function runBrowserVoiceTurn(options: {
+export async function runVoiceTurn(options: {
   chatId: string;
   agentId: string;
   audio: Blob;
@@ -45,11 +49,11 @@ export async function runBrowserVoiceTurn(options: {
   emit: Emit;
   /** Session settings for the agent, applied when the prompt starts. */
   configValues?: SessionConfigAssignment[];
-  /** Check hands-free speech is meant for the agent before sending it. */
+  /** Hands-free speech: may be judged not meant for Amarbot. */
   checkIntent?: boolean;
   /**
-   * The speech began over agent work or a playing reply. The daemon then
-   * classifies what it asks for, and events carry that `action`.
+   * The speech began over agent work or a playing reply. Amarbot then
+   * decides what it asks for, and events carry that `action`.
    */
   interrupting?: boolean;
   /**
@@ -57,12 +61,12 @@ export async function runBrowserVoiceTurn(options: {
    * conversation withdraw the prompt later with `withdrawVoiceTurn`.
    */
   requestId?: string;
+  /** The approval request announced before the user began speaking. */
   approvalRequestId?: string;
-  playbackContext?: import("@amarcode/protocol").VoicePlaybackContext;
+  playbackContext?: VoicePlaybackContext;
   /**
-   * Transcribe on the client. Resolves `undefined` when the daemon cannot
-   * take a client transcript; then, or if it fails, the audio goes to the
-   * daemon as before.
+   * Transcribe on the client. Resolves `undefined` when it cannot; then, or
+   * if it fails, the audio goes to the daemon.
    */
   transcribe?: (
     audio: Blob,
@@ -98,49 +102,32 @@ export async function runBrowserVoiceTurn(options: {
         ...(action ? { action } : {}),
       });
   };
+  /** Report streamed speech as deltas of what was already spoken. */
+  const speaker = () => {
+    let spoken = "";
+    return {
+      speak(text: string) {
+        if (!text.startsWith(spoken) || text === spoken) return;
+        emit("reply_delta", text.slice(spoken.length));
+        spoken = text;
+      },
+      /** Speak what the final text adds, then deliver it. */
+      finish(text: string) {
+        if (spoken && text.startsWith(spoken) && text !== spoken)
+          emit("reply_delta", text.slice(spoken.length));
+        emit("reply", text);
+      },
+    };
+  };
 
-  let streamedReply = "";
-  const stopStreaming =
-    options.requestId && !options.approvalRequestId
-      ? amarbotDaemon().subscribeEvents((event) => {
-          if (
-            signal.aborted ||
-            event.type !== "voiceReplyUpdated" ||
-            event.payload.chat_id !== chatId ||
-            event.payload.turn_id !== options.requestId
-          )
-            return;
-          const text = event.payload.text;
-          if (!text.startsWith(streamedReply) || text === streamedReply) return;
-          // A spoken reply keeps any earlier narration held until the model answers.
-          action = options.interrupting ? "status" : undefined;
-          emit("reply_delta", text.slice(streamedReply.length));
-          streamedReply = text;
-        })
-      : undefined;
+  // Amarbot's context loads while the speech is recognized.
+  const contextReady = amarbotDaemon().voiceContext(
+    chatId,
+    options.approvalRequestId,
+  );
+  contextReady.catch(() => {});
   let transcript: string;
-  let prompt: string | undefined;
-  /** What Amarbot says as it sends the work, such as "On it: …". */
-  let acknowledgement: string | undefined;
-  let addressed: boolean;
-  /** Amarbot's own answer: small talk or a progress question. */
-  let reply: string | undefined;
   try {
-    const voiceArgs: [
-      string?,
-      string?,
-      import("@amarcode/protocol").VoicePlaybackContext?,
-    ] = options.playbackContext
-      ? [
-          options.approvalRequestId,
-          options.approvalRequestId ? undefined : options.requestId,
-          options.playbackContext,
-        ]
-      : options.approvalRequestId
-        ? [options.approvalRequestId]
-        : options.requestId
-          ? [undefined, options.requestId]
-          : [];
     let clientTranscript: string | undefined;
     if (options.transcribe) {
       try {
@@ -157,32 +144,17 @@ export async function runBrowserVoiceTurn(options: {
       if (clientTranscript === "")
         return emit("error", "No speech was recognized. Try speaking again.");
     }
-    // The daemon judges intent beside transcription: one round trip.
-    const result = await amarbotDaemon().transcribeAudio(
-      clientTranscript === undefined ? await blobBase64(options.audio) : "",
-      options.audio.type,
-      undefined,
-      options.checkIntent ? chatId : undefined,
-      chatId,
-      options.interrupting,
-      ...voiceArgs,
-      ...(clientTranscript === undefined
-        ? []
-        : [
-            ...Array<undefined>(3 - voiceArgs.length).fill(undefined),
-            clientTranscript,
-          ]),
-    );
-    transcript = result.text.trim();
-    prompt = result.intent?.prompt;
-    acknowledgement = result.intent?.acknowledgement?.trim() || undefined;
-    // A daemon without the check omits intent; the speech goes through.
-    addressed = result.intent?.addressed ?? true;
-    reply = result.intent?.reply?.trim() || undefined;
-    // The daemon reports an action whenever it saw work or a reply to
-    // interrupt, even if this client did not.
-    action =
-      result.intent?.action ?? (options.interrupting ? "prompt" : undefined);
+    transcript = (
+      clientTranscript ??
+      (
+        await amarbotDaemon().transcribeAudio(
+          await blobBase64(options.audio),
+          options.audio.type,
+          undefined,
+          chatId,
+        )
+      ).text
+    ).trim();
   } catch (error) {
     if (signal.aborted) return;
     const message = errorMessage(error);
@@ -198,46 +170,76 @@ export async function runBrowserVoiceTurn(options: {
           ? "No speech was recognized. Try speaking again."
           : "The transcription service could not process the recording. Try speaking again.",
     );
-  } finally {
-    stopStreaming?.();
   }
   if (signal.aborted) return;
   if (isSilenceTranscript(transcript)) {
     return emit("error", "No speech was recognized.");
   }
-  if (options.checkIntent && !addressed) {
+
+  let context: VoiceContext;
+  try {
+    context = await contextReady;
+  } catch (error) {
+    if (signal.aborted) return;
+    amarbotLog("error", "Could not load Amarbot's context", {
+      detail: error,
+      chatId,
+    });
+    return emit(
+      "error",
+      errorMessage(error).includes("unknown method")
+        ? "Update the Amarcode daemon to talk to Amarbot."
+        : "I couldn't reach the workspace. Try again.",
+    );
+  }
+  if (signal.aborted) return;
+  const answer = speaker();
+  const decision = await decide({
+    chatId,
+    transcript,
+    context,
+    situation: {
+      agent: context.agent,
+      speaking:
+        options.playbackContext?.speaking ?? Boolean(options.interrupting),
+      screen: Boolean(options.checkIntent),
+    },
+    playback: options.playbackContext,
+    signal,
+    onSpeech: options.approvalRequestId
+      ? undefined
+      : (text) => {
+          // A spoken answer keeps any earlier narration held until it is done.
+          action = options.interrupting ? "status" : undefined;
+          answer.speak(text);
+        },
+  });
+  if (signal.aborted) return;
+  action = decision.action;
+  let { reply, prompt, acknowledgement } = decision;
+  if (options.approvalRequestId && (decision.approve || !context.approval)) {
+    const approved =
+      decision.approve &&
+      (await amarbotDaemon()
+        .approveVoiceRequest(chatId, options.approvalRequestId)
+        .then((result) => result.approved)
+        .catch(() => false));
+    if (signal.aborted) return;
+    reply = approved ? "Approved for this request." : approvalUnconfirmed;
+    prompt = acknowledgement = action = undefined;
+  }
+  if (options.checkIntent && !decision.addressed) {
     emit("transcript", transcript);
     return emit("ignored", transcript);
   }
   if (reply) {
     emit("transcript", transcript);
-    if (
-      streamedReply &&
-      reply.startsWith(streamedReply) &&
-      reply !== streamedReply
-    )
-      emit("reply_delta", reply.slice(streamedReply.length));
-    return emit("reply", reply);
+    return answer.finish(reply);
   }
-  if (action === "status" || action === "stop_work" || action === "replace") {
+  if (action === "stop_work" || action === "replace") {
     const state = await (snapshot ?? readState());
     if (signal.aborted) return;
     const turn = state?.turn;
-    if (action === "status") {
-      emit("transcript", transcript);
-      return emit(
-        "reply",
-        !state
-          ? "I couldn't check where things stand."
-          : state.pending_requests?.length
-            ? "I'm waiting on your answer before I go on."
-            : turn?.status === "started"
-              ? "I'm still working on it."
-              : turn?.status === "completed"
-                ? "That's done."
-                : "Nothing's running right now.",
-      );
-    }
     // Earlier voice prompts go first: cancelling the running task lets the
     // queue start the next prompt, which may be one of them.
     const withdrawn = (await options.withdrawEarlier?.()) ?? true;
@@ -262,6 +264,9 @@ export async function runBrowserVoiceTurn(options: {
   emit("transcript", transcript);
   if (action && action !== "prompt" && action !== "replace")
     return emit("ignored", transcript);
+  // A bare "do this instead" sends the user's words as the new request.
+  prompt ??= action === "replace" ? transcript : undefined;
+  if (!prompt) return emit("ignored", transcript);
   if (acknowledgement) emit("acknowledged", acknowledgement);
 
   // Listen before submitting so no update can slip between the two.
@@ -282,7 +287,7 @@ export async function runBrowserVoiceTurn(options: {
         requestId,
         chatId,
         agentId,
-        prompt ?? transcript,
+        prompt,
         [],
         options.configValues ?? [],
         voiceContext,
@@ -391,15 +396,20 @@ export async function runBrowserVoiceTurn(options: {
               : "I finished, but there's nothing to read back.",
           );
         }
-        const summary = await summarizeAgentReply(transcript, reply, signal);
-        return emit("reply", summary);
+        const result = speaker();
+        const spoken = await reportResult({
+          chatId,
+          request: transcript,
+          report: reply,
+          signal,
+          onSpeech: result.speak,
+        });
+        if (signal.aborted) return;
+        return result.finish(spoken);
       }
       if (status === "cancelled") return emit("interrupted");
       if (status === "failed") {
-        return emit(
-          "error",
-          "I stopped before finishing that.",
-        );
+        return emit("error", "I stopped before finishing that.");
       }
 
       const pending = snapshot.pending_requests;

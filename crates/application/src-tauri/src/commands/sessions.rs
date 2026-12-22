@@ -45,6 +45,30 @@ pub async fn restore_voice_memory(
 }
 
 #[tauri::command]
+pub async fn voice_context(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::VoiceContextParams,
+) -> Result<amarcode_protocol::rpc::VoiceContext, String> {
+    client.voice_context(params).await
+}
+
+#[tauri::command]
+pub async fn record_voice_exchange(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::RecordVoiceExchangeParams,
+) -> Result<(), String> {
+    client.record_voice_exchange(params).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn approve_voice_request(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::ApproveVoiceRequestParams,
+) -> Result<amarcode_protocol::rpc::ApproveVoiceRequestResult, String> {
+    client.approve_voice_request(params).await
+}
+
+#[tauri::command]
 pub async fn client_log(
     client: State<'_, DaemonClient>,
     params: amarcode_protocol::rpc::ClientLogParams,
