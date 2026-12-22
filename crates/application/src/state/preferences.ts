@@ -88,6 +88,17 @@ export const amarbotFaceAtom = atomWithStorage<boolean>(
   { getOnInit: true },
 );
 
+/**
+ * Experimental: offer hands-free listening in the AmarBot panel. Off by
+ * default, so voice is push-to-talk unless turned on in Settings.
+ */
+export const amarbotHandsFreeAtom = atomWithStorage<boolean>(
+  "amarcode-amarbot-hands-free",
+  false,
+  undefined,
+  { getOnInit: true },
+);
+
 export const ambientVoiceAtom = atomWithStorage<boolean>(
   "amarcode-ambient-voice",
   true,

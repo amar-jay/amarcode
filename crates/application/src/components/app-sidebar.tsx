@@ -153,6 +153,7 @@ export function AppSidebar({
               <SidebarMenuItem>
                 <SidebarMenuButton
                   aria-label="Amarbot"
+                  className="group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-1!"
                   isActive={voiceOpen}
                   tooltip="Amarbot"
                   onClick={onOpenVoice}

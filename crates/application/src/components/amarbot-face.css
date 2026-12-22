@@ -10,8 +10,8 @@
 }
 
 .amarbot-face-sidebar {
-  width: 1rem;
-  height: 1rem;
+  width: 1.5rem;
+  height: 1.5rem;
   color: var(--sidebar-foreground);
   transform: none;
 }
@@ -35,7 +35,10 @@
 }
 
 .amarbot-face-sidebar .face {
-  stroke-width: 16;
+  stroke-width: 12;
+  /* Fill the icon with the face instead of the space reserved for the frame. */
+  transform-origin: center;
+  transform: scale(2.5);
 }
 
 .amarbot-face:is(

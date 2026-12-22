@@ -1,4 +1,8 @@
-import { amarbotFaceAtom, ambientVoiceAtom } from "@/state/preferences";
+import {
+  amarbotFaceAtom,
+  amarbotHandsFreeAtom,
+  ambientVoiceAtom,
+} from "@/state/preferences";
 import { AgentSetupButton } from "@/components/agent-setup-button";
 import { AmarbotEchoCheck } from "@/components/amarbot-echo-check";
 import { isWeb } from "@/lib/platform";
@@ -361,6 +365,7 @@ export function SettingsDialog({
 function AmarbotPanel() {
   const [ambient, setAmbient] = useAtom(ambientVoiceAtom);
   const [face, setFace] = useAtom(amarbotFaceAtom);
+  const [handsFree, setHandsFree] = useAtom(amarbotHandsFreeAtom);
 
   return (
     <div className="mx-auto w-full max-w-132">
@@ -383,6 +388,18 @@ function AmarbotPanel() {
           onCheckedChange={setAmbient}
         />
       </div>
+      <h3 className="mt-6 text-xs font-medium">Experimental</h3>
+      <p className="mt-1 mb-3 text-[11px] leading-4 text-muted-foreground">
+        Features that are still being tuned and may misbehave.
+      </p>
+      <div className="divide-y divide-border rounded-xl border border-border">
+        <PreferenceRow
+          title="Hands-free listening"
+          description="Offer a hands-free mode that listens without holding the mic. AmarBot may hear its own replies or background speech."
+          checked={handsFree}
+          onCheckedChange={setHandsFree}
+        />
+      </div>
       <div className="mt-4 flex items-center justify-between border-y border-border py-1">
         <p className="text-[11px] text-muted-foreground">
           Reset AmarBot preferences.
@@ -393,6 +410,7 @@ function AmarbotPanel() {
           onClick={() => {
             setFace(true);
             setAmbient(true);
+            setHandsFree(false);
           }}
         >
           <RotateCcw data-icon="inline-start" />

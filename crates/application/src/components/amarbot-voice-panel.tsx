@@ -3,7 +3,7 @@ import {
   PUSH_TO_TALK_SHORTCUT,
   shortcutHint,
 } from "@/lib/app-shortcuts";
-import { ambientVoiceAtom } from "@/state/preferences";
+import { amarbotHandsFreeAtom, ambientVoiceAtom } from "@/state/preferences";
 import { voicePresence } from "@/lib/voice-presence";
 import { createDirectTranscriber } from "@/lib/amarbot-direct-transcription";
 import {
@@ -191,6 +191,7 @@ export function AmarbotVoicePanel({
 }) {
   const attempt = useRef<VoiceAttempt | null>(null);
   const ambient = useAtomValue(ambientVoiceAtom);
+  const handsFreeAllowed = useAtomValue(amarbotHandsFreeAtom);
   const [notice, setNotice] = useState("");
   const [voiceChatId, setVoiceChatId] = useState<string>();
   useEffect(() => {
@@ -880,7 +881,10 @@ export function AmarbotVoicePanel({
     try {
       session.conversation.setMicrophoneMuted(muted);
     } catch (cause) {
-      setError("The microphone is muted. Could not send the stop request.", cause);
+      setError(
+        "The microphone is muted. Could not send the stop request.",
+        cause,
+      );
     }
   }
 
@@ -1008,7 +1012,17 @@ export function AmarbotVoicePanel({
     setInputMode(mode);
     void setHandsFreeListening(mode === "hands-free" && !microphoneMuted);
   }
-  const modeButtons = (
+  // Turning the setting off mid-session returns to push-to-talk.
+  const leaveHandsFree = useEffectEvent(() => {
+    if (!pushToTalk) selectInputMode("push-to-talk");
+  });
+  useEffect(() => {
+    // Deferred: the switch updates session state outside this render.
+    if (!handsFreeAllowed) queueMicrotask(leaveHandsFree);
+  }, [handsFreeAllowed]);
+  // Hands-free is experimental: the mode switch only appears once it is
+  // turned on in Settings; otherwise voice is push-to-talk.
+  const modeButtons = handsFreeAllowed && (
     <ButtonGroup aria-label="Voice input mode" className="shrink-0">
       <Button
         type="button"
