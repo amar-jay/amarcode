@@ -9,13 +9,6 @@
     transform 0.6s;
 }
 
-.amarbot-face-sidebar {
-  width: 1.5rem;
-  height: 1.5rem;
-  color: var(--sidebar-foreground);
-  transform: none;
-}
-
 .amarbot-face > svg {
   display: block;
   width: 100%;
@@ -28,17 +21,6 @@
 }
 .amarbot-face .face {
   stroke: currentColor;
-}
-
-.amarbot-face-sidebar .frame {
-  display: none;
-}
-
-.amarbot-face-sidebar .face {
-  stroke-width: 12;
-  /* Fill the icon with the face instead of the space reserved for the frame. */
-  transform-origin: center;
-  transform: scale(2.5);
 }
 
 .amarbot-face:is(

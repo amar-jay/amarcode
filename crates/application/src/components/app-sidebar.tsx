@@ -4,7 +4,6 @@ import { useAtom } from "jotai";
 import { pinnedChatIdsAtom } from "@/state/preferences";
 import { useState } from "react";
 import { Download, LogOut, Plus, Settings } from "lucide-react";
-import { AmarbotFace } from "@/components/amarbot-face";
 import { shortcutHint } from "@/lib/app-shortcuts";
 import { notify } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
@@ -158,7 +157,7 @@ export function AppSidebar({
                   tooltip="Amarbot"
                   onClick={onOpenVoice}
                 >
-                  <AmarbotFace state="idle" className="amarbot-face-sidebar" />
+                  <AmarbotSmile />
                   <span className="group-data-[collapsible=icon]:hidden">
                     Amarbot
                   </span>
@@ -315,5 +314,25 @@ export function AppSidebar({
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** Amarbot's sidebar mark: a smile, drawn like the other sidebar icons. */
+function AmarbotSmile() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="size-4 shrink-0"
+      aria-hidden="true"
+    >
+      <path d="M9 9.5v1.5" />
+      <path d="M15 9.5v1.5" />
+      <path d="M7.5 14.5c2.5 3 6.5 3 9 0" />
+    </svg>
   );
 }

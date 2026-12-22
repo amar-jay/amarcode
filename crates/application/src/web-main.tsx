@@ -15,6 +15,10 @@ import {
   type WebConnectTarget,
 } from "@/components/web-connect-screen";
 import "./index.css";
+import { connectAmarbot } from "@/lib/amarbot-host";
+
+// The web app talks to the daemon over WebSocket; Amarbot uses the same client.
+connectAmarbot();
 
 const WebApp = lazy(() => import("./web-app"));
 document.documentElement.dataset.style = readPalette();
