@@ -1,26 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatDetail, EditorEvent } from "@/generated/protocol";
+import type { ChatDetail, EditorEvent } from "@amarcode/protocol";
 
-vi.mock("@/api", () => ({
-  daemonApi: {
-    transcribeAudio: vi.fn(),
-    enqueuePrompt: vi.fn(),
-    getChat: vi.fn(),
-    cancelTurn: vi.fn(),
-    updatePromptQueue: vi.fn(),
-  },
-}));
-const listeners = new Set<(event: EditorEvent) => void>();
-vi.mock("@/state/daemon-events", () => ({
-  subscribeDaemonEvents: (listener: (event: EditorEvent) => void) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  },
-}));
+import { installTestDaemon } from "./test-daemon";
 
-import { daemonApi } from "@/api";
-import { voiceContext, type VoiceAction } from "@amarcode/amarbot";
-import { runBrowserVoiceTurn, withdrawVoiceTurn } from "./amarbot-browser-turn";
+const { daemon: daemonApi, listeners } = installTestDaemon();
+import { voiceContext, type VoiceAction } from "../engine";
+import { runBrowserVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
 
 type Step = {
   queued?: "queued" | "failed";
@@ -38,7 +23,7 @@ function scriptDaemon(transcript: string, steps: Step[]) {
   vi.mocked(daemonApi.enqueuePrompt).mockResolvedValue({} as never);
   let read = 0;
   vi.mocked(daemonApi.getChat).mockImplementation(async () => {
-    const step = steps[Math.min(read++, steps.length - 1)];
+    const step = steps[Math.min(read++, steps.length - 1)]!;
     // A live daemon announces each change; wake the runner like one would.
     setTimeout(() =>
       listeners.forEach((listener) =>
@@ -152,10 +137,18 @@ describe("runBrowserVoiceTurn", () => {
   });
 
   it("speaks only the summary of a Markdown report", async () => {
-    const report = "Amarcode helps run coding agents.\n\n| Component | Purpose |\n| --- | --- |\n| [Daemon](file:///workspace/crates/daemon) | Runs sessions |";
+    const report =
+      "Amarcode helps run coding agents.\n\n| Component | Purpose |\n| --- | --- |\n| [Daemon](file:///workspace/crates/daemon) | Runs sessions |";
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       Response.json({
-        choices: [{ message: { content: "Amarcode runs coding agents through a background daemon." } }],
+        choices: [
+          {
+            message: {
+              content:
+                "Amarcode runs coding agents through a background daemon.",
+            },
+          },
+        ],
       }),
     );
     try {
@@ -176,12 +169,15 @@ describe("runBrowserVoiceTurn", () => {
   });
 
   it("keeps the fallback brief when the summary gateway fails", async () => {
-    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(null, { status: 503 }),
-    );
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 503 }));
     try {
       scriptDaemon("What does this repository do?", [
-        { status: "completed", reply: "Amarcode runs coding agents.\n\n| Crate | Description |" },
+        {
+          status: "completed",
+          reply: "Amarcode runs coding agents.\n\n| Crate | Description |",
+        },
       ]);
       const events = await run();
       expect(events.at(-1)).toEqual({

@@ -6,7 +6,7 @@
  * reply is always measured live, so neither is stored.
  */
 
-import { maxDefaultEchoDelayMs } from "@amarcode/amarbot";
+import { maxDefaultEchoDelayMs } from "../engine";
 
 const storageKey = "amarbot.echo.v1";
 /** Keep the most recently used device pairs. */
@@ -16,8 +16,12 @@ type Entry = { delayMs: number; at: number };
 
 function read(): Record<string, Entry> {
   try {
-    const value = JSON.parse(localStorage.getItem(storageKey) ?? "{}") as unknown;
-    return value && typeof value === "object" ? (value as Record<string, Entry>) : {};
+    const value = JSON.parse(
+      localStorage.getItem(storageKey) ?? "{}",
+    ) as unknown;
+    return value && typeof value === "object"
+      ? (value as Record<string, Entry>)
+      : {};
   } catch {
     return {};
   }
@@ -28,13 +32,17 @@ function read(): Record<string, Entry> {
  * list outputs (WebKitGTK) key by microphone alone. Labels are only
  * available once microphone access is granted.
  */
-export async function echoDeviceKey(microphone: MediaStreamTrack): Promise<string> {
+export async function echoDeviceKey(
+  microphone: MediaStreamTrack,
+): Promise<string> {
   let output = "";
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
     const speaker =
-      devices.find((device) => device.kind === "audiooutput" && device.deviceId === "default") ??
-      devices.find((device) => device.kind === "audiooutput");
+      devices.find(
+        (device) =>
+          device.kind === "audiooutput" && device.deviceId === "default",
+      ) ?? devices.find((device) => device.kind === "audiooutput");
     output = speaker?.label ?? "";
   } catch {
     // Key by microphone alone.
@@ -46,14 +54,22 @@ export async function echoDeviceKey(microphone: MediaStreamTrack): Promise<strin
 export function loadEchoDelay(key: string): number | undefined {
   const entry = read()[key];
   const delay = entry?.delayMs;
-  return typeof delay === "number" && Number.isFinite(delay) && delay >= 0 && delay <= maxDefaultEchoDelayMs
+  return typeof delay === "number" &&
+    Number.isFinite(delay) &&
+    delay >= 0 &&
+    delay <= maxDefaultEchoDelayMs
     ? delay
     : undefined;
 }
 
 /** Remember a delay measured this session. */
 export function saveEchoDelay(key: string, delayMs: number): void {
-  if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > maxDefaultEchoDelayMs) return;
+  if (
+    !Number.isFinite(delayMs) ||
+    delayMs < 0 ||
+    delayMs > maxDefaultEchoDelayMs
+  )
+    return;
   const entries = read();
   entries[key] = { delayMs: Math.round(delayMs * 10) / 10, at: Date.now() };
   const kept = Object.entries(entries)

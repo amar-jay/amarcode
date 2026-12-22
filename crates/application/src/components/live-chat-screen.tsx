@@ -62,6 +62,9 @@ import {
 import { UserMessage } from "./user-message";
 
 import { LiveChatHeader, type ConversationView } from "./live-chat-header";
+import { AmarbotResumeButton } from "./amarbot-resume-button";
+import { amarbotVoiceEnabled } from "@/state/amarbot-call";
+import { amarbotHistorySnapshot } from "@amarcode/amarbot";
 import { chatSearchVisibleAtom } from "@/state/chat-header";
 
 function searchableBlockText(block: ChatBlock): string {
@@ -349,6 +352,15 @@ export function LiveChatScreen() {
 
   return (
     <main className="flex min-w-0 flex-1 flex-col">
+      {amarbotVoiceEnabled && agent?.available && (
+        <AmarbotResumeButton
+          chatId={session.chat.id}
+          workspace={workspacePath}
+          agentId={agent.id}
+          agentName={agent.name}
+          hasHistory={amarbotHistorySnapshot(session.chat.id) !== null}
+        />
+      )}
       <LiveChatHeader
         title={live.detail?.chat.title ?? session.chat.title ?? "Loading chat"}
         conversationView={conversationView}

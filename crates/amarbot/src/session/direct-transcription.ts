@@ -1,6 +1,6 @@
-import { canEncodeOpus, encodeOggOpus } from "@amarcode/amarbot";
-import { daemonApi } from "@/api";
-import type { TranscriptionHints } from "@/generated/protocol";
+import { amarbotDaemon } from "./host";
+import { canEncodeOpus, encodeOggOpus } from "../engine";
+import type { TranscriptionHints } from "@amarcode/protocol";
 
 /** Amarcode's keyless gateway, the same service the daemon transcribes with. */
 export const TRANSCRIPTION_ENDPOINT =
@@ -36,7 +36,7 @@ export function createDirectTranscriber(
 ) {
   const loadHints =
     dependencies.hints ??
-    ((id: string) => daemonApi.transcriptionHints({ chat_id: id }));
+    ((id: string) => amarbotDaemon().transcriptionHints({ chat_id: id }));
   const post = dependencies.fetch ?? ((...args) => fetch(...args));
   const compress = dependencies.compress ?? compressWav;
   const load = () => loadHints(chatId).catch(() => undefined);

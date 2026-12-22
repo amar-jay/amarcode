@@ -129,6 +129,42 @@ struct VoiceMemory {
     retry_after: Option<std::time::Instant>,
 }
 
+/// Bounds on memory a client restores, matching what a live conversation
+/// keeps before compaction.
+const MAX_RESTORED_EXCHANGES: usize = 200;
+const MAX_RESTORED_TEXT_CHARS: usize = 4_000;
+const MAX_RESTORED_CONSTRAINTS: usize = 32;
+/// Marker `judge` appends to a user entry; not part of what was said.
+const PLAYBACK_NOTE: &str = "\n[Playback observed when this utterance began:";
+
+fn clip(text: &str, max: usize) -> String {
+    text.trim().chars().take(max).collect()
+}
+
+impl VoiceMemory {
+    fn is_empty(&self) -> bool {
+        self.history.is_empty() && self.summary.is_empty() && self.constraints.is_empty()
+    }
+
+    fn snapshot(&self) -> crate::protocol::rpc::VoiceMemorySnapshot {
+        crate::protocol::rpc::VoiceMemorySnapshot {
+            exchanges: self
+                .history
+                .iter()
+                .map(|(user, reply)| crate::protocol::rpc::VoiceExchange {
+                    user: user
+                        .split_once(PLAYBACK_NOTE)
+                        .map_or(user.as_str(), |(said, _)| said)
+                        .to_owned(),
+                    reply: reply.clone(),
+                })
+                .collect(),
+            summary: (!self.summary.is_empty()).then(|| self.summary.clone()),
+            constraints: self.constraints.clone(),
+        }
+    }
+}
+
 fn recent_start(history: &[(String, String)], budget: usize) -> usize {
     let mut remaining = budget;
     for (index, (user, answer)) in history.iter().enumerate().rev() {
@@ -363,6 +399,77 @@ impl VoiceConversations {
             })
     }
 
+    /// Amarbot's memory for a chat, empty if it has none.
+    pub fn memory(&self, chat_id: &str) -> crate::protocol::rpc::VoiceMemorySnapshot {
+        let memory = self
+            .chats
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(chat_id)
+            .cloned();
+        memory.map_or_else(Default::default, |memory| {
+            memory
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .snapshot()
+        })
+    }
+
+    /// Seed a chat's memory from a client's saved history, unless the daemon
+    /// already remembers the chat. Returns the memory the chat ends up with.
+    pub fn restore(
+        &self,
+        chat_id: &str,
+        saved: crate::protocol::rpc::VoiceMemorySnapshot,
+    ) -> crate::protocol::rpc::VoiceMemorySnapshot {
+        let memory = self.chat_memory(chat_id);
+        let mut state = memory.lock().unwrap_or_else(|error| error.into_inner());
+        if state.is_empty() {
+            let skip = saved.exchanges.len().saturating_sub(MAX_RESTORED_EXCHANGES);
+            state.history = saved
+                .exchanges
+                .into_iter()
+                .skip(skip)
+                .map(|exchange| {
+                    (
+                        clip(&exchange.user, MAX_RESTORED_TEXT_CHARS),
+                        clip(&exchange.reply, MAX_RESTORED_TEXT_CHARS),
+                    )
+                })
+                .filter(|(user, reply)| !user.is_empty() && !reply.is_empty())
+                .collect();
+            state.summary = saved
+                .summary
+                .map(|summary| clip(&summary, SUMMARY_CHARS))
+                .unwrap_or_default();
+            state.constraints = saved
+                .constraints
+                .iter()
+                .map(|constraint| clip(constraint, MAX_RESTORED_TEXT_CHARS))
+                .filter(|constraint| !constraint.is_empty())
+                .take(MAX_RESTORED_CONSTRAINTS)
+                .collect();
+            state.summarized_until = 0;
+        }
+        state.snapshot()
+    }
+
+    /// The chat's memory, created if missing. Keeps at most 64 chats,
+    /// evicting one no turn is using.
+    fn chat_memory(&self, chat_id: &str) -> std::sync::Arc<std::sync::Mutex<VoiceMemory>> {
+        let mut chats = self.chats.lock().unwrap_or_else(|error| error.into_inner());
+        if chats.len() >= 64 && !chats.contains_key(chat_id) {
+            if let Some(id) = chats
+                .iter()
+                .find(|(_, memory)| std::sync::Arc::strong_count(memory) == 1)
+                .map(|(id, _)| id.clone())
+            {
+                chats.remove(&id);
+            }
+        }
+        chats.entry(chat_id.to_owned()).or_default().clone()
+    }
+
     pub fn judge(
         &self,
         chat_id: &str,
@@ -374,19 +481,7 @@ impl VoiceConversations {
         playback: Option<&crate::protocol::rpc::VoicePlaybackContext>,
         speech: Option<&mut dyn FnMut(&str)>,
     ) -> VoiceIntent {
-        let memory = {
-            let mut chats = self.chats.lock().unwrap_or_else(|error| error.into_inner());
-            if chats.len() >= 64 && !chats.contains_key(chat_id) {
-                if let Some(id) = chats
-                    .iter()
-                    .find(|(_, memory)| std::sync::Arc::strong_count(memory) == 1)
-                    .map(|(id, _)| id.clone())
-                {
-                    chats.remove(&id);
-                }
-            }
-            chats.entry(chat_id.to_owned()).or_default().clone()
-        };
+        let memory = self.chat_memory(chat_id);
         let mut state = memory.lock().unwrap_or_else(|error| error.into_inner());
         let start = state.foreground_start();
         let older_match = relevant_exchange(&state.history[..start], transcript);
@@ -952,6 +1047,19 @@ pub(crate) fn parse_judgement(body: &str) -> Result<Judgement> {
 mod tests {
     use super::*;
     use crate::protocol::MessageStatus;
+
+    #[test]
+    fn memory_snapshot_hides_playback_notes() {
+        let conversations = VoiceConversations::default();
+        conversations.chat_memory("c").lock().unwrap().history.push((
+            "stop\n[Playback observed when this utterance began: speaking]".into(),
+            "Stopped.".into(),
+        ));
+        let memory = conversations.memory("c");
+        assert_eq!(memory.exchanges[0].user, "stop");
+        assert_eq!(memory.exchanges[0].reply, "Stopped.");
+        assert!(conversations.memory("missing").exchanges.is_empty());
+    }
 
     fn message(role: MessageRole, content: &str) -> Message {
         Message {

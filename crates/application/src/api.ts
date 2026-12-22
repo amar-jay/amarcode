@@ -326,6 +326,17 @@ export const daemonApi = {
     nativeInvoke("open_attachment", { chatId, attachmentId, filename }),
   updateChat: (chatId: string, changes: { title: string }): Promise<Chat> =>
     invoke("update_chat", { params: { chat_id: chatId, ...changes } }),
+  /** Amarbot's working memory for a chat, held by the daemon. */
+  getVoiceMemory: (
+    chatId: string,
+  ): Promise<import("@/generated/protocol").VoiceMemorySnapshot> =>
+    invoke("get_voice_memory", { params: { chat_id: chatId } }),
+  /** Seed Amarbot's memory for a chat unless the daemon already has it. */
+  restoreVoiceMemory: (
+    chatId: string,
+    memory: import("@/generated/protocol").VoiceMemorySnapshot,
+  ): Promise<import("@/generated/protocol").VoiceMemorySnapshot> =>
+    invoke("restore_voice_memory", { params: { chat_id: chatId, memory } }),
   /** Record a client warning or error in the daemon log. */
   clientLog: (
     params: import("@/generated/protocol").ClientLogParams,

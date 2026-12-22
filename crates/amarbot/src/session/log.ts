@@ -1,5 +1,5 @@
-import { daemonApi } from "@/api";
-import type { ClientLogLevel, ClientLogParams } from "@/generated/protocol";
+import { amarbotDaemon } from "./host";
+import type { ClientLogLevel, ClientLogParams } from "@amarcode/protocol";
 
 /** Identical entries within this window are logged once. */
 const repeatWindowMs = 10_000;
@@ -13,10 +13,13 @@ let flushing = false;
 
 /** Readable details for anything thrown or passed as context. */
 export function describeDetail(detail: unknown): string | undefined {
-  if (detail === undefined || detail === null || detail === "") return undefined;
+  if (detail === undefined || detail === null || detail === "")
+    return undefined;
   if (detail instanceof Error) {
     const cause =
-      detail.cause !== undefined ? `\ncause: ${describeDetail(detail.cause)}` : "";
+      detail.cause !== undefined
+        ? `\ncause: ${describeDetail(detail.cause)}`
+        : "";
     return `${detail.stack ?? `${detail.name}: ${detail.message}`}${cause}`.slice(
       0,
       maxDetailChars,
@@ -37,7 +40,7 @@ async function flush() {
     while (pending.length) {
       const entry = pending[0]!;
       try {
-        await daemonApi.clientLog(entry);
+        await amarbotDaemon().clientLog(entry);
       } catch (cause) {
         // Daemons before `client_log` reject the method: keeping entries
         // would only resend them, so drop the queue.
@@ -70,7 +73,11 @@ export function amarbotLog(
   if (recent.has(key)) return;
   recent.set(key, now);
 
-  (level === "error" ? console.error : level === "warn" ? console.warn : console.info)(
+  (level === "error"
+    ? console.error
+    : level === "warn"
+      ? console.warn
+      : console.info)(
     `[amarbot] ${text}`,
     ...(context.detail === undefined ? [] : [context.detail]),
   );

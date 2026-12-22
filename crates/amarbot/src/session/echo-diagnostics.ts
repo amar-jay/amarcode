@@ -6,14 +6,10 @@ import {
   type EchoCheckPlayback,
   type EchoPassResult,
   type VoiceAudio,
-} from "@amarcode/amarbot";
-import { isTauri } from "@tauri-apps/api/core";
+} from "../engine";
+import { SPEECH_ENDPOINT } from "./controller";
+import { amarbotIsDesktop } from "./host";
 
-/**
- * The voice panel's streaming speech endpoint. Kept in step with
- * `SPEECH_ENDPOINT` in `amarbot-voice-panel.tsx`.
- */
-const SPEECH_ENDPOINT = "https://free.amarcode.amarjay.com/v1/audio/speech";
 // About nine seconds: the echo canceller needs a few to decide.
 const PHRASE =
   "This is Amarbot checking for echo. Please stay quiet until the check finishes. " +
@@ -73,7 +69,8 @@ function createEngines(audio: VoiceAudio | undefined): Engine[] {
   }
 
   const hasBrowserSpeech =
-    globalThis.speechSynthesis && typeof SpeechSynthesisUtterance === "function";
+    globalThis.speechSynthesis &&
+    typeof SpeechSynthesisUtterance === "function";
   if (hasBrowserSpeech) {
     const speech = createBrowserSpeechPlayback({
       onError: (text) => engine.failed?.(text),
@@ -171,7 +168,7 @@ export async function runEchoCheck(options: {
   return {
     at: new Date().toISOString(),
     userAgent: navigator.userAgent,
-    desktop: isTauri(),
+    desktop: amarbotIsDesktop(),
     results,
   };
 }
@@ -218,8 +215,13 @@ export function describeEchoResult(result: EchoCheckResult): string[] {
     lines.push(
       "No echo reached the microphone. Headphones or a low volume would explain it; run the check on speakers.",
     );
-  } else if (on.falseTurns.normal === 0 && on.voicedPlaybackMs < voicedLimitMs) {
-    lines.push("After cancellation, the speech detector did not hear the playback.");
+  } else if (
+    on.falseTurns.normal === 0 &&
+    on.voicedPlaybackMs < voicedLimitMs
+  ) {
+    lines.push(
+      "After cancellation, the speech detector did not hear the playback.",
+    );
   } else if (on.falseTurns.playback === 0) {
     lines.push(
       "After cancellation, some echo got through. It would start a hands-free turn at normal sensitivity, but not with the stricter thresholds used while a reply plays.",

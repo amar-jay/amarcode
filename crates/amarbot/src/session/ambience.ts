@@ -1,14 +1,49 @@
 const arrangements = [
-  { bpm: 64, chords: [[36, 52, 55, 59], [33, 48, 52, 55], [29, 48, 52, 57], [31, 50, 53, 57]] },
-  { bpm: 60, chords: [[38, 53, 57, 60], [31, 50, 53, 59], [36, 52, 55, 59], [33, 48, 52, 55]] },
-  { bpm: 68, chords: [[41, 52, 57, 60], [40, 52, 55, 60], [38, 53, 57, 60], [36, 52, 55, 58]] },
-  { bpm: 62, chords: [[33, 48, 52, 59], [29, 48, 52, 55], [36, 50, 52, 55], [31, 50, 55, 57]] },
+  {
+    bpm: 64,
+    chords: [
+      [36, 52, 55, 59],
+      [33, 48, 52, 55],
+      [29, 48, 52, 57],
+      [31, 50, 53, 57],
+    ],
+  },
+  {
+    bpm: 60,
+    chords: [
+      [38, 53, 57, 60],
+      [31, 50, 53, 59],
+      [36, 52, 55, 59],
+      [33, 48, 52, 55],
+    ],
+  },
+  {
+    bpm: 68,
+    chords: [
+      [41, 52, 57, 60],
+      [40, 52, 55, 60],
+      [38, 53, 57, 60],
+      [36, 52, 55, 58],
+    ],
+  },
+  {
+    bpm: 62,
+    chords: [
+      [33, 48, 52, 59],
+      [29, 48, 52, 55],
+      [36, 50, 52, 55],
+      [31, 50, 55, 57],
+    ],
+  },
 ] as const;
 
 export const voiceAmbienceCount = arrangements.length;
 
 /** Render four bars of mellow keys and bass, with note tails wrapped at the loop point. */
-export function renderVoiceAmbience(context: AudioContext, arrangement: number): AudioBuffer {
+export function renderVoiceAmbience(
+  context: AudioContext,
+  arrangement: number,
+): AudioBuffer {
   const { bpm, chords } = arrangements[arrangement % voiceAmbienceCount]!;
   const beat = 60 / bpm;
   const sampleRate = 22050;
@@ -22,10 +57,12 @@ export function renderVoiceAmbience(context: AudioContext, arrangement: number):
     const frames = Math.round(duration * sampleRate);
     for (let frame = 0; frame < frames; frame++) {
       const time = frame / sampleRate;
-      const envelope = Math.min(1, time / 0.045, (duration - time) / 0.22)
-        * Math.exp(-1.6 * time);
+      const envelope =
+        Math.min(1, time / 0.045, (duration - time) / 0.22) *
+        Math.exp(-1.6 * time);
       const phase = angularFrequency * time;
-      const tone = Math.sin(phase) + 0.12 * Math.sin(2 * phase) * Math.exp(-4 * time);
+      const tone =
+        Math.sin(phase) + 0.12 * Math.sin(2 * phase) * Math.exp(-4 * time);
       const index = (offset + frame) % length;
       samples[index] = samples[index]! + gain * envelope * tone;
     }

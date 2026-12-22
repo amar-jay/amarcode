@@ -188,6 +188,20 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
         methods::TRANSCRIBE_AUDIO => Ok(DispatchOutcome::Result(
             transcribe_audio_rpc(app, params).await?,
         )),
+        methods::GET_VOICE_MEMORY => {
+            let p: crate::protocol::rpc::GetVoiceMemoryParams = parse_params(params)?;
+            Ok(DispatchOutcome::Result(serde_json::to_value(
+                app.sessions.voice_conversations().memory(&p.chat_id),
+            )?))
+        }
+        methods::RESTORE_VOICE_MEMORY => {
+            let p: crate::protocol::rpc::RestoreVoiceMemoryParams = parse_params(params)?;
+            Ok(DispatchOutcome::Result(serde_json::to_value(
+                app.sessions
+                    .voice_conversations()
+                    .restore(&p.chat_id, p.memory),
+            )?))
+        }
         methods::CLIENT_LOG => {
             super::client_log::record(parse_params(params)?)?;
             Ok(DispatchOutcome::Result(json!({})))
@@ -977,6 +991,44 @@ mod tests {
             .await
             .is_err());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn voice_memory_is_restored_once_and_read_back() {
+        let (_directory, app) = test_app().await;
+        let empty = dispatch(&app, methods::GET_VOICE_MEMORY, json!({ "chat_id": "c" }))
+            .await
+            .unwrap();
+        assert_eq!(result(empty), json!({ "exchanges": [], "constraints": [] }));
+        let saved = json!({
+            "chat_id": "c",
+            "memory": {
+                "exchanges": [{ "user": "fix the build", "reply": "Asked the agent to fix the build." }],
+                "summary": "Earlier: renamed the crate.",
+                "constraints": ["no new dependencies"]
+            }
+        });
+        let restored = result(
+            dispatch(&app, methods::RESTORE_VOICE_MEMORY, saved.clone())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(restored, saved["memory"]);
+        // A second restore must not replace memory the daemon already has.
+        let mut other = saved.clone();
+        other["memory"]["exchanges"][0]["user"] = json!("something else");
+        let kept = result(
+            dispatch(&app, methods::RESTORE_VOICE_MEMORY, other)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(kept, saved["memory"]);
+        let read = result(
+            dispatch(&app, methods::GET_VOICE_MEMORY, json!({ "chat_id": "c" }))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(read, saved["memory"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

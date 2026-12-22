@@ -1,9 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("@/api", () => ({ daemonApi: { clientLog: vi.fn() } }));
+import { installTestDaemon } from "./test-daemon";
 
-import { daemonApi } from "@/api";
-import { amarbotLog, resetAmarbotLog } from "./amarbot-log";
+const { daemon: daemonApi } = installTestDaemon();
+import { amarbotLog, resetAmarbotLog } from "./log";
 
 const clientLog = vi.mocked(daemonApi.clientLog);
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));

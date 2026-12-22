@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { summarizeAgentReply } from "./amarbot-agent-summary";
+import { summarizeAgentReply } from "./agent-summary";
 
-vi.mock("./amarbot-log", () => ({ amarbotLog: vi.fn() }));
+vi.mock("./log", () => ({ amarbotLog: vi.fn() }));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -10,7 +10,11 @@ it("extracts a spoken outcome when the summary service is unavailable", async ()
   const reply = "# Result\n\n**The build passed.** All tests ran successfully.";
 
   await expect(
-    summarizeAgentReply("Run the build and tests", reply, new AbortController().signal),
+    summarizeAgentReply(
+      "Run the build and tests",
+      reply,
+      new AbortController().signal,
+    ),
   ).resolves.toBe("The build passed. All tests ran successfully.");
 });
 

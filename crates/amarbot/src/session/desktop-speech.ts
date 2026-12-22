@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import { speechChunks, type SpeechPlaybackOptions } from "@amarcode/amarbot";
+import { amarbotHost } from "./host";
+import { speechChunks, type SpeechPlaybackOptions } from "../engine";
 
 /**
  * Play locally synthesized WAV segments when the Linux webview has no TTS
@@ -15,6 +15,11 @@ export function createDesktopSpeechPlayback(
     onStarted?: () => void;
     onEnded?: () => void;
   }[] = [];
+  const synthesize = (text: string) => {
+    const engine = amarbotHost().synthesize;
+    if (!engine) throw new Error("Desktop speech synthesis is unavailable.");
+    return engine(text);
+  };
   const owned = !audio;
   const context = audio?.context ?? new AudioContext();
   const output = audio?.output ?? context.destination;
@@ -67,9 +72,7 @@ export function createDesktopSpeechPlayback(
       );
     };
     try {
-      const wav = await invoke<string>("amarbot_synthesize", {
-        text: item.text,
-      });
+      const wav = await synthesize(item.text);
       if (current !== generation) return;
       const bytes = Uint8Array.from(atob(wav), (char) => char.charCodeAt(0));
       const buffer = await context.decodeAudioData(bytes.buffer);

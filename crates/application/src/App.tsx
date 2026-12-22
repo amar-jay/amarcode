@@ -1,10 +1,10 @@
 import { AgentSetupDialog } from "@/components/agent-setup-dialog";
 import { isWeb } from "@/lib/platform";
+import { amarbotResumeAtom, amarbotVoiceEnabled } from "@/state/amarbot-call";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { disconnectWeb } from "@/lib/web-connections";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isTauri } from "@tauri-apps/api/core";
 import MainPromptInput from "@/components/main-prompt-input";
 import { AppSidebar } from "@/components/app-sidebar";
 import { HomeWatermark } from "@/components/home-watermark";
@@ -88,10 +88,9 @@ export default function App() {
   // Keep Amarbot mounted after first use so a voice session survives
   // browsing chats; it shrinks to a floating dock while in the background.
   const [voiceMounted, setVoiceMounted] = useState(false);
-  const voiceEnabled =
-    isTauri() ||
-    isWeb ||
-    (import.meta.env.DEV && import.meta.env.VITE_AMARBOT_VOICE === "1");
+  const voiceEnabled = amarbotVoiceEnabled;
+  // A chat's top bar can start Amarbot on that chat, which mounts it.
+  const resumingVoice = useAtomValue(amarbotResumeAtom) !== null;
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   useAppShortcutRouter();
   const setWorkspacePath = useSetAtom(setWorkspacePathAtom);
@@ -236,7 +235,7 @@ export default function App() {
           onCheckForUpdates={() => void checkUpdates(true)}
         />
         <div className="flex min-h-0 min-w-0 flex-1">
-          {voiceMounted && (
+          {(voiceMounted || resumingVoice) && (
             <AmarbotScreen
               background={!voiceOpen}
               onOpen={() => setVoiceOpen(true)}

@@ -1,4 +1,5 @@
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
+import { amarbotResumeAtom } from "@/state/amarbot-call";
 import { AmarbotAvatar } from "./amarbot-face";
 import { ChevronDown, FolderOpen } from "lucide-react";
 import { useState } from "react";
@@ -18,7 +19,14 @@ import {
 } from "@/state";
 import { daemonConnectionGenerationAtom } from "@/state/daemon-events";
 
-type VoiceTarget = { workspace: string; agentId: string; agentName: string };
+type VoiceTarget = {
+  workspace: string;
+  agentId: string;
+  agentName: string;
+  /** An existing chat to resume instead of creating one. */
+  chatId?: string;
+  nonce?: number;
+};
 
 export function AmarbotScreen({
   background = false,
@@ -41,8 +49,11 @@ export function AmarbotScreen({
   // Opening a chat changes the global workspace and agent. Pin them while a
   // voice session is active so browsing chats does not tear the session down.
   const [session, setSession] = useState<VoiceTarget | null>(null);
+  // A chat's top bar asked to start Amarbot on that chat.
+  const [resume, setResume] = useAtom(amarbotResumeAtom);
   const target: VoiceTarget | null =
     session ??
+    resume ??
     (agent?.available && workspace
       ? { workspace, agentId: agent.id, agentName: agent.name }
       : null);
@@ -106,15 +117,29 @@ export function AmarbotScreen({
     >
       {target ? (
         <AmarbotVoicePanel
-          key={JSON.stringify([connection, target.workspace, target.agentId])}
+          key={JSON.stringify([
+            connection,
+            target.workspace,
+            target.agentId,
+            target.chatId ?? null,
+            target.nonce ?? null,
+          ])}
+          chatId={target.chatId}
+          autoStart={
+            target.nonce !== undefined && target.nonce === resume?.nonce
+          }
           agentId={target.agentId}
           agentName={target.agentName}
           selectors={selectors}
           background={background}
           onOpen={onOpen}
-          onActiveChange={(active) => setSession(active ? target : null)}
+          onActiveChange={(active) => {
+            setSession(active ? target : null);
+            // The call pins its target; later Amarbot starts use the defaults.
+            if (active && resume) setResume(null);
+          }}
           createVoiceChat={async () =>
-            (await daemonApi.createChat(target.workspace)).id
+            target.chatId ?? (await daemonApi.createChat(target.workspace)).id
           }
         />
       ) : (

@@ -1,7 +1,7 @@
 import { afterEach, it, expect, vi } from "vitest";
-import { voicePresence, progress } from "./voice-presence";
-import type { VoiceTurnEvent } from "@amarcode/amarbot";
-import type { ChatDetail } from "@/generated/protocol";
+import { voicePresence, progress } from "./presence";
+import type { VoiceTurnEvent } from "../engine";
+import type { ChatDetail } from "@amarcode/protocol";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -20,7 +20,11 @@ function setup(
   const start = vi.fn(),
     stop = vi.fn();
   const source = {
-    start, stop, connect: vi.fn(), disconnect: vi.fn(), loop: false,
+    start,
+    stop,
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    loop: false,
     buffer: null as AudioBuffer | null,
   };
   const createBuffer = vi.fn((_channels: number, length: number) => {
@@ -107,7 +111,11 @@ it("rotates through four quiet loops across audible waits and reuses the buffers
   for (const track of tracks.slice(0, 4)) {
     const samples = track.getChannelData(0);
     expect(samples.some((sample) => Math.abs(sample) > 0.05)).toBe(true);
-    expect(samples.every((sample) => Number.isFinite(sample) && Math.abs(sample) < 0.5)).toBe(true);
+    expect(
+      samples.every(
+        (sample) => Number.isFinite(sample) && Math.abs(sample) < 0.5,
+      ),
+    ).toBe(true);
   }
 });
 it("spaces progress, avoids repetition and respects silence", async () => {
@@ -163,7 +171,7 @@ it("ignores completed tools even when an earlier event says running", () => {
     ],
   } as unknown as ChatDetail;
   expect(progress(detail)).toBeUndefined();
-  detail.messages[1].parts.pop();
+  detail.messages[1]!.parts.pop();
   expect(progress(detail)).toContain("reading");
 });
 

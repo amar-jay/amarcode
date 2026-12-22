@@ -1,0 +1,4 @@
+# `bun test` runs the audio engine tests in tests/, which read fixtures with
+# Bun.file. The conversation layer's tests in src/ run under Vitest.
+[test]
+root = "./tests"

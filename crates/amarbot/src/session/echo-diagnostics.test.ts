@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { EchoPassResult } from "@amarcode/amarbot";
-import { describeEchoResult, type EchoCheckResult } from "./amarbot-echo-check";
+import type { EchoPassResult } from "../engine";
+import { describeEchoResult, type EchoCheckResult } from "./echo-diagnostics";
 
 function pass(
   requestedEchoCancellation: boolean,
@@ -21,10 +21,7 @@ function pass(
   };
 }
 
-const result = (
-  passes: EchoPassResult[],
-  error?: string,
-): EchoCheckResult => ({
+const result = (passes: EchoPassResult[], error?: string): EchoCheckResult => ({
   engine: "streamed",
   label: "Streamed speech",
   referenced: true,
@@ -58,10 +55,14 @@ describe("describeEchoResult", () => {
     expect(
       describeEchoResult(
         result([
-          pass(true, { falseTurns: { auto: 2, bargeInOff: 2, playback: 2, normal: 3 } }),
+          pass(true, {
+            falseTurns: { auto: 2, bargeInOff: 2, playback: 2, normal: 3 },
+          }),
         ]),
       ),
-    ).toContain("With Amarbot's barge-in rules, the echo still started 2 turns.");
+    ).toContain(
+      "With Amarbot's barge-in rules, the echo still started 2 turns.",
+    );
   });
 
   it("reports echo that still starts turns", () => {
@@ -73,7 +74,9 @@ describe("describeEchoResult", () => {
   it("separates echo only the stricter playback thresholds hide", () => {
     const lines = describeEchoResult(
       result([
-        pass(true, { falseTurns: { auto: 0, bargeInOff: 0, playback: 0, normal: 1 } }),
+        pass(true, {
+          falseTurns: { auto: 0, bargeInOff: 0, playback: 0, normal: 1 },
+        }),
         pass(false),
       ]),
     );
@@ -93,7 +96,10 @@ describe("describeEchoResult", () => {
     );
     expect(ignoredOn[0]).toMatch(/did not apply its echo cancellation/);
     const ignoredOff = describeEchoResult(
-      result([pass(true, removed), pass(false, { reportedEchoCancellation: true })]),
+      result([
+        pass(true, removed),
+        pass(false, { reportedEchoCancellation: true }),
+      ]),
     );
     expect(ignoredOff).toContainEqual(
       expect.stringMatching(/not a true comparison/),
@@ -160,21 +166,34 @@ describe("describeEchoResult", () => {
   });
 
   it("does not mistake echo the canceller removed for headphones", () => {
-    const cancelled = { ...removed, cancellation: { controlled: true, delayMs: 120, delayMeasured: true, reductionDb: 30, residualAboveNoiseDb: 0.5 } };
-    const lines = describeEchoResult(result([pass(true, cancelled), pass(false, cancelled)]));
+    const cancelled = {
+      ...removed,
+      cancellation: {
+        controlled: true,
+        delayMs: 120,
+        delayMeasured: true,
+        reductionDb: 30,
+        residualAboveNoiseDb: 0.5,
+      },
+    };
+    const lines = describeEchoResult(
+      result([pass(true, cancelled), pass(false, cancelled)]),
+    );
     expect(lines).not.toContainEqual(expect.stringMatching(/Headphones/));
     expect(lines[0]).toMatch(/did not hear the playback/);
   });
 
   it("explains failures and playback that never started", () => {
-    expect(describeEchoResult(result([], "speech service returned HTTP 502"))).toEqual([
-      "The check could not run: speech service returned HTTP 502",
-    ]);
     expect(
-      describeEchoResult(result([pass(true, { playbackMs: 0 })])),
-    ).toEqual(["Playback did not start, so nothing was measured."]);
+      describeEchoResult(result([], "speech service returned HTTP 502")),
+    ).toEqual(["The check could not run: speech service returned HTTP 502"]);
+    expect(describeEchoResult(result([pass(true, { playbackMs: 0 })]))).toEqual(
+      ["Playback did not start, so nothing was measured."],
+    );
     expect(
-      describeEchoResult(result([pass(true, removed)], "Microphone access was denied.")),
+      describeEchoResult(
+        result([pass(true, removed)], "Microphone access was denied."),
+      ),
     ).toContain(
       "The pass without the browser's echo cancellation failed: Microphone access was denied.",
     );

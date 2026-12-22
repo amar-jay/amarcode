@@ -130,6 +130,10 @@ pub fn typescript_bindings() -> String {
         rpc::TranscriptionHints::decl(&config),
         rpc::ClientLogLevel::decl(&config),
         rpc::ClientLogParams::decl(&config),
+        rpc::VoiceExchange::decl(&config),
+        rpc::VoiceMemorySnapshot::decl(&config),
+        rpc::GetVoiceMemoryParams::decl(&config),
+        rpc::RestoreVoiceMemoryParams::decl(&config),
         rpc::VoiceIntent::decl(&config),
         rpc::VoiceAction::decl(&config),
         EditorEvent::decl(&config),
@@ -155,7 +159,7 @@ mod tests {
 
     #[test]
     fn checked_in_typescript_bindings_are_current() {
-        let checked_in = include_str!("../../application/src/generated/protocol.ts");
+        let checked_in = include_str!("../ts/protocol.ts");
         let generated = super::typescript_bindings();
 
         assert_eq!(

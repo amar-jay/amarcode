@@ -194,6 +194,20 @@ impl DaemonClient {
         self.call(methods::TRANSCRIPTION_HINTS, params).await
     }
 
+    pub async fn get_voice_memory(
+        &self,
+        params: amarcode_protocol::rpc::GetVoiceMemoryParams,
+    ) -> Result<amarcode_protocol::rpc::VoiceMemorySnapshot, String> {
+        self.call(methods::GET_VOICE_MEMORY, params).await
+    }
+
+    pub async fn restore_voice_memory(
+        &self,
+        params: amarcode_protocol::rpc::RestoreVoiceMemoryParams,
+    ) -> Result<amarcode_protocol::rpc::VoiceMemorySnapshot, String> {
+        self.call(methods::RESTORE_VOICE_MEMORY, params).await
+    }
+
     pub async fn client_log(
         &self,
         params: amarcode_protocol::rpc::ClientLogParams,

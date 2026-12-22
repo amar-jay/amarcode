@@ -1,18 +1,17 @@
+import { amarbotDaemon } from "./host";
 import {
   isSilenceTranscript,
   voiceContext,
   type VoiceAction,
   type VoiceTurnEvent,
-} from "@amarcode/amarbot";
-import { summarizeAgentReply } from "./amarbot-agent-summary";
-import { daemonApi } from "@/api";
-import { amarbotLog } from "./amarbot-log";
-import { subscribeDaemonEvents } from "@/state/daemon-events";
+} from "../engine";
+import { summarizeAgentReply } from "./agent-summary";
+import { amarbotLog } from "./log";
 import type {
   ChatDetail,
   EditorEvent,
   SessionConfigAssignment,
-} from "@/generated/protocol";
+} from "@amarcode/protocol";
 
 type Emit = (
   event: Omit<VoiceTurnEvent, "type" | "turnId" | "elapsedMs">,
@@ -59,7 +58,7 @@ export async function runBrowserVoiceTurn(options: {
    */
   requestId?: string;
   approvalRequestId?: string;
-  playbackContext?: import("@/generated/protocol").VoicePlaybackContext;
+  playbackContext?: import("@amarcode/protocol").VoicePlaybackContext;
   /**
    * Transcribe on the client. Resolves `undefined` when the daemon cannot
    * take a client transcript; then, or if it fails, the audio goes to the
@@ -79,7 +78,7 @@ export async function runBrowserVoiceTurn(options: {
 }): Promise<void> {
   const { chatId, agentId, signal } = options;
   const readState = () =>
-    daemonApi
+    amarbotDaemon()
       .getChat(chatId, true, false, { messageLimit: 1 })
       .then((detail) => (detail as ChatDetail).session_state)
       .catch(() => undefined);
@@ -103,7 +102,7 @@ export async function runBrowserVoiceTurn(options: {
   let streamedReply = "";
   const stopStreaming =
     options.requestId && !options.approvalRequestId
-      ? subscribeDaemonEvents((event) => {
+      ? amarbotDaemon().subscribeEvents((event) => {
           if (
             signal.aborted ||
             event.type !== "voiceReplyUpdated" ||
@@ -128,7 +127,7 @@ export async function runBrowserVoiceTurn(options: {
     const voiceArgs: [
       string?,
       string?,
-      import("@/generated/protocol").VoicePlaybackContext?,
+      import("@amarcode/protocol").VoicePlaybackContext?,
     ] = options.playbackContext
       ? [
           options.approvalRequestId,
@@ -157,7 +156,7 @@ export async function runBrowserVoiceTurn(options: {
         return emit("error", "No speech was recognized. Try speaking again.");
     }
     // The daemon judges intent beside transcription: one round trip.
-    const result = await daemonApi.transcribeAudio(
+    const result = await amarbotDaemon().transcribeAudio(
       clientTranscript === undefined ? await blobBase64(options.audio) : "",
       options.audio.type,
       undefined,
@@ -243,7 +242,7 @@ export async function runBrowserVoiceTurn(options: {
     const stopped =
       state?.run_id &&
       turn?.status === "started" &&
-      (await daemonApi
+      (await amarbotDaemon()
         .cancelTurn(chatId, state.run_id, turn.user_message_id)
         .then((result) => result.cancelled)
         .catch(() => false));
@@ -265,7 +264,7 @@ export async function runBrowserVoiceTurn(options: {
   let wake: (() => void) | undefined;
   // Remember changes that land while no read is waiting, e.g. mid-throttle.
   let changed = false;
-  const unsubscribe = subscribeDaemonEvents((event) => {
+  const unsubscribe = amarbotDaemon().subscribeEvents((event) => {
     if (!wakeEvents.has(event.type)) return;
     changed = true;
     wake?.();
@@ -275,7 +274,7 @@ export async function runBrowserVoiceTurn(options: {
   try {
     const requestId = options.requestId ?? crypto.randomUUID();
     try {
-      await daemonApi.enqueuePrompt(
+      await amarbotDaemon().enqueuePrompt(
         requestId,
         chatId,
         agentId,
@@ -300,9 +299,10 @@ export async function runBrowserVoiceTurn(options: {
     let identity: Identity | undefined;
     let phase: string | undefined;
     let failures = 0;
-    const replyStatus = () => identity
-      ? "The agent started your request. I couldn’t confirm whether it finished."
-      : "The daemon accepted your request. I couldn’t confirm whether the agent started or finished it.";
+    const replyStatus = () =>
+      identity
+        ? "The agent started your request. I couldn’t confirm whether it finished."
+        : "The daemon accepted your request. I couldn’t confirm whether the agent started or finished it.";
     const setPhase = (
       next: VoiceTurnEvent["phase"],
       text?: string,
@@ -322,7 +322,7 @@ export async function runBrowserVoiceTurn(options: {
       let detail: ChatDetail;
       changed = false;
       try {
-        detail = (await daemonApi.getChat(chatId, true, false, {
+        detail = (await amarbotDaemon().getChat(chatId, true, false, {
           messageLimit: 64,
         })) as ChatDetail;
         failures = 0;
@@ -443,18 +443,18 @@ export async function withdrawVoiceTurn(
   chatId: string,
   requestId: string,
 ): Promise<void> {
-  const removed = await daemonApi
+  const removed = await amarbotDaemon()
     .updatePromptQueue(chatId, "remove", requestId)
     .then(() => true)
     .catch(() => false);
   if (removed) return;
-  const detail = (await daemonApi.getChat(chatId, true, false, {
+  const detail = (await amarbotDaemon().getChat(chatId, true, false, {
     messageLimit: 1,
   })) as ChatDetail;
   const { run_id: runId, turn } = detail.session_state;
   if (turn?.request_id !== requestId || turn.status !== "started" || !runId)
     return;
-  const result = await daemonApi.cancelTurn(
+  const result = await amarbotDaemon().cancelTurn(
     chatId,
     runId,
     turn.user_message_id,

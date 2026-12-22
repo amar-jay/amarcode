@@ -1,11 +1,9 @@
 import { expect, it, vi } from "vitest";
 
-vi.mock("@/api", () => ({ daemonApi: {} }));
-
 import {
   TRANSCRIPTION_ENDPOINT,
   createDirectTranscriber,
-} from "./amarbot-direct-transcription";
+} from "./direct-transcription";
 
 const wav = new Blob([new Uint8Array([1, 2])], { type: "audio/wav" });
 const signal = () => new AbortController().signal;

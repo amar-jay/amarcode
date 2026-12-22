@@ -56,6 +56,8 @@ pub mod methods {
     pub const TRANSCRIBE_AUDIO: &str = "transcribe_audio";
     pub const TRANSCRIPTION_HINTS: &str = "transcription_hints";
     pub const CLIENT_LOG: &str = "client_log";
+    pub const GET_VOICE_MEMORY: &str = "get_voice_memory";
+    pub const RESTORE_VOICE_MEMORY: &str = "restore_voice_memory";
 }
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -600,6 +602,46 @@ pub struct TranscribeAudioParams {
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
 pub struct TranscriptionHintsParams {
     pub chat_id: String,
+}
+
+/// One exchange in Amarbot's conversation: what the user said and what
+/// Amarbot answered or handed to the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct VoiceExchange {
+    pub user: String,
+    pub reply: String,
+}
+
+/// Amarbot's working memory for one chat. The daemon keeps it in memory
+/// only, so it is empty after a daemon restart until a client restores it.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema,
+)]
+pub struct VoiceMemorySnapshot {
+    /// Exchanges in order, oldest first.
+    pub exchanges: Vec<VoiceExchange>,
+    /// Rolling summary of exchanges too old to keep verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    /// Standing user constraints Amarbot applies to handoffs.
+    #[serde(default)]
+    pub constraints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct GetVoiceMemoryParams {
+    pub chat_id: String,
+}
+
+/// Seed Amarbot's memory for a chat from a client's saved history. The
+/// daemon applies it only when it has no memory for the chat, so a client
+/// cannot overwrite a conversation already under way, and answers with the
+/// memory it ends up with.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
+pub struct RestoreVoiceMemoryParams {
+    pub chat_id: String,
+    pub memory: VoiceMemorySnapshot,
 }
 
 /// Severity of a client-side event written to the daemon log.

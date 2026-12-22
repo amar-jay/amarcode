@@ -1,9 +1,9 @@
 import slow from "./recovery-slow.wav?inline";
 import missed from "./recovery-missed.wav?inline";
 import again from "./recovery-again.wav?inline";
-import type { VoiceTurnEvent } from "@amarcode/amarbot";
-import type { ChatDetail } from "@/generated/protocol";
-import { renderVoiceAmbience, voiceAmbienceCount } from "./voice-ambience";
+import type { VoiceTurnEvent } from "../engine";
+import type { ChatDetail } from "@amarcode/protocol";
+import { renderVoiceAmbience, voiceAmbienceCount } from "./ambience";
 
 type Playback = {
   play(
@@ -61,7 +61,11 @@ export function progress(detail: ChatDetail) {
   }
 }
 
-function ambience(context: AudioContext, output: AudioNode, buffer: AudioBuffer) {
+function ambience(
+  context: AudioContext,
+  output: AudioNode,
+  buffer: AudioBuffer,
+) {
   const volume = context.createGain();
   volume.gain.value = 0;
   volume.connect(output);
@@ -158,8 +162,10 @@ export function voicePresence(
   function sync() {
     if (enabled && waiting && ambientReady && audio && !engine?.isPlaying()) {
       if (!ambientBuffer) {
-        ambientTracks[nextTrack] ??= renderVoiceAmbience(audio, nextTrack);
-        ambientBuffer = ambientTracks[nextTrack];
+        ambientBuffer = ambientTracks[nextTrack] ??= renderVoiceAmbience(
+          audio,
+          nextTrack,
+        );
         nextTrack = (nextTrack + 1) % voiceAmbienceCount;
       }
       fade ??= ambience(audio, output ?? audio.destination, ambientBuffer);
@@ -195,7 +201,7 @@ export function voicePresence(
     const token = generation;
     engine?.play(
       text,
-      `presence-${  current}`,
+      `presence-${current}`,
       () => {
         if (token === generation) speakingNotice = text;
       },

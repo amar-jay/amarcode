@@ -1,6 +1,6 @@
 fn main() -> std::io::Result<()> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = root.join("../application/src/generated/protocol.ts");
+    let output = root.join("ts/protocol.ts");
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }

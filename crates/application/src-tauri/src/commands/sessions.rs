@@ -29,6 +29,22 @@ pub async fn transcription_hints(
 }
 
 #[tauri::command]
+pub async fn get_voice_memory(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::GetVoiceMemoryParams,
+) -> Result<amarcode_protocol::rpc::VoiceMemorySnapshot, String> {
+    client.get_voice_memory(params).await
+}
+
+#[tauri::command]
+pub async fn restore_voice_memory(
+    client: State<'_, DaemonClient>,
+    params: amarcode_protocol::rpc::RestoreVoiceMemoryParams,
+) -> Result<amarcode_protocol::rpc::VoiceMemorySnapshot, String> {
+    client.restore_voice_memory(params).await
+}
+
+#[tauri::command]
 pub async fn client_log(
     client: State<'_, DaemonClient>,
     params: amarcode_protocol::rpc::ClientLogParams,

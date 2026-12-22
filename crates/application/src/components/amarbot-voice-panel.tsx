@@ -4,13 +4,6 @@ import {
   shortcutHint,
 } from "@/lib/app-shortcuts";
 import { amarbotHandsFreeAtom, ambientVoiceAtom } from "@/state/preferences";
-import { voicePresence } from "@/lib/voice-presence";
-import { createDirectTranscriber } from "@/lib/amarbot-direct-transcription";
-import {
-  echoDeviceKey,
-  loadEchoDelay,
-  saveEchoDelay,
-} from "@/lib/amarbot-echo-memory";
 import { createPortal } from "react-dom";
 import { voiceHeaderHostAtom } from "@/state/chat-header";
 import {
@@ -20,7 +13,7 @@ import {
 } from "@/components/ui/popover";
 import { type OrbTurn } from "./amarbot-orb";
 import { AmarbotAvatar } from "./amarbot-face";
-import { useAtomValue } from "jotai";
+import { useAtomValue, useSetAtom } from "jotai";
 import { PendingAgentRequestCard } from "@/components/pending-agent-request";
 import {
   sessionSnapshotsAtom,
@@ -52,20 +45,24 @@ import type {
   SessionConfigValue,
 } from "@/types";
 import { subagentRequester } from "@/state/subagents";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
-  connectRecordingConversation,
-  createBrowserSpeechPlayback,
-  createStreamingSpeechPlayback,
-  createVoiceAudio,
-  speechCaptureSupported,
-  voiceContext,
-  type VoiceConversation,
-  type VoiceConversationOptions,
-  type SpeechPlaybackOptions,
-  type VoiceAudio,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  amarbotHistorySnapshot,
+  amarbotLog,
+  createVoiceSession,
+  parseAmarbotHistory,
+  subscribeAmarbotHistory,
+  voiceUnsupportedReason,
+  type VoiceInputMode,
+  type VoicePhase,
 } from "@amarcode/amarbot";
-import { isTauri } from "@tauri-apps/api/core";
 import {
   AudioLines,
   Mic,
@@ -79,13 +76,8 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { createDesktopSpeechPlayback } from "@/lib/amarbot-speech";
-import {
-  runBrowserVoiceTurn,
-  withdrawVoiceTurn,
-} from "@/lib/amarbot-browser-turn";
 import { daemonApi } from "@/api";
-import { amarbotLog } from "@/lib/amarbot-log";
+import { amarbotCallAtom } from "@/state/amarbot-call";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -98,66 +90,10 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
-/** Amarcode's keyless gateway streams Qwen TTS as 24 kHz PCM. */
-const SPEECH_ENDPOINT = "https://free.amarcode.amarjay.com/v1/audio/speech";
 const ECHO_WARNING_TOAST_ID = "amarbot-echo-warning";
 const ECHO_WARNING_MESSAGE =
   "Echo detected. Lower your microphone or speaker volume, or use headphones.";
 
-type VoiceAttempt = {
-  presence?: ReturnType<typeof voicePresence>;
-  unsubscribeProgress?: () => void;
-  abort: AbortController;
-  stream?: MediaStream;
-  conversation?: VoiceConversation;
-  desktopPlayback?: ReturnType<typeof createDesktopSpeechPlayback>;
-  speech?: ReturnType<typeof createStreamingSpeechPlayback>;
-  /** Shared by capture and every Web Audio speech engine. */
-  audio?: VoiceAudio;
-  /** Remembers the echo delay measured this session for these devices. */
-  saveEcho?: () => void;
-};
-
-function dispose(attempt: VoiceAttempt | null) {
-  attempt?.saveEcho?.();
-  attempt?.unsubscribeProgress?.();
-  attempt?.presence?.cancel();
-  attempt?.abort.abort();
-  attempt?.conversation?.close();
-  attempt?.speech?.close();
-  attempt?.desktopPlayback?.close();
-  attempt?.audio?.close();
-  attempt?.stream?.getTracks().forEach((track) => track.stop());
-}
-
-function voiceConnectionError(cause: unknown): string {
-  if (cause instanceof DOMException) {
-    switch (cause.name) {
-      case "NotAllowedError":
-        return "Allow microphone access in this window to start voice.";
-      case "NotFoundError":
-        return "Connect a microphone to start voice.";
-      case "NotReadableError":
-        return "Amarbot could not open the microphone. Check your audio settings.";
-      case "TimeoutError":
-        return "The Amarbot voice connection timed out. Try starting voice again.";
-    }
-  }
-  return cause instanceof Error
-    ? cause.message
-    : "Could not connect to Amarbot.";
-}
-
-type VoicePhase =
-  | "ready"
-  | "listening"
-  | "transcribing"
-  | "waiting"
-  | "agent_queued"
-  | "agent_queue_paused"
-  | "replying"
-  | "approval_required"
-  | "input_required";
 const phaseLabels: Record<VoicePhase, string> = {
   ready: "Ready to listen",
   listening: "Listening",
@@ -172,6 +108,8 @@ const phaseLabels: Record<VoicePhase, string> = {
 
 export function AmarbotVoicePanel({
   createVoiceChat,
+  chatId: resumeChatId,
+  autoStart = false,
   agentId,
   agentName,
   selectors,
@@ -180,6 +118,10 @@ export function AmarbotVoicePanel({
   onActiveChange,
 }: {
   createVoiceChat: () => Promise<string>;
+  /** The existing chat this panel resumes, if any; its history shows at once. */
+  chatId?: string;
+  /** Start the call on mount, as when resuming from a chat's top bar. */
+  autoStart?: boolean;
   agentId: string;
   agentName: string;
   selectors: React.ReactNode;
@@ -189,24 +131,10 @@ export function AmarbotVoicePanel({
   /** Reports whether a voice session is connecting or connected. */
   onActiveChange?: (active: boolean) => void;
 }) {
-  const attempt = useRef<VoiceAttempt | null>(null);
   const ambient = useAtomValue(ambientVoiceAtom);
   const handsFreeAllowed = useAtomValue(amarbotHandsFreeAtom);
-  const [notice, setNotice] = useState("");
-  const [voiceChatId, setVoiceChatId] = useState<string>();
-  useEffect(() => {
-    attempt.current?.presence?.ambient(ambient);
-  }, [ambient, voiceChatId]);
   const [answeredRequests, setAnsweredRequests] = useState<ReadonlySet<string>>(
     new Set(),
-  );
-  const voiceHost = useAtomValue(voiceHeaderHostAtom);
-  const snapshots = useAtomValue(sessionSnapshotsAtom);
-  const snapshot = voiceChatId ? snapshots[voiceChatId] : undefined;
-  const pendingRequest = snapshot?.pending_requests.find(
-    (request) =>
-      !answeredRequests.has(request.request_id) &&
-      (request.kind === "approval" || request.kind === "input"),
   );
   // The agent's ACP options as Amarbot wants them. Before a session starts,
   // they preview the options seen last time.
@@ -220,56 +148,85 @@ export function AmarbotVoicePanel({
   const [permissionMode, setPermissionMode] = useState(
     loadAmarbotPermissionMode,
   );
-  // Read by voice callbacks created when the session connects.
-  const sessionConfigRef = useRef(sessionConfig);
-  const permissionModeRef = useRef(permissionMode);
+  const [echoWarningDismissed, setEchoWarningDismissed] = useState(false);
+
+  // The call itself (microphone, playback, daemon turns) lives in Amarbot's
+  // voice session; this component renders its state.
+  const [session] = useState(() =>
+    createVoiceSession({ agentId, createChat: createVoiceChat }),
+  );
   useEffect(() => {
-    sessionConfigRef.current = sessionConfig;
-    permissionModeRef.current = permissionMode;
-  }, [sessionConfig, permissionMode]);
+    session.setCallbacks({
+      configValues: () => assignmentsFromOptions(sessionConfig),
+      // Approvals Amarbot answers itself need no spoken notice.
+      announceRequest: (phase) =>
+        phase !== "approval_required" || permissionMode !== "full-agentic",
+      onEchoWarning(active) {
+        if (active) {
+          if (background) {
+            toast.warning("Echo detected", {
+              id: ECHO_WARNING_TOAST_ID,
+              description:
+                "Lower your microphone or speaker volume, or use headphones.",
+            });
+          }
+        } else {
+          setEchoWarningDismissed(false);
+          toast.dismiss(ECHO_WARNING_TOAST_ID);
+        }
+      },
+    });
+  }, [session, sessionConfig, permissionMode, background]);
+  const {
+    status,
+    phase,
+    chatId: voiceChatId,
+    mode: inputMode,
+    handsFree,
+    changingMode,
+    recording,
+    microphoneMuted,
+    replyReconnecting,
+    playingReply,
+    hasSpeechPlayback,
+    transcript,
+    ignoredSpeech,
+    error,
+    echoWarning,
+    notice,
+  } = useSyncExternalStore(session.subscribe, session.getState);
+  const pushToTalk = inputMode === "push-to-talk";
+  useEffect(() => {
+    session.setAmbient(ambient);
+  }, [session, ambient]);
+
+  // Amarbot's past exchanges in this chat, saved on this device.
+  const historyChatId = voiceChatId ?? resumeChatId;
+  const historyRaw = useSyncExternalStore(
+    (onChange) =>
+      subscribeAmarbotHistory((id) => {
+        if (id === historyChatId) onChange();
+      }),
+    () => (historyChatId ? amarbotHistorySnapshot(historyChatId) : null),
+  );
+  const history = useMemo(
+    () => parseAmarbotHistory(historyRaw).exchanges,
+    [historyRaw],
+  );
+  const setCall = useSetAtom(amarbotCallAtom);
+  const voiceHost = useAtomValue(voiceHeaderHostAtom);
+  const snapshots = useAtomValue(sessionSnapshotsAtom);
+  const snapshot = voiceChatId ? snapshots[voiceChatId] : undefined;
+  const pendingRequest = snapshot?.pending_requests.find(
+    (request) =>
+      !answeredRequests.has(request.request_id) &&
+      (request.kind === "approval" || request.kind === "input"),
+  );
   /** The agent run whose session Amarbot has configured. */
   const configuredRun = useRef<string | undefined>(undefined);
   const autoApproved = useRef(new Set<string>());
   const runId = snapshot?.run_id ?? undefined;
-  const [status, setStatus] = useState<"idle" | "connecting" | "connected">(
-    "idle",
-  );
-  const [phase, setPhase] = useState<VoicePhase>("ready");
-  const [inputMode, setInputMode] = useState<"push-to-talk" | "hands-free">(
-    "push-to-talk",
-  );
-  const [handsFree, setHandsFree] = useState(false);
-  const pushToTalk = inputMode === "push-to-talk";
-  const [changingMode, setChangingMode] = useState(false);
-  const [recording, setRecording] = useState(false);
   const talkHold = useRef<number | "space" | undefined>(undefined);
-  const [microphoneMuted, setMicrophoneMuted] = useState(false);
-  const [replyReconnecting, setReplyReconnecting] = useState(false);
-  const [hasSpeechPlayback, setHasSpeechPlayback] = useState(true);
-  const [playingReply, setPlayingReply] = useState(false);
-  const [transcript, setTranscript] = useState("");
-  /** Hands-free speech judged not meant for the agent, which can still be sent. */
-  const [ignoredSpeech, setIgnoredSpeech] = useState<string>();
-  const [error, setErrorState] = useState("");
-  const voiceChatIdRef = useRef(voiceChatId);
-  useEffect(() => {
-    voiceChatIdRef.current = voiceChatId;
-  }, [voiceChatId]);
-  /** Show an error and record it in the daemon log; "" clears it. */
-  function setError(message: string, cause?: unknown) {
-    setErrorState(message);
-    if (message)
-      amarbotLog("error", message, {
-        detail: cause,
-        chatId: voiceChatIdRef.current,
-      });
-  }
-  const [echoWarning, setEchoWarning] = useState(false);
-  const [echoWarningDismissed, setEchoWarningDismissed] = useState(false);
-  const backgroundRef = useRef(background);
-  useEffect(() => {
-    backgroundRef.current = background;
-  }, [background]);
   const [unsupported] = useState(voiceUnsupportedReason);
   const active = status !== "idle";
   const reportActive = useEffectEvent((value: boolean) =>
@@ -279,15 +236,18 @@ export function AmarbotVoicePanel({
     reportActive(active);
     return () => reportActive(false);
   }, [active]);
+  useEffect(() => {
+    if (!active) return;
+    setCall({ chatId: voiceChatId });
+    return () => setCall(null);
+  }, [active, voiceChatId, setCall]);
 
   useEffect(
     () => () => {
       toast.dismiss(ECHO_WARNING_TOAST_ID);
-      const session = attempt.current;
-      attempt.current = null;
-      dispose(session);
+      session.disconnect();
     },
-    [],
+    [session],
   );
 
   useEffect(() => {
@@ -310,7 +270,7 @@ export function AmarbotVoicePanel({
     configuredRun.current = runId;
     const chatId = voiceChatId;
     const current = () =>
-      configuredRun.current === runId && attempt.current !== null;
+      configuredRun.current === runId && session.getState().chatId === chatId;
     void (async () => {
       try {
         const detail = (await daemonApi.getChat(chatId, true, false, {
@@ -340,7 +300,7 @@ export function AmarbotVoicePanel({
         });
       }
     })();
-  }, [voiceChatId, runId, agentId]);
+  }, [session, voiceChatId, runId, agentId]);
 
   // Answer approval requests as the Approvals setting allows.
   useEffect(() => {
@@ -352,13 +312,12 @@ export function AmarbotVoicePanel({
     )
       return;
     autoApproved.current.add(id);
-    const session = attempt.current;
     void daemonApi
       .respondPermission(id, {
         result: automaticApprovalResult(pendingRequest.details),
       })
       .then(() => {
-        if (attempt.current === session)
+        if (session.getState().chatId === voiceChatId)
           setAnsweredRequests((previous) => new Set(previous).add(id));
       })
       .catch((cause: unknown) =>
@@ -367,7 +326,7 @@ export function AmarbotVoicePanel({
           chatId: voiceChatId,
         }),
       );
-  }, [voiceChatId, pendingRequest, permissionMode]);
+  }, [session, voiceChatId, pendingRequest, permissionMode]);
 
   async function changeSessionConfig(
     configId: string,
@@ -389,7 +348,10 @@ export function AmarbotVoicePanel({
       );
       if (configuredRun.current === runId) setSessionConfig(result.options);
     } catch (cause) {
-      setError("Could not change the agent option. Try again.", cause);
+      session.reportError(
+        "Could not change the agent option. Try again.",
+        cause,
+      );
     }
   }
 
@@ -400,428 +362,31 @@ export function AmarbotVoicePanel({
 
   function disconnect() {
     talkHold.current = undefined;
-    const session = attempt.current;
-    attempt.current = null;
-    dispose(session);
-    setVoiceChatId(undefined);
     configuredRun.current = undefined;
-    setIgnoredSpeech(undefined);
     setAnsweredRequests(new Set());
-    setStatus("idle");
-    setPhase("ready");
-    setInputMode("push-to-talk");
-    setHandsFree(false);
-    setChangingMode(false);
-    setRecording(false);
-    setMicrophoneMuted(false);
-    setReplyReconnecting(false);
-    setPlayingReply(false);
-    setEchoWarning(false);
     setEchoWarningDismissed(false);
     toast.dismiss(ECHO_WARNING_TOAST_ID);
+    session.disconnect();
   }
 
-  async function connect() {
-    if (attempt.current || unsupported) return;
-    const session: VoiceAttempt = { abort: new AbortController() };
-    attempt.current = session;
-    setError("");
-    setEchoWarning(false);
+  function connect() {
+    if (unsupported) return;
     setEchoWarningDismissed(false);
     toast.dismiss(ECHO_WARNING_TOAST_ID);
-    setTranscript("");
-    setStatus("connecting");
-    try {
-      // Streaming and fallback engines share one playing state.
-      const syncPlaying = () => {
-        if (attempt.current !== session) return;
-        session.presence?.sync();
-        setPlayingReply(
-          session.presence?.recovering() ||
-            (session.speech?.isPlaying() ??
-              fallbackPlayback?.isPlaying() ??
-              false),
-        );
-      };
-      const playbackOptions: SpeechPlaybackOptions = {
-        onPlayingChange: syncPlaying,
-        onError(message) {
-          if (attempt.current === session) {
-            setError(
-              `Could not play the reply (${message}). You can read it in the chat.`,
-            );
-          }
-        },
-      };
-      // One context for capture and all Web Audio playback, created while
-      // Start voice still has the user's activation, so capture sees what
-      // Amarbot plays on the same clock.
-      const audio =
-        typeof AudioContext === "function" ? createVoiceAudio() : undefined;
-      session.audio = audio;
-      const hasBrowserSpeech =
-        globalThis.speechSynthesis &&
-        typeof SpeechSynthesisUtterance === "function";
-      if (
-        !hasBrowserSpeech &&
-        isTauri() &&
-        /linux/i.test(navigator.platform) &&
-        audio
-      ) {
-        session.desktopPlayback = createDesktopSpeechPlayback(
-          playbackOptions,
-          audio,
-        );
-      }
-      const fallbackPlayback = hasBrowserSpeech
-        ? createBrowserSpeechPlayback(playbackOptions)
-        : session.desktopPlayback;
-      // Prefer streamed Qwen speech from the gateway. Local engines take over
-      // whenever the service is unreachable or fails.
-      const playback = audio
-        ? createStreamingSpeechPlayback({
-            audioContext: audio.context,
-            output: audio.output,
-            endpoint: SPEECH_ENDPOINT,
-            fallback: fallbackPlayback,
-            onPlayingChange: syncPlaying,
-            onError(message) {
-              amarbotLog("warn", "Streaming speech unavailable", {
-                detail: message,
-                chatId: voiceChatIdRef.current,
-              });
-            },
-          })
-        : fallbackPlayback;
-      if (playback && playback !== fallbackPlayback) {
-        session.speech = playback as ReturnType<
-          typeof createStreamingSpeechPlayback
-        >;
-      }
-      const connection = await daemonApi.getConnection();
-      if (attempt.current !== session) return;
-      // Every client records each turn in the browser and runs it over the
-      // daemon connection, local or remote.
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("This window cannot access a microphone.");
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          // Keep microphone gain fixed: AGC shifts gain between silence and
-          // playback, making the echo path non-stationary for the canceller.
-          autoGainControl: false,
-        },
-      });
-      session.stream = stream;
-      if (attempt.current !== session) {
-        dispose(session);
-        return;
-      }
-      const microphone = stream.getAudioTracks()[0];
-      if (!microphone)
-        throw new Error("The microphone provided no audio track.");
-      microphone.addEventListener(
-        "ended",
-        () => {
-          if (attempt.current !== session) return;
-          disconnect();
-          setError("The microphone disconnected. Connect it and try again.");
-        },
-        { once: true },
-      );
-      // Start echo cancellation from the delay measured last time on this
-      // microphone and speaker; it is measured again either way.
-      const echoKey = await echoDeviceKey(microphone);
-      const initialDelayMs = loadEchoDelay(echoKey);
-
-      const chatId = await createVoiceChat();
-      if (attempt.current !== session) return;
-      session.presence = voicePresence(
-        playback,
-        audio?.context,
-        undefined,
-        setNotice,
-        syncPlaying,
-        audio?.output,
-      );
-      let progressTarget: { runId: string; messageId: string } | undefined;
-      session.unsubscribeProgress = subscribeDaemonEvents((event) => {
-        if (attempt.current !== session) return;
-        if (event.type === "sessionStateUpdated") {
-          const { snapshot } = event.payload;
-          if (snapshot.chat_id !== chatId) return;
-          const next =
-            snapshot.run_id &&
-            snapshot.turn?.status === "started" &&
-            !snapshot.pending_requests.length
-              ? {
-                  runId: snapshot.run_id,
-                  messageId: snapshot.turn.user_message_id,
-                }
-              : undefined;
-          if (
-            next?.runId !== progressTarget?.runId ||
-            next?.messageId !== progressTarget?.messageId
-          ) {
-            session.presence?.progress(undefined);
-          }
-          progressTarget = next;
-        } else if (
-          event.type === "voiceProgressUpdated" &&
-          event.payload.chat_id === chatId &&
-          event.payload.run_id === progressTarget?.runId &&
-          event.payload.user_message_id === progressTarget.messageId
-        ) {
-          session.presence?.progress(event.payload.text ?? undefined);
-        }
-      });
-      session.presence.ambient(ambient);
-      setVoiceChatId(chatId);
-      // Start the agent session now so it is configured before the first turn.
-      void daemonApi.discoverCommands(chatId, agentId).catch(() => {});
-      const options: VoiceConversationOptions = {
-        microphone,
-        signal: session.abort.signal,
-        playback: session.presence.playback,
-        // Approvals Amarbot answers itself need no spoken notice.
-        announceRequest: (phase) =>
-          phase !== "approval_required" ||
-          permissionModeRef.current !== "full-agentic",
-        onTurnTiming(timing) {
-          if (attempt.current !== session) return;
-          performance.measure(`amarbot:${timing.phase}`, {
-            end: performance.now(),
-            duration: timing.elapsedMs,
-            detail: { turnId: timing.turnId, source: timing.source },
-          });
-        },
-        onControlError(message) {
-          if (attempt.current === session) setError(message);
-        },
-        onHandsFreeError(cause) {
-          if (attempt.current !== session) return;
-          setHandsFree(false);
-          setError(
-            "Hands-free listening stopped. Use the mic to try again.",
-            cause,
-          );
-        },
-        onEchoWarning(active) {
-          if (attempt.current !== session) return;
-          setEchoWarning(active);
-          amarbotLog(
-            active ? "warn" : "info",
-            active
-              ? "Echo warning raised: Amarbot hears its own playback"
-              : "Echo warning cleared",
-            {
-              detail: session.conversation?.echo?.(),
-              chatId: voiceChatIdRef.current,
-            },
-          );
-          if (active) {
-            if (backgroundRef.current) {
-              toast.warning("Echo detected", {
-                id: ECHO_WARNING_TOAST_ID,
-                description:
-                  "Lower your microphone or speaker volume, or use headphones.",
-              });
-            }
-          } else {
-            setEchoWarningDismissed(false);
-            toast.dismiss(ECHO_WARNING_TOAST_ID);
-          }
-        },
-        onTurn(event) {
-          if (attempt.current !== session) return;
-          session.presence?.turn(event);
-          switch (event.phase) {
-            case "listening":
-              setError("");
-              setIgnoredSpeech(undefined);
-              setPhase("listening");
-              setReplyReconnecting(false);
-              break;
-            case "transcribing":
-              setRecording(false);
-              setPhase("transcribing");
-              break;
-            case "transcript":
-              setTranscript(event.text ?? "");
-              setPhase("waiting");
-              break;
-            case "agent_queued":
-            case "agent_queue_paused":
-              setPhase(event.phase);
-              break;
-            case "agent_started":
-              setPhase("waiting");
-              break;
-            case "reply_delta":
-              setPhase((previous) =>
-                previous === "approval_required" ||
-                previous === "input_required"
-                  ? previous
-                  : "replying",
-              );
-              break;
-            case "approval_required":
-            case "input_required":
-              setPhase(event.phase);
-              break;
-            case "agent_resumed":
-              setPhase("waiting");
-              break;
-            case "reply_reconnecting":
-              setReplyReconnecting(true);
-              break;
-            case "reply_reconnected":
-              setReplyReconnecting(false);
-              break;
-            case "error":
-            case "reply":
-            case "interrupted":
-            case "ignored":
-              if (event.phase === "error") {
-                setError(event.text ?? "The voice turn could not finish.");
-              }
-              // Control speech such as "stop talking" was acted on, not withheld.
-              if (
-                event.phase === "ignored" &&
-                (!event.action || event.action === "prompt")
-              ) {
-                setIgnoredSpeech(event.text ?? "");
-              }
-              setPhase("ready");
-              setRecording(false);
-              setReplyReconnecting(false);
-              break;
-          }
-        },
-      };
-      // A remote daemon only relays audio to the transcription gateway, so
-      // send it there directly and give the daemon just the text.
-      const directTranscription = connection.remote
-        ? createDirectTranscriber(chatId)
-        : undefined;
-      const conversation = await connectRecordingConversation({
-        ...options,
-        audio: audio?.capture,
-        ...(initialDelayMs === undefined
-          ? {}
-          : { echoCancellation: { initialDelayMs } }),
-        // Prompts are queued under their turn IDs, desktop and web alike.
-        withdraw: (turnId) => withdrawVoiceTurn(chatId, turnId),
-        async submit(
-          turnId,
-          blob,
-          signal,
-          emit,
-          source,
-          interrupting,
-          withdrawEarlier,
-          approvalRequestId,
-          playbackContext,
-        ) {
-          // Refresh hints so the next turn sees this exchange.
-          return runBrowserVoiceTurn({
-            chatId,
-            agentId,
-            audio: blob,
-            signal,
-            checkIntent: source === "voice_activity",
-            interrupting,
-            requestId: turnId,
-            approvalRequestId,
-            playbackContext,
-            withdrawEarlier,
-            transcribe: directTranscription?.transcribe,
-            configValues: assignmentsFromOptions(sessionConfigRef.current),
-            emit: (event) =>
-              emit({ ...event, type: "turn", turnId, elapsedMs: 0 }),
-          }).finally(() => directTranscription?.refresh());
-        },
-      });
-      session.conversation = conversation;
-      session.saveEcho = () => {
-        const echo = conversation.echo?.();
-        if (echo?.stats.delayMeasured && echo.delayMs !== undefined)
-          saveEchoDelay(echoKey, echo.delayMs);
-      };
-      if (attempt.current !== session) {
-        dispose(session);
-        return;
-      }
-      setHasSpeechPlayback(Boolean(playback));
-      setStatus("connected");
-    } catch (cause) {
-      if (attempt.current !== session) return;
-      disconnect();
-      setError(voiceConnectionError(cause), cause);
-    }
-  }
-
-  async function setHandsFreeListening(enabled: boolean) {
-    const session = attempt.current;
-    if (!session?.conversation || changingMode || enabled === handsFree) return;
-    setChangingMode(true);
-    setError("");
-    try {
-      await session.conversation.setHandsFreeEnabled(enabled);
-      if (attempt.current === session) setHandsFree(enabled);
-    } catch (cause) {
-      if (attempt.current === session)
-        setError(
-          enabled
-            ? "Could not start hands-free listening."
-            : "Could not pause hands-free listening.",
-          cause,
-        );
-    } finally {
-      if (attempt.current === session) setChangingMode(false);
-    }
+    void session.connect();
   }
 
   function startTalking(owner: number | "space") {
-    const conversation = attempt.current?.conversation;
-    if (
-      !conversation ||
-      microphoneMuted ||
-      !pushToTalk ||
-      changingMode ||
-      talkHold.current !== undefined
-    )
-      return false;
+    if (!pushToTalk || talkHold.current !== undefined) return false;
+    if (!session.startTalking()) return false;
     talkHold.current = owner;
-    setError("");
-    try {
-      conversation.startSpeaking();
-      setRecording(true);
-      setPhase("listening");
-      return true;
-    } catch (cause) {
-      talkHold.current = undefined;
-      setError("Could not start recording. Reconnect to Amarbot.", cause);
-      return false;
-    }
+    return true;
   }
 
   function releaseTalk(owner: number | "space", cancelled = false) {
     if (talkHold.current !== owner) return;
     talkHold.current = undefined;
-    const conversation = attempt.current?.conversation;
-    if (!conversation) return;
-    setRecording(false);
-    setPhase(cancelled ? "ready" : "transcribing");
-    try {
-      if (cancelled) conversation.interruptResponse();
-      else conversation.finishSpeaking();
-    } catch (cause) {
-      setPhase("ready");
-      setError("Could not finish recording. Reconnect to Amarbot.", cause);
-    }
+    session.finishTalking(cancelled);
   }
 
   const talkShortcut = shortcutHint(PUSH_TO_TALK_SHORTCUT.id);
@@ -870,59 +435,14 @@ export function AmarbotVoicePanel({
   }, [status]);
 
   function toggleMicrophoneMuted() {
-    const session = attempt.current;
-    if (!session?.conversation) return;
     const muted = !microphoneMuted;
     if (muted) talkHold.current = undefined;
-    setMicrophoneMuted(muted);
-    session.stream?.getAudioTracks().forEach((track) => {
-      track.enabled = !muted;
-    });
-    try {
-      session.conversation.setMicrophoneMuted(muted);
-    } catch (cause) {
-      setError(
-        "The microphone is muted. Could not send the stop request.",
-        cause,
-      );
-    }
+    session.setMicrophoneMuted(muted);
   }
 
   function stopVoiceTurn() {
     talkHold.current = undefined;
-    const conversation = attempt.current?.conversation;
-    if (!conversation) return;
-    setPhase("ready");
-    setRecording(false);
-    setReplyReconnecting(false);
-    try {
-      attempt.current?.presence?.silence();
-      conversation.interruptResponse();
-    } catch (cause) {
-      setError("Could not stop the voice turn.", cause);
-    }
-  }
-
-  /** Send speech the intent check held back as an ordinary prompt. */
-  async function sendIgnoredSpeech() {
-    const text = ignoredSpeech;
-    const chatId = voiceChatId;
-    if (!text || !chatId) return;
-    setIgnoredSpeech(undefined);
-    try {
-      await daemonApi.enqueuePrompt(
-        crypto.randomUUID(),
-        chatId,
-        agentId,
-        text,
-        [],
-        assignmentsFromOptions(sessionConfigRef.current),
-        voiceContext,
-      );
-      setTranscript(text);
-    } catch (cause) {
-      setError("Could not send that to the agent. Check the chat.", cause);
-    }
+    session.stopTurn();
   }
 
   const connected = status === "connected";
@@ -986,15 +506,15 @@ export function AmarbotVoicePanel({
       }}
       requester={subagentRequester(pendingRequest.details, snapshot?.subagents)}
       onRespond={async (result) => {
-        const session = attempt.current;
-        if (!session) return;
+        const chatId = voiceChatId;
+        if (!chatId) return;
         const id = pendingRequest.request_id;
         if (pendingRequest.kind === "approval") {
           await daemonApi.respondPermission(id, { result });
         } else {
           await daemonApi.respondInput(id, { result });
         }
-        if (attempt.current === session) {
+        if (session.getState().chatId === chatId) {
           setAnsweredRequests((previous) => new Set(previous).add(id));
         }
       }}
@@ -1008,10 +528,17 @@ export function AmarbotVoicePanel({
     : handsFree
       ? "Pause hands-free listening"
       : "Start hands-free listening";
-  function selectInputMode(mode: "push-to-talk" | "hands-free") {
-    setInputMode(mode);
-    void setHandsFreeListening(mode === "hands-free" && !microphoneMuted);
+  function selectInputMode(mode: VoiceInputMode) {
+    session.selectMode(mode);
   }
+  // Resuming from a chat's top bar starts the call straight away.
+  const autoStarted = useRef(false);
+  const startResumed = useEffectEvent(() => connect());
+  useEffect(() => {
+    if (!autoStart || autoStarted.current) return;
+    autoStarted.current = true;
+    queueMicrotask(startResumed);
+  }, [autoStart]);
   // Turning the setting off mid-session returns to push-to-talk.
   const leaveHandsFree = useEffectEvent(() => {
     if (!pushToTalk) selectInputMode("push-to-talk");
@@ -1072,7 +599,7 @@ export function AmarbotVoicePanel({
         pushToTalk && "touch-none select-none",
       )}
       onClick={() => {
-        if (!pushToTalk) void setHandsFreeListening(!handsFree);
+        if (!pushToTalk) void session.setHandsFree(!handsFree);
       }}
       onPointerDown={(event) => {
         if (!pushToTalk || event.button !== 0 || !event.isPrimary) return;
@@ -1273,7 +800,7 @@ export function AmarbotVoicePanel({
                 variant="link"
                 size="sm"
                 className="h-auto p-0 text-xs"
-                onClick={() => void sendIgnoredSpeech()}
+                onClick={() => void session.sendIgnoredSpeech()}
               >
                 Send anyway
               </Button>
@@ -1319,8 +846,7 @@ export function AmarbotVoicePanel({
                     disabled={!playingReply && phase !== "waiting"}
                     className="size-7 sm:size-8"
                     onClick={() => {
-                      attempt.current?.presence?.silence();
-                      attempt.current?.conversation?.stopPlayback();
+                      session.silenceReply();
                     }}
                   >
                     <VolumeX />
@@ -1363,7 +889,7 @@ export function AmarbotVoicePanel({
                       className="size-10 [&_svg]:size-5"
                       aria-label="Start voice"
                       disabled={Boolean(unsupported)}
-                      onClick={() => void connect()}
+                      onClick={connect}
                     >
                       <Phone />
                     </Button>
@@ -1379,18 +905,42 @@ export function AmarbotVoicePanel({
       </div>
       {echoWarningAlert}
       {pendingCard && <div className="w-full">{pendingCard}</div>}
+      {history.length > 0 && <AmarbotHistoryList exchanges={history} />}
     </section>
   );
 }
 
-function voiceUnsupportedReason(): string | undefined {
-  if (!speechCaptureSupported()) {
-    return "Voice is unavailable here because this window cannot run Amarbot's speech detection.";
-  }
-  if (!navigator.mediaDevices?.getUserMedia) {
-    return window.isSecureContext
-      ? "Voice is unavailable here because this window cannot access a microphone."
-      : "Voice needs a secure (HTTPS) connection to use the microphone.";
-  }
-  return undefined;
+/** Past exchanges with Amarbot in this chat, newest at the bottom. */
+function AmarbotHistoryList({
+  exchanges,
+}: {
+  exchanges: readonly { user: string; reply: string }[];
+}) {
+  const end = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "nearest" });
+  }, [exchanges.length]);
+  return (
+    <section
+      aria-label="Amarbot history"
+      className="mt-2 w-full rounded-lg border bg-input/10 dark:bg-input/20"
+    >
+      <h3 className="border-b px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+        Conversation
+      </h3>
+      <ol className="flex max-h-64 flex-col gap-3 overflow-y-auto px-3 py-2 text-left text-xs">
+        {exchanges.map((exchange, index) => (
+          <li key={index} className="flex flex-col gap-1">
+            <p className="self-end rounded-lg bg-muted px-2 py-1 [overflow-wrap:anywhere]">
+              {exchange.user}
+            </p>
+            <p className="text-muted-foreground [overflow-wrap:anywhere]">
+              {exchange.reply}
+            </p>
+          </li>
+        ))}
+        <li ref={end} aria-hidden />
+      </ol>
+    </section>
+  );
 }

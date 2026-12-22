@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Square, Waves } from "lucide-react";
-import type { EchoPassResult } from "@amarcode/amarbot";
-import { Button } from "@/components/ui/button";
 import {
   describeEchoResult,
   runEchoCheck,
   type EchoCheckReport,
-} from "@/lib/amarbot-echo-check";
+  type EchoPassResult,
+} from "@amarcode/amarbot";
+import { Button } from "@/components/ui/button";
 import { notify } from "@/lib/notify";
 
 function pass(label: string, result: EchoPassResult | undefined) {

@@ -91,6 +91,8 @@ pub fn run() {
             commands::sessions::transcribe_audio,
             commands::sessions::transcription_hints,
             commands::sessions::client_log,
+            commands::sessions::get_voice_memory,
+            commands::sessions::restore_voice_memory,
             commands::sessions::prompt,
             commands::sessions::enqueue_prompt,
             commands::sessions::update_prompt_queue,

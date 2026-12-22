@@ -1,4 +1,4 @@
-import { amarbotLog } from "./amarbot-log";
+import { amarbotLog } from "./log";
 
 const gateway = "https://free.amarcode.amarjay.com/api/v1/chat/completions";
 const summaryTimeoutMs = 2_500;
@@ -36,9 +36,10 @@ export async function summarizeAgentReply(
             role: "user",
             content: JSON.stringify({
               request: request.slice(0, 2_000),
-              agentReply: reply.length > 12_000
-                ? `${reply.slice(0, 8_000)  }\n[…]\n${  reply.slice(-4_000)}`
-                : reply,
+              agentReply:
+                reply.length > 12_000
+                  ? `${reply.slice(0, 8_000)}\n[…]\n${reply.slice(-4_000)}`
+                  : reply,
             }),
           },
         ],
@@ -47,12 +48,17 @@ export async function summarizeAgentReply(
     if (response.ok) {
       const result = await response.json();
       const text = result.choices?.[0]?.message?.content;
-      if (typeof text === "string" && text.trim() && text.trim().length <= maxSpokenLength)
+      if (
+        typeof text === "string" &&
+        text.trim() &&
+        text.trim().length <= maxSpokenLength
+      )
         return text.trim();
       amarbotLog("warn", "Spoken summary unusable", {
-        detail: typeof text === "string"
-          ? `summary of ${text.trim().length} chars (limit ${maxSpokenLength})`
-          : "no summary text in the gateway response",
+        detail:
+          typeof text === "string"
+            ? `summary of ${text.trim().length} chars (limit ${maxSpokenLength})`
+            : "no summary text in the gateway response",
       });
     } else {
       amarbotLog("warn", "Spoken summary failed", {
@@ -77,7 +83,8 @@ export async function summarizeAgentReply(
     .replace(/^\s*(?:[-+*]|\d+\.)\s+/gm, "")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/\*\*|__|`/g, "");
-  const opening = prose.split(/\n\s*\n/u)
+  const opening = prose
+    .split(/\n\s*\n/u)
     .map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
     .find((paragraph) => /\p{L}/u.test(paragraph));
   if (opening && opening.length <= maxSpokenLength) return opening;

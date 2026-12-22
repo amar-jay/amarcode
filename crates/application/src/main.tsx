@@ -7,6 +7,9 @@ import "./index.css";
 import { SidebarProvider } from "./components/ui/sidebar";
 import { readPalette } from "@/state";
 import { isWebKit } from "@/lib/platform";
+import { connectAmarbot } from "@/lib/amarbot-host";
+
+connectAmarbot();
 
 document.documentElement.dataset.style = readPalette();
 if (isWebKit) document.documentElement.dataset.engine = "webkit";

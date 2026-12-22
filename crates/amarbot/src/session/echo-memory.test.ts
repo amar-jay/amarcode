@@ -1,12 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  echoDeviceKey,
-  loadEchoDelay,
-  saveEchoDelay,
-} from "./amarbot-echo-memory";
+import { echoDeviceKey, loadEchoDelay, saveEchoDelay } from "./echo-memory";
 
 function microphone(deviceId: string, label: string) {
-  return { label, getSettings: () => ({ deviceId }) } as unknown as MediaStreamTrack;
+  return {
+    label,
+    getSettings: () => ({ deviceId }),
+  } as unknown as MediaStreamTrack;
 }
 
 describe("echo delay memory", () => {
@@ -19,7 +18,11 @@ describe("echo delay memory", () => {
     vi.stubGlobal("navigator", {
       mediaDevices: {
         enumerateDevices: async () => [
-          { kind: "audiooutput", deviceId: "default", label: "Laptop speakers" },
+          {
+            kind: "audiooutput",
+            deviceId: "default",
+            label: "Laptop speakers",
+          },
         ],
       },
     });
