@@ -85,7 +85,6 @@ describe("Wrangler authentication preflight", () => {
           "--push",
           "--dry-run",
           "--non-interactive",
-          "--skip-deploy",
         ],
         {
           cwd: projectRoot,

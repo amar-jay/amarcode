@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseArgs, interactive, inquireRegistryDeployment } from "./cli";
+import { parseArgs, interactive } from "./cli";
 import { parseGitPorcelain } from "./commands";
 import { releaseCommitMessage } from "./products";
 
@@ -65,59 +65,17 @@ describe("version release commit", () => {
   });
 });
 
-describe("registry deployment decision", () => {
-  test("registry remains outside the product list", () => {
+describe("registry Worker", () => {
+  test("is not a command-line product and has no flags", () => {
     expect(() => parseArgs(["registry"])).toThrow(/unknown product/);
-    expect(parseArgs(["all"]).products).toEqual(["daemon", "acp", "app"]);
+    expect(() => parseArgs(["--deploy-registry"])).toThrow(/unknown argument/);
+    expect(() => parseArgs(["--skip-deploy"])).toThrow(/unknown argument/);
   });
 
-  test("requires a deployment decision without a terminal regardless of Git changes", async () => {
-    await expect(
-      interactive(
-        parseArgs(["acp", "--version", "1.2.3", "--non-interactive"]),
-      ),
-    ).rejects.toThrow(/--deploy-registry or --skip-deploy/);
-  });
-
-  test("non-interactive flags supply either answer", async () => {
-    for (const [flag, expected] of [
-      ["--deploy-registry", true],
-      ["--skip-deploy", false],
-    ] as const) {
-      const plan = await interactive(
-        parseArgs(["acp", "--version", "1.2.3", "--non-interactive", flag]),
-      );
-      expect(plan?.deployRegistry).toBe(expected);
-    }
-    expect(() => parseArgs(["--deploy-registry", "--skip-deploy"])).toThrow(
-      /cannot be combined/,
+  test("is not deployed by non-interactive publication", async () => {
+    const plan = await interactive(
+      parseArgs(["acp", "--version", "1.2.3", "--non-interactive"]),
     );
-  });
-
-  test("always asks yes/no unless a flag supplies the answer", async () => {
-    const options = { skipDeploy: false, deployRegistry: false };
-    for (const answer of [true, false]) {
-      let calls = 0;
-      const confirm = async () => {
-        calls++;
-        return answer;
-      };
-      expect(await inquireRegistryDeployment(options, confirm)).toBe(answer);
-      expect(calls).toBe(1);
-      expect(
-        await inquireRegistryDeployment(
-          { ...options, skipDeploy: true },
-          confirm,
-        ),
-      ).toBe(false);
-      expect(calls).toBe(1);
-      expect(
-        await inquireRegistryDeployment(
-          { ...options, deployRegistry: true },
-          confirm,
-        ),
-      ).toBe(true);
-      expect(calls).toBe(1);
-    }
+    expect(plan?.deployRegistry).toBe(false);
   });
 });

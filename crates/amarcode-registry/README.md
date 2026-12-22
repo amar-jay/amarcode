@@ -128,8 +128,8 @@ binary elsewhere. Use `bun run daemon:cli status --json`, `daemon:cli stop`, or
 
 For CI publishing, store the private PEM as an encrypted secret, write it to a
 temporary file with restricted permissions, set `AMARCODE_DAEMON_SIGNING_KEY`
-to that path, and run `bun run publish -- daemon --version <version> --non-interactive --skip-deploy`.
-Use `--deploy-registry` instead when that release should also deploy the Worker.
+to that path, and run `bun run publish -- daemon --version <version> --non-interactive`.
+Deploy the Worker from the interactive menu when a release needs it.
 
 ## ACP publishing
 
@@ -298,12 +298,8 @@ client TLS; see [daemon TLS deployment](../daemon/TLS.md).
 menu or changing versions. If authentication fails, log in with
 `bunx wrangler login` and retry.
 
-The product menu contains daemon, ACP, and desktop app. Each interactive release
-asks a separate **Deploy the registry Worker?** yes/no question, defaulting to
-**No**, regardless of Git changes or commits. Answering yes includes
-`wrangler deploy` in the release; answering no skips it. Binary publication alone
-does not redeploy the Worker.
-
-For non-interactive publication, use `--deploy-registry` to answer yes or
-`--skip-deploy` to answer no. `--dry-run` still checks authentication and prepares
-the release plan, but does not commit or deploy.
+The product menu contains daemon, ACP, registry Worker, and desktop app. Picking
+**Registry Worker** includes `wrangler deploy` in the release; otherwise the Worker
+is not redeployed. Releases with products named on the command line, including
+non-interactive ones, never deploy the Worker. `--dry-run` still checks
+authentication and prepares the release plan, but does not commit or deploy.

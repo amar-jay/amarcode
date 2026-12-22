@@ -31,8 +31,6 @@ export type ParsedOptions = {
   bucket: string | null;
   overwrite: boolean;
   skipBuild: boolean;
-  skipDeploy: boolean;
-  deployRegistry: boolean;
   dryRun: boolean;
   allowDirty: boolean;
   nonInteractive: boolean;
@@ -46,7 +44,6 @@ export type ReleasePlan = {
   bucket: string;
   overwrite: boolean;
   skipBuild: boolean;
-  skipDeploy: boolean;
   deployRegistry: boolean;
   dryRun: boolean;
   allowDirty: boolean;
@@ -73,8 +70,6 @@ Options:
   --target <triple>         Rust target; repeat for multiple targets
   --bucket <name>           R2 bucket (default: amarcode-daemons)
   --skip-build              Publish already-built release binaries
-  --skip-deploy             Skip registry Worker deployment
-  --deploy-registry         Deploy the registry Worker
   --dry-run                 Build and generate metadata without Cloudflare writes
   --allow-dirty             Allow production publish from a dirty worktree
   --non-interactive         Fail instead of opening the release TUI
@@ -98,8 +93,6 @@ export function parseArgs(
       [
         "--overwrite",
         "--skip-build",
-        "--skip-deploy",
-        "--deploy-registry",
         "--dry-run",
         "--allow-dirty",
         "--non-interactive",
@@ -170,9 +163,6 @@ export function parseArgs(
     versionsProvided.acp = true;
   }
 
-  if (flags.has("--deploy-registry") && flags.has("--skip-deploy")) {
-    throw new Error("--deploy-registry and --skip-deploy cannot be combined");
-  }
   const commitMessage = values.get("--commit-message") ?? null;
   const appPublication =
     products.includes("app") && flags.has("--push")
@@ -188,8 +178,6 @@ export function parseArgs(
     bucket: values.get("--bucket") ?? null,
     overwrite: flags.has("--overwrite"),
     skipBuild: flags.has("--skip-build"),
-    skipDeploy: flags.has("--skip-deploy"),
-    deployRegistry: flags.has("--deploy-registry"),
     dryRun: flags.has("--dry-run"),
     allowDirty: flags.has("--allow-dirty"),
     nonInteractive: flags.has("--non-interactive"),
@@ -264,21 +252,6 @@ async function inquireAppPublication(): Promise<
   return { commitMessage: null, push: true };
 }
 
-export async function inquireRegistryDeployment(
-  options: Pick<ParsedOptions, "skipDeploy" | "deployRegistry">,
-  confirm: () => Promise<boolean | symbol> = () =>
-    prompts.confirm({
-      message: "Deploy the registry Worker?",
-      initialValue: false,
-    }),
-): Promise<boolean | null> {
-  if (options.skipDeploy) return false;
-  if (options.deployRegistry) return true;
-  const answer = await confirm();
-  if (prompts.isCancel(answer)) return cancelled(answer);
-  return answer;
-}
-
 export async function interactive(
   options: ParsedOptions,
 ): Promise<ReleasePlan | null> {
@@ -289,47 +262,42 @@ export async function interactive(
   const missingVersions = binarySelected.filter(
     (id) => !options.versionsProvided[id],
   );
-  const needsRegistryAnswer = !options.skipDeploy && !options.deployRegistry;
   const needsTui =
-    needsRegistryAnswer ||
     !options.productsProvided ||
     missingVersions.length > 0 ||
     (options.products.includes("app") && !options.appPublication);
 
   if (!needsTui) {
-    return finalize({
-      ...options,
-      deployRegistry: options.deployRegistry,
-    });
+    return finalize(options);
   }
   if (!tty || options.nonInteractive) {
     throw new Error(
-      needsRegistryAnswer
-        ? "supply --deploy-registry or --skip-deploy for non-interactive publication"
-        : "no interactive terminal; supply --products and product versions, or omit --non-interactive",
+      "no interactive terminal; supply --products and product versions, or omit --non-interactive",
     );
   }
 
   prompts.intro("Amarcode release");
   prompts.note(`Git commit: ${gitCommit()}`, "Release source");
 
-  const deployRegistry = await inquireRegistryDeployment(options);
-  if (deployRegistry === null) return null;
-
   let products = options.products;
+  // The registry Worker is deployed only when picked in the product menu.
+  let deployRegistry = false;
   if (!options.productsProvided) {
-    const selected = await prompts.multiselect({
+    // The registry Worker is picked here with the other products.
+    const selected = await prompts.multiselect<ProductId | "registry">({
       message: "Products to publish",
       initialValues: ["daemon"],
       options: [
         { value: "daemon", label: "Daemon" },
         { value: "acp", label: "ACP adapter" },
+        { value: "registry", label: "Registry Worker" },
         { value: "app", label: "Desktop app" },
       ],
       required: true,
     });
     if (prompts.isCancel(selected)) return cancelled(selected);
-    products = selected as ProductId[];
+    deployRegistry = selected.includes("registry");
+    products = selected.filter((id): id is ProductId => id !== "registry");
   }
 
   const versions: Record<BinaryProductId, string> = {
@@ -413,19 +381,21 @@ export async function interactive(
   }
   prompts.log.success("Release confirmed. Preparing artifacts…");
 
-  return finalize({
-    ...options,
-    products,
-    versions,
-    versionsProvided: { daemon: true, acp: true },
-    targets,
-    overwrite,
+  return finalize(
+    {
+      ...options,
+      products,
+      versions,
+      versionsProvided: { daemon: true, acp: true },
+      targets,
+      overwrite,
+      appPublication,
+    },
     deployRegistry,
-    appPublication,
-  });
+  );
 }
 
-function finalize(options: ParsedOptions): ReleasePlan {
+function finalize(options: ParsedOptions, deployRegistry = false): ReleasePlan {
   if (options.products.length === 0) {
     throw new Error("select at least one product: daemon, acp, or app");
   }
@@ -454,8 +424,7 @@ function finalize(options: ParsedOptions): ReleasePlan {
     bucket,
     overwrite: options.overwrite,
     skipBuild: options.skipBuild,
-    skipDeploy: options.skipDeploy,
-    deployRegistry: options.deployRegistry,
+    deployRegistry,
     dryRun: options.dryRun,
     allowDirty: options.allowDirty,
     appPublication: options.products.includes("app")
