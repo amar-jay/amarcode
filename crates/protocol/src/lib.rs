@@ -16,7 +16,7 @@ pub use types::{
 };
 
 /// Increment when a wire change is not backward compatible.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 
 /// Fits four 10 MiB images after base64 encoding, plus prompt text and metadata.
 /// Shared by remote clients and the daemon to keep transport limits aligned.
