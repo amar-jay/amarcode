@@ -175,19 +175,6 @@ pub async fn dispatch(app: &App, method: &str, params: Value) -> Result<Dispatch
         methods::RESPOND_PERMISSION | methods::RESPOND_INPUT => {
             Ok(DispatchOutcome::Result(respond_agent(app, params).await?))
         }
-        methods::TRANSCRIPTION_HINTS => {
-            let p: crate::protocol::rpc::TranscriptionHintsParams = parse_params(params)?;
-            let vocabulary =
-                tokio::task::block_in_place(|| transcription_vocabulary(app, &p.chat_id));
-            Ok(DispatchOutcome::Result(serde_json::to_value(
-                crate::protocol::rpc::TranscriptionHints {
-                    prompt: crate::service::transcription::vocabulary_prompt(&vocabulary),
-                },
-            )?))
-        }
-        methods::TRANSCRIBE_AUDIO => Ok(DispatchOutcome::Result(
-            transcribe_audio_rpc(app, params).await?,
-        )),
         methods::GET_VOICE_MEMORY => {
             let p: crate::protocol::rpc::GetVoiceMemoryParams = parse_params(params)?;
             Ok(DispatchOutcome::Result(serde_json::to_value(
@@ -728,38 +715,6 @@ fn approve_voice_request(app: &App, params: Value) -> Result<Value> {
     to_value(crate::protocol::rpc::ApproveVoiceRequestResult { approved })
 }
 
-/// Recognition hints from the chat's workspace and its recent messages.
-fn transcription_vocabulary(app: &App, chat_id: &str) -> String {
-    app.chats
-        .get_with_message_page(chat_id, 6, None)
-        .ok()
-        .map(|detail| {
-            let recent: Vec<String> = detail
-                .messages
-                .into_iter()
-                .map(|m| m.message.content)
-                .collect();
-            crate::service::transcription_vocabulary::vocabulary(
-                std::path::Path::new(&detail.chat.workspace_path),
-                &recent,
-            )
-        })
-        .unwrap_or_default()
-}
-
-async fn transcribe_audio_rpc(app: &App, params: Value) -> Result<Value> {
-    let p: crate::protocol::rpc::TranscribeAudioParams = parse_params(params)?;
-    let text = tokio::task::block_in_place(|| {
-        let vocabulary = p
-            .context_chat_id
-            .as_deref()
-            .map(|id| transcription_vocabulary(app, id))
-            .unwrap_or_default();
-        crate::service::transcription::transcribe_audio_with_vocabulary(p, &vocabulary)
-    })?;
-    to_value(crate::protocol::rpc::TranscribeAudioResult { text })
-}
-
 fn voice_approval(app: &App, chat_id: &str, request_id: &str) -> Option<(String, String, String)> {
     let snapshot = app.sessions.session_snapshot(chat_id).ok()?;
     let mut approvals = snapshot
@@ -1042,18 +997,5 @@ mod tests {
         )
         .await
         .is_err());
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn transcription_hints_answer_even_without_a_readable_chat() {
-        let (_directory, app) = test_app().await;
-        let reply = dispatch(
-            &app,
-            methods::TRANSCRIPTION_HINTS,
-            json!({ "chat_id": "missing" }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result(reply), json!({}));
     }
 }

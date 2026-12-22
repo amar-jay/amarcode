@@ -88,8 +88,6 @@ pub fn run() {
             commands::chats::update_chat,
             commands::chats::delete_chat,
             commands::sessions::discover_commands,
-            commands::sessions::transcribe_audio,
-            commands::sessions::transcription_hints,
             commands::sessions::client_log,
             commands::sessions::get_voice_memory,
             commands::sessions::restore_voice_memory,

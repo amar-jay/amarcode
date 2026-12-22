@@ -14,7 +14,7 @@ import {
 import { narrateProgress } from "./brain";
 import { runVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
 import { createDesktopSpeechPlayback } from "./desktop-speech";
-import { createDirectTranscriber } from "./direct-transcription";
+import { createTranscriber } from "./transcription";
 import { echoDeviceKey, loadEchoDelay, saveEchoDelay } from "./echo-memory";
 import {
   appendAmarbotExchange,
@@ -337,10 +337,6 @@ export function createVoiceSession(options: VoiceSessionOptions) {
         : undefined;
       session.speech = streaming;
       const playback = streaming ?? fallbackPlayback;
-      const remote = await amarbotDaemon().isRemote();
-      if (attempt !== session) return;
-      // Every client records each turn in the browser and runs it over the
-      // daemon connection, local or remote.
       if (!navigator.mediaDevices?.getUserMedia)
         throw new Error("This window cannot access a microphone.");
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -407,11 +403,9 @@ export function createVoiceSession(options: VoiceSessionOptions) {
       void amarbotDaemon()
         .discoverCommands(chatId, options.agentId)
         .catch(() => {});
-      // A remote daemon only relays audio to the transcription gateway, so
-      // send it there directly and give the daemon just the text.
-      const directTranscription = remote
-        ? createDirectTranscriber(chatId)
-        : undefined;
+      // Speech goes straight to the transcription service, never through
+      // the daemon, with the chat's vocabulary as hints.
+      const transcriber = createTranscriber(chatId);
       const conversation = await connectRecordingConversation({
         microphone,
         signal: session.abort.signal,
@@ -477,12 +471,12 @@ export function createVoiceSession(options: VoiceSessionOptions) {
             approvalRequestId,
             playbackContext,
             withdrawEarlier,
-            transcribe: directTranscription?.transcribe,
+            transcribe: transcriber.transcribe,
             configValues: callbacks.configValues?.() ?? [],
             emit: (event) =>
               emit({ ...event, type: "turn", turnId, elapsedMs: 0 }),
             // Refresh hints so the next turn sees this exchange.
-          }).finally(() => directTranscription?.refresh());
+          }).finally(() => transcriber.refresh());
         },
       });
       session.conversation = conversation;

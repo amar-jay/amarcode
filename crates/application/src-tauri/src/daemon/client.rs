@@ -15,9 +15,8 @@ use amarcode_protocol::rpc::{
     ListChatsResult, ListWorkspaceFilesParams, PromptParams, PromptResultDto, RespondAgentParams,
     RespondAgentResult, SaveWorkspaceFileParams, SearchWorkspaceContentParams,
     SetAmarcodeAcpConfigParams, SetDaemonConfigParams, SetSessionConfigOptionParams,
-    SetSessionConfigOptionResult, SubscribeEventsParams, TranscribeAudioParams,
-    TranscribeAudioResult, UpdateChatParams, VacuumDatabaseResult, VersionResult,
-    WorkspaceFileParams, WorkspaceParams, WorkspaceSearchResult,
+    SetSessionConfigOptionResult, SubscribeEventsParams, UpdateChatParams, VacuumDatabaseResult,
+    VersionResult, WorkspaceFileParams, WorkspaceParams, WorkspaceSearchResult,
 };
 use amarcode_protocol::rpc::{
     DaemonUpdateCheck, DaemonUpdateJob, GetDaemonUpdateParams, StartDaemonUpdateParams,
@@ -187,13 +186,6 @@ impl DaemonClient {
         self.call(methods::DISCOVER_COMMANDS, params).await
     }
 
-    pub async fn transcription_hints(
-        &self,
-        params: amarcode_protocol::rpc::TranscriptionHintsParams,
-    ) -> Result<amarcode_protocol::rpc::TranscriptionHints, String> {
-        self.call(methods::TRANSCRIPTION_HINTS, params).await
-    }
-
     pub async fn get_voice_memory(
         &self,
         params: amarcode_protocol::rpc::GetVoiceMemoryParams,
@@ -234,13 +226,6 @@ impl DaemonClient {
         params: amarcode_protocol::rpc::ClientLogParams,
     ) -> Result<serde_json::Value, String> {
         self.call(methods::CLIENT_LOG, params).await
-    }
-
-    pub async fn transcribe_audio(
-        &self,
-        params: TranscribeAudioParams,
-    ) -> Result<TranscribeAudioResult, String> {
-        self.call(methods::TRANSCRIBE_AUDIO, params).await
     }
 
     pub async fn enqueue_prompt(

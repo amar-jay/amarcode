@@ -8,12 +8,12 @@ import { subscribeDaemonEvents } from "@/state/daemon-events";
 export function connectAmarbot() {
   configureAmarbot({
     daemon: {
-      transcribeAudio: daemonApi.transcribeAudio,
       enqueuePrompt: daemonApi.enqueuePrompt,
       getChat: daemonApi.getChat,
       cancelTurn: daemonApi.cancelTurn,
       updatePromptQueue: daemonApi.updatePromptQueue,
-      transcriptionHints: daemonApi.transcriptionHints,
+      listWorkspaceFiles: daemonApi.listWorkspaceFiles,
+      readWorkspaceFile: daemonApi.readWorkspaceFile,
       getVoiceMemory: daemonApi.getVoiceMemory,
       voiceContext: daemonApi.voiceContext,
       recordVoiceExchange: daemonApi.recordVoiceExchange,
@@ -21,7 +21,6 @@ export function connectAmarbot() {
       restoreVoiceMemory: daemonApi.restoreVoiceMemory,
       clientLog: daemonApi.clientLog,
       discoverCommands: daemonApi.discoverCommands,
-      isRemote: async () => (await daemonApi.getConnection()).remote,
       subscribeEvents: subscribeDaemonEvents,
     },
     storageKey: hostPreferenceKey,

@@ -1,46 +1,56 @@
-import { amarbotDaemon } from "./host";
+import { vocabularyPrompt } from "./vocabulary";
 import { canEncodeOpus, encodeOggOpus } from "../engine";
-import type { TranscriptionHints } from "@amarcode/protocol";
 
-/** Amarcode's keyless gateway, the same service the daemon transcribes with. */
+/** Amarcode's keyless transcription service. */
 export const TRANSCRIPTION_ENDPOINT =
   "https://free.amarcode.amarjay.com/api/v1/audio/transcriptions";
 const TRANSCRIPTION_MODEL = "openai/whisper-large-v3-turbo";
 /** The gateway gives primary and fallback models 15 seconds together. */
 const TIMEOUT_MS = 20_000;
+/** The service's upload limit. */
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 
 const extensions: Record<string, string> = {
-  "audio/wav": "wav",
   "audio/webm": "webm",
+  "audio/mp4": "m4a",
+  "audio/m4a": "m4a",
+  "audio/x-m4a": "m4a",
   "audio/ogg": "ogg",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/flac": "flac",
 };
 
 /**
- * Transcribe a remote voice turn on the client, so the audio goes straight to
- * the gateway instead of through the daemon's tunnel; only text reaches the
- * daemon. Recognition hints come from the daemon ahead of time, off the turn's
- * critical path.
+ * Transcribe recordings with Amarcode's gateway, straight from the client:
+ * audio never passes through the daemon. With a chat, recognition hints
+ * (the chat's technical vocabulary) are built ahead of time, off the turn's
+ * critical path; without them speech is transcribed plainly.
  *
- * `transcribe` resolves `undefined` when the daemon cannot accept a client
- * transcript (it predates `transcription_hints`), and rejects when the gateway
- * fails. Either way the caller sends the audio to the daemon instead.
+ * `transcribe` rejects with a message fit to show when it fails.
  */
-export function createDirectTranscriber(
-  chatId: string,
+export function createTranscriber(
+  chatId?: string,
   dependencies: {
-    hints?: (chatId: string) => Promise<TranscriptionHints>;
+    /** The recognition prompt for a chat; defaults to its vocabulary. */
+    hints?: (chatId: string) => Promise<string | undefined>;
     fetch?: typeof fetch;
     /** Compress a WAV recording; defaults to WebCodecs Ogg/Opus. */
     compress?: (wav: Blob) => Promise<Blob | undefined>;
   } = {},
 ) {
-  const loadHints =
-    dependencies.hints ??
-    ((id: string) => amarbotDaemon().transcriptionHints({ chat_id: id }));
+  const loadHints = dependencies.hints ?? vocabularyPrompt;
   const post = dependencies.fetch ?? ((...args) => fetch(...args));
   const compress = dependencies.compress ?? compressWav;
-  const load = () => loadHints(chatId).catch(() => undefined);
-  let hints: Promise<TranscriptionHints | undefined> = load();
+  const load = () =>
+    chatId
+      ? Promise.resolve()
+          .then(() => loadHints(chatId))
+          .catch(() => undefined)
+      : Promise.resolve(undefined);
+  let hints: Promise<string | undefined> = load();
 
   return {
     /** Fetch fresh hints, keeping the previous ones if this attempt fails. */
@@ -49,24 +59,26 @@ export function createDirectTranscriber(
         if (next) hints = Promise.resolve(next);
       });
     },
-    async transcribe(
-      audio: Blob,
-      signal: AbortSignal,
-    ): Promise<string | undefined> {
-      const current = await hints;
-      if (!current) return undefined;
+    async transcribe(audio: Blob, signal: AbortSignal): Promise<string> {
+      const prompt = await hints;
       // Opus is about a tenth of WAV's size; keep WAV if it cannot be made.
       if (audio.type === "audio/wav")
         audio = (await compress(audio).catch(() => undefined)) ?? audio;
       signal.throwIfAborted();
       const type = audio.type.split(";")[0]!.trim().toLowerCase();
       const extension = extensions[type];
-      if (!extension) return undefined;
+      if (!extension)
+        throw new Error(`Unsupported recording format (${type || "unknown"}).`);
+      if (audio.size === 0) throw new Error("No audio was recorded.");
+      if (audio.size > MAX_AUDIO_BYTES)
+        throw new Error(
+          "Recording is too long to transcribe (25 MB limit). Try a shorter one.",
+        );
       const form = new FormData();
       form.append("file", audio, `dictation.${extension}`);
       form.append("model", TRANSCRIPTION_MODEL);
       form.append("response_format", "json");
-      if (current.prompt) form.append("prompt", current.prompt);
+      if (prompt) form.append("prompt", prompt);
 
       const controller = new AbortController();
       const abort = () => controller.abort();
@@ -81,18 +93,43 @@ export function createDirectTranscriber(
           signal: controller.signal,
         });
         const body = await response.text();
-        if (!response.ok)
-          throw new Error(`Transcription failed (HTTP ${response.status})`);
-        const text = (JSON.parse(body) as { text?: unknown }).text;
-        if (typeof text !== "string")
-          throw new Error("Transcription response has no text");
+        if (!response.ok) throw new Error(providerError(response.status, body));
+        let text: unknown;
+        try {
+          text = (JSON.parse(body) as { text?: unknown }).text;
+        } catch {
+          throw new Error(
+            "The transcription service returned an unreadable answer.",
+          );
+        }
+        if (typeof text !== "string" || !text.trim())
+          throw new Error(
+            "The transcription came back empty. Try speaking again.",
+          );
         return text.trim();
+      } catch (error) {
+        if (controller.signal.aborted && !signal.aborted)
+          throw new Error("Transcription timed out. Try again.");
+        throw error;
       } finally {
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);
       }
     },
   };
+}
+
+/** The service's own error message when it gives one. */
+function providerError(status: number, body: string): string {
+  try {
+    const message = (JSON.parse(body) as { error?: { message?: unknown } })
+      .error?.message;
+    if (typeof message === "string" && message.trim())
+      return `Transcription failed: ${message}`;
+  } catch {
+    // Not JSON: fall through to the status.
+  }
+  return `Transcription failed (HTTP ${status}).`;
 }
 
 /**
@@ -122,4 +159,4 @@ async function compressWav(wav: Blob): Promise<Blob | undefined> {
   return encodeOggOpus(samples, sampleRate);
 }
 
-export type DirectTranscriber = ReturnType<typeof createDirectTranscriber>;
+export type Transcriber = ReturnType<typeof createTranscriber>;

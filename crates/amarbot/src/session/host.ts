@@ -8,9 +8,6 @@ import type {
   PromptQueueState,
   RecordVoiceExchangeParams,
   SessionConfigAssignment,
-  TranscribeAudioResult,
-  TranscriptionHints,
-  TranscriptionHintsParams,
   VoiceContext,
   VoiceMemorySnapshot,
 } from "@amarcode/protocol";
@@ -20,12 +17,6 @@ import type {
  * (over Tauri on desktop, WebSocket RPC on the web) with `configureAmarbot`.
  */
 export interface AmarbotDaemon {
-  transcribeAudio(
-    audioBase64: string,
-    mimeType: string,
-    language?: string,
-    contextChatId?: string,
-  ): Promise<TranscribeAudioResult>;
   /** Everything Amarbot sees besides the user's words. */
   voiceContext(
     chatId: string,
@@ -62,9 +53,11 @@ export interface AmarbotDaemon {
     id?: string,
     text?: string,
   ): Promise<PromptQueueState>;
-  transcriptionHints(
-    params: TranscriptionHintsParams,
-  ): Promise<TranscriptionHints>;
+  listWorkspaceFiles(workspacePath: string, query?: string): Promise<string[]>;
+  readWorkspaceFile(
+    workspacePath: string,
+    relativePath: string,
+  ): Promise<string>;
   getVoiceMemory(chatId: string): Promise<VoiceMemorySnapshot>;
   restoreVoiceMemory(
     chatId: string,
@@ -73,11 +66,6 @@ export interface AmarbotDaemon {
   clientLog(params: ClientLogParams): Promise<void>;
   /** Start the chat's agent session so it is ready before the first turn. */
   discoverCommands(chatId: string, agentId: string): Promise<unknown>;
-  /**
-   * Whether the daemon is remote. A remote daemon only relays audio to the
-   * transcription gateway, so the client transcribes and sends it text.
-   */
-  isRemote(): Promise<boolean>;
   /** Listen to daemon events; returns a function that stops listening. */
   subscribeEvents(listener: (event: EditorEvent) => void): () => void;
 }

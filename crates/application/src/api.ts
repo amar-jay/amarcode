@@ -32,7 +32,6 @@ import type {
   PromptResult,
   PromptAttachment,
   RespondAgentResult,
-  TranscribeAudioResult,
   SessionCommands,
   SessionConfigAssignment,
   SessionConfigOption,
@@ -341,25 +340,6 @@ export const daemonApi = {
   clientLog: (
     params: import("@/generated/protocol").ClientLogParams,
   ): Promise<void> => invoke("client_log", { params }),
-  transcriptionHints: (
-    params: import("@/generated/protocol").TranscriptionHintsParams,
-  ): Promise<import("@/generated/protocol").TranscriptionHints> =>
-    invoke("transcription_hints", { params }),
-  transcribeAudio: (
-    audioBase64: string,
-    mimeType: string,
-    language?: string,
-    /** Chat whose workspace and recent terms guide recognition. */
-    contextChatId?: string,
-  ): Promise<TranscribeAudioResult> =>
-    invoke("transcribe_audio", {
-      params: {
-        audio_base64: audioBase64,
-        mime_type: mimeType,
-        language: language ?? null,
-        ...(contextChatId ? { context_chat_id: contextChatId } : {}),
-      },
-    }),
   /** Everything Amarbot sees besides the user's words, for one chat. */
   voiceContext: (
     chatId: string,

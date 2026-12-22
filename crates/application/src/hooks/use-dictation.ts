@@ -8,6 +8,7 @@ import {
 import {
   cannotHearMessage,
   createSpeechInput,
+  createTranscriber,
   encodeWav,
   isSilenceTranscript,
   minimumSpeechMs,
@@ -16,7 +17,6 @@ import {
   type SpeechInput,
   type SpeechTurn,
 } from "@amarcode/amarbot";
-import { daemonApi } from "@/api";
 import { mergeDictatedText } from "@/lib/dictation";
 
 export type DictationStatus =
@@ -31,15 +31,6 @@ const MIME_CANDIDATES = [
   "audio/ogg;codecs=opus",
   "audio/ogg",
 ];
-
-async function blobToBase64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(binary);
-}
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error
@@ -156,11 +147,10 @@ export function useDictation({
     async (blob: Blob, generation: number) => {
       changeStatus("transcribing");
       try {
-        const audioBase64 = await blobToBase64(blob);
-        if (generation !== generationRef.current) return;
-        const { text } = await daemonApi.transcribeAudio(
-          audioBase64,
-          blob.type,
+        // Straight to the transcription service; dictation has no chat hints.
+        const text = await createTranscriber().transcribe(
+          blob,
+          new AbortController().signal,
         );
         if (generation !== generationRef.current) return;
         if (!text.trim() || isSilenceTranscript(text))

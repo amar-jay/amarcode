@@ -60,7 +60,6 @@ beforeEach(() => {
   });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
-  daemon.isRemote.mockResolvedValue(false);
   daemon.getVoiceMemory.mockResolvedValue({ exchanges: [], constraints: [] });
 });
 

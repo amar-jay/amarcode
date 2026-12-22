@@ -36,8 +36,7 @@ const approvalUnconfirmed =
   "I couldn't confirm that approval. Check the pending request in the chat.";
 
 /**
- * Run one recorded voice turn: transcribe it (on the client for a remote
- * daemon, otherwise in the daemon) while fetching Amarbot's context, let
+ * Run one recorded voice turn: transcribe it while fetching Amarbot's context, let
  * Amarbot's brain decide, then answer, control work, or queue the work and
  * read out its result when it finishes.
  */
@@ -64,14 +63,8 @@ export async function runVoiceTurn(options: {
   /** The approval request announced before the user began speaking. */
   approvalRequestId?: string;
   playbackContext?: VoicePlaybackContext;
-  /**
-   * Transcribe on the client. Resolves `undefined` when it cannot; then, or
-   * if it fails, the audio goes to the daemon.
-   */
-  transcribe?: (
-    audio: Blob,
-    signal: AbortSignal,
-  ) => Promise<string | undefined>;
+  /** Turn the recording into text; rejects when it cannot. */
+  transcribe: (audio: Blob, signal: AbortSignal) => Promise<string>;
   /**
    * Withdraw earlier voice turns still on their way or working. Called
    * before "stop" or "do this instead" cancels the running task, so the
@@ -128,47 +121,15 @@ export async function runVoiceTurn(options: {
   contextReady.catch(() => {});
   let transcript: string;
   try {
-    let clientTranscript: string | undefined;
-    if (options.transcribe) {
-      try {
-        clientTranscript = await options.transcribe(options.audio, signal);
-      } catch (error) {
-        if (signal.aborted) return;
-        amarbotLog(
-          "warn",
-          "Direct transcription failed; sending audio to the daemon",
-          { detail: error, chatId },
-        );
-      }
-      if (signal.aborted) return;
-      if (clientTranscript === "")
-        return emit("error", "No speech was recognized. Try speaking again.");
-    }
-    transcript = (
-      clientTranscript ??
-      (
-        await amarbotDaemon().transcribeAudio(
-          await blobBase64(options.audio),
-          options.audio.type,
-          undefined,
-          chatId,
-        )
-      ).text
-    ).trim();
+    transcript = (await options.transcribe(options.audio, signal)).trim();
   } catch (error) {
     if (signal.aborted) return;
-    const message = errorMessage(error);
-    amarbotLog("error", "Transcription request failed", {
-      detail: error,
-      chatId,
-    });
+    amarbotLog("error", "Transcription failed", { detail: error, chatId });
     return emit(
       "error",
-      message.includes("unknown method")
-        ? "This Amarcode daemon does not support transcription. Update the daemon to use voice."
-        : message.includes("came back empty")
-          ? "No speech was recognized. Try speaking again."
-          : "The transcription service could not process the recording. Try speaking again.",
+      errorMessage(error).includes("came back empty")
+        ? "No speech was recognized. Try speaking again."
+        : "The transcription service could not process the recording. Try speaking again.",
     );
   }
   if (signal.aborted) return;
@@ -497,15 +458,6 @@ function replyText(detail: ChatDetail, identity: Identity): string | undefined {
     }
   }
   return found ? replies.join("\n\n") : undefined;
-}
-
-async function blobBase64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  }
-  return btoa(binary);
 }
 
 function errorMessage(error: unknown): string {

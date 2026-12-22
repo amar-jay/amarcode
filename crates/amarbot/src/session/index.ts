@@ -18,10 +18,10 @@ export {
 } from "./brain";
 export { runVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
 export {
-  createDirectTranscriber,
+  createTranscriber,
   TRANSCRIPTION_ENDPOINT,
-  type DirectTranscriber,
-} from "./direct-transcription";
+  type Transcriber,
+} from "./transcription";
 export {
   amarbotHistorySnapshot,
   appendAmarbotExchange,
@@ -34,6 +34,7 @@ export {
   type AmarbotExchange,
   type AmarbotHistory,
 } from "./history";
+export { vocabularyPrompt } from "./vocabulary";
 export { echoDeviceKey, loadEchoDelay, saveEchoDelay } from "./echo-memory";
 export {
   describeEchoResult,

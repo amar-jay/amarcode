@@ -9,12 +9,14 @@ import { configureAmarbot, type AmarbotDaemon } from "./host";
 export function installTestDaemon() {
   const listeners = new Set<(event: EditorEvent) => void>();
   const daemon = {
-    transcribeAudio: vi.fn<AmarbotDaemon["transcribeAudio"]>(),
     enqueuePrompt: vi.fn<AmarbotDaemon["enqueuePrompt"]>(),
     getChat: vi.fn<AmarbotDaemon["getChat"]>(),
     cancelTurn: vi.fn<AmarbotDaemon["cancelTurn"]>(),
     updatePromptQueue: vi.fn<AmarbotDaemon["updatePromptQueue"]>(),
-    transcriptionHints: vi.fn<AmarbotDaemon["transcriptionHints"]>(),
+    listWorkspaceFiles: vi.fn<AmarbotDaemon["listWorkspaceFiles"]>(
+      async () => [],
+    ),
+    readWorkspaceFile: vi.fn<AmarbotDaemon["readWorkspaceFile"]>(),
     getVoiceMemory: vi.fn<AmarbotDaemon["getVoiceMemory"]>(),
     voiceContext: vi.fn<AmarbotDaemon["voiceContext"]>(async () => ({
       agent: "idle",
@@ -35,7 +37,6 @@ export function installTestDaemon() {
     discoverCommands: vi.fn<AmarbotDaemon["discoverCommands"]>(
       async () => ({}),
     ),
-    isRemote: vi.fn<AmarbotDaemon["isRemote"]>(async () => false),
     subscribeEvents: (listener: (event: EditorEvent) => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);

@@ -53,8 +53,6 @@ pub mod methods {
     pub const CANCEL_SUBAGENT: &str = "cancel_subagent";
     pub const RESPOND_PERMISSION: &str = "respond_permission";
     pub const RESPOND_INPUT: &str = "respond_input";
-    pub const TRANSCRIBE_AUDIO: &str = "transcribe_audio";
-    pub const TRANSCRIPTION_HINTS: &str = "transcription_hints";
     pub const CLIENT_LOG: &str = "client_log";
     pub const GET_VOICE_MEMORY: &str = "get_voice_memory";
     pub const RESTORE_VOICE_MEMORY: &str = "restore_voice_memory";
@@ -536,28 +534,6 @@ pub struct CancelResult {
     pub chat_id: String,
 }
 
-/// Audio is sent base64-encoded so it can travel over the JSON-line RPC.
-/// The daemon never persists it; it is forwarded to the configured
-/// OpenAI-compatible provider and dropped.
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-pub struct TranscribeAudioParams {
-    /// Chat whose workspace and recent technical terms guide recognition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub context_chat_id: Option<String>,
-    pub audio_base64: String,
-    pub mime_type: String,
-    #[serde(default)]
-    pub language: Option<String>,
-}
-
-/// Lets a remote client transcribe speech itself, with the same recognition
-/// hints the daemon would use, instead of sending audio through the tunnel.
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-pub struct TranscriptionHintsParams {
-    pub chat_id: String,
-}
-
 /// One exchange in Amarbot's conversation: what the user said and what
 /// Amarbot answered or handed to the agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, schemars::JsonSchema)]
@@ -739,19 +715,6 @@ pub struct ClientLogParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub chat_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-pub struct TranscriptionHints {
-    /// Whisper `prompt` built from the chat's workspace and recent messages.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub prompt: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]
-pub struct TranscribeAudioResult {
-    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]

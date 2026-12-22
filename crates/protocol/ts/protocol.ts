@@ -260,22 +260,6 @@ export type RespondAgentParams = { request_id: string, result: JsonValue | null,
 
 export type RespondAgentResult = { ok: boolean, request_id: string, };
 
-export type TranscribeAudioParams = {
-/**
- * Chat whose workspace and recent technical terms guide recognition.
- */
-context_chat_id?: string, audio_base64: string, mime_type: string, language: string | null, };
-
-export type TranscribeAudioResult = { text: string, };
-
-export type TranscriptionHintsParams = { chat_id: string, };
-
-export type TranscriptionHints = {
-/**
- * Whisper `prompt` built from the chat's workspace and recent messages.
- */
-prompt?: string, };
-
 export type ClientLogLevel = "info" | "warn" | "error";
 
 export type ClientLogParams = { level: ClientLogLevel,

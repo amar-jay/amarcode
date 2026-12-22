@@ -10,6 +10,8 @@ import { voiceContext } from "../engine";
 import { decide, reportResult, type BrainDecision } from "./brain";
 import { runVoiceTurn, withdrawVoiceTurn } from "./daemon-turn";
 
+const transcribe =
+  vi.fn<(audio: Blob, signal: AbortSignal) => Promise<string>>();
 const decideMock = vi.mocked(decide);
 const reportMock = vi.mocked(reportResult);
 const decideWith = (decision: Partial<BrainDecision>) =>
@@ -33,9 +35,7 @@ type Step = {
 
 /** A daemon whose chat detail advances one scripted step per read. */
 function scriptDaemon(transcript: string, steps: Step[]) {
-  vi.mocked(daemonApi.transcribeAudio).mockResolvedValue({
-    text: transcript,
-  } as never);
+  transcribe.mockResolvedValue(transcript);
   vi.mocked(daemonApi.enqueuePrompt).mockResolvedValue({} as never);
   let read = 0;
   vi.mocked(daemonApi.getChat).mockImplementation(async () => {
@@ -109,6 +109,7 @@ async function run(
     audio: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }),
     signal,
     emit: (event) => events.push(event),
+    transcribe,
     checkIntent,
     interrupting,
   });
@@ -125,6 +126,7 @@ async function turn(extra: Options = {}) {
     audio: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }),
     signal: new AbortController().signal,
     emit: (event) => events.push(event),
+    transcribe,
     ...extra,
   });
   return events;
@@ -150,11 +152,9 @@ describe("runVoiceTurn", () => {
       { status: "completed", reply: "Looking now. The tests fail. Fixed it." },
     ]);
     const events = await run();
-    expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
-      "AQID",
-      "audio/webm",
-      undefined,
-      "chat-1",
+    expect(transcribe).toHaveBeenCalledWith(
+      expect.any(Blob),
+      expect.any(AbortSignal),
     );
     expect(daemonApi.enqueuePrompt).toHaveBeenCalledWith(
       expect.any(String),
@@ -199,15 +199,15 @@ describe("runVoiceTurn", () => {
   });
 
   it("loads Amarbot's context while the speech is recognized", async () => {
-    let recognize: ((value: { text: string }) => void) | undefined;
-    daemonApi.transcribeAudio.mockImplementation(
+    let recognize: ((value: string) => void) | undefined;
+    transcribe.mockImplementation(
       () => new Promise((resolve) => (recognize = resolve)),
     );
     decideWith({ reply: "Hi." });
     const running = turn({ approvalRequestId: "approval-1" });
     await vi.waitFor(() => expect(recognize).toBeDefined());
     expect(daemonApi.voiceContext).toHaveBeenCalledWith("chat-1", "approval-1");
-    recognize!({ text: "Hello" });
+    recognize!("Hello");
     await running;
     expect(decideMock).toHaveBeenCalledWith(
       expect.objectContaining({ transcript: "Hello", context: emptyContext }),
@@ -229,59 +229,23 @@ describe("runVoiceTurn", () => {
     expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
   });
 
-  describe("client transcription for a remote daemon", () => {
-    const transcribeWith = (
-      transcribe: (
-        audio: Blob,
-        signal: AbortSignal,
-      ) => Promise<string | undefined>,
-    ) =>
-      turn({
-        audio: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/wav" }),
-        transcribe,
-      });
-
-    it("never sends the audio when the client transcribed it", async () => {
-      scriptDaemon("Fix the build", [{ status: "completed", reply: "Done." }]);
-      const events = await transcribeWith(async () => "Fix the build");
-      expect(daemonApi.transcribeAudio).not.toHaveBeenCalled();
-      expect(events).toContainEqual(
-        expect.objectContaining({ phase: "transcript", text: "Fix the build" }),
-      );
-    });
-
-    it("sends the audio when client transcription fails or is unavailable", async () => {
-      for (const transcribe of [
-        async () => {
-          throw new Error("HTTP 502");
-        },
-        async () => undefined,
-      ]) {
-        vi.clearAllMocks();
-        scriptDaemon("Fix the build", [
-          { status: "completed", reply: "Done." },
-        ]);
-        await transcribeWith(transcribe);
-        expect(daemonApi.transcribeAudio).toHaveBeenCalledWith(
-          "AQID",
-          "audio/wav",
-          undefined,
-          "chat-1",
-        );
-      }
-    });
-
-    it("reports silence without contacting the daemon", async () => {
-      scriptDaemon("", []);
-      const events = await transcribeWith(async () => "");
-      expect(daemonApi.transcribeAudio).not.toHaveBeenCalled();
-      expect(events).toEqual([
-        {
-          phase: "error",
-          text: "No speech was recognized. Try speaking again.",
-        },
-      ]);
-    });
+  it("reports transcription failures without deciding anything", async () => {
+    for (const [error, text] of [
+      [
+        "The transcription came back empty. Try speaking again.",
+        "No speech was recognized. Try speaking again.",
+      ],
+      [
+        "Transcription failed (HTTP 502).",
+        "The transcription service could not process the recording. Try speaking again.",
+      ],
+    ]) {
+      vi.clearAllMocks();
+      transcribe.mockRejectedValueOnce(new Error(error));
+      expect(await turn()).toEqual([{ phase: "error", text }]);
+      expect(decideMock).not.toHaveBeenCalled();
+      expect(daemonApi.enqueuePrompt).not.toHaveBeenCalled();
+    }
   });
 
   it("shows the original transcript and queues the technical handoff", async () => {
@@ -371,7 +335,7 @@ describe("runVoiceTurn", () => {
         reply: "The build passed. Tests are next.",
       };
     });
-    daemonApi.transcribeAudio.mockResolvedValue({ text: "How is it going?" });
+    transcribe.mockResolvedValue("How is it going?");
     const events = await turn({ requestId: "voice-1" });
     expect(events).toEqual([
       { phase: "reply_delta", text: "The build passed." },
@@ -539,9 +503,9 @@ describe("runVoiceTurn", () => {
             },
           }) as never,
       );
-      daemonApi.transcribeAudio.mockImplementation(async () => {
+      transcribe.mockImplementation(async () => {
         task = "new";
-        return { text: "Stop working" };
+        return "Stop working";
       });
       daemonApi.cancelTurn.mockResolvedValue({
         cancelled: false,

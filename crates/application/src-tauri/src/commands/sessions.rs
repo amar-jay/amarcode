@@ -3,8 +3,7 @@ use crate::daemon::DaemonClient;
 use amarcode_protocol::rpc::{
     CancelParams, CancelResult, CancelSubagentParams, DiscoverCommandsParams, PromptAttachment,
     PromptParams, PromptResultDto, RespondAgentParams, RespondAgentResult,
-    SetSessionConfigOptionParams, SetSessionConfigOptionResult, TranscribeAudioParams,
-    TranscribeAudioResult,
+    SetSessionConfigOptionParams, SetSessionConfigOptionResult,
 };
 use amarcode_protocol::{SessionCommands, SessionConfigAssignment, SessionConfigValue};
 use tauri::State;
@@ -18,14 +17,6 @@ pub async fn discover_commands(
     client
         .discover_commands(DiscoverCommandsParams { chat_id, agent_id })
         .await
-}
-
-#[tauri::command]
-pub async fn transcription_hints(
-    client: State<'_, DaemonClient>,
-    params: amarcode_protocol::rpc::TranscriptionHintsParams,
-) -> Result<amarcode_protocol::rpc::TranscriptionHints, String> {
-    client.transcription_hints(params).await
 }
 
 #[tauri::command]
@@ -74,14 +65,6 @@ pub async fn client_log(
     params: amarcode_protocol::rpc::ClientLogParams,
 ) -> Result<(), String> {
     client.client_log(params).await.map(|_| ())
-}
-
-#[tauri::command]
-pub async fn transcribe_audio(
-    client: State<'_, DaemonClient>,
-    params: TranscribeAudioParams,
-) -> Result<TranscribeAudioResult, String> {
-    client.transcribe_audio(params).await
 }
 
 #[tauri::command]
