@@ -132,6 +132,22 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
     };
   }, [workspacePath]);
 
+  // The branch can change outside Amarcode, so refreshes read it again.
+  const currentWorkspace = useRef(workspacePath);
+  useEffect(() => {
+    currentWorkspace.current = workspacePath;
+  }, [workspacePath]);
+  const refreshBranch = useCallback(async () => {
+    if (!workspacePath) return;
+    try {
+      const workspace = await daemonApi.getWorkspaceInfo(workspacePath);
+      if (currentWorkspace.current === workspacePath)
+        setBranchName(workspace.branchName);
+    } catch {
+      // Keep the branch shown; the next refresh tries again.
+    }
+  }, [workspacePath]);
+
   const workspaceFileTree = useWorkspaceFileTree(sheetOpen, workspacePath, "");
 
   const editor = useWorkspaceEditor(
@@ -370,6 +386,7 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
     if (!sheetOpen || !workspacePath) return false;
     void workspaceFileTree.refresh();
     void refreshChanges();
+    void refreshBranch();
     setSearchRefreshRevision((value) => value + 1);
     reloadEditorRef.current?.();
   };
@@ -383,11 +400,12 @@ function AppSidePanel({ workspacePath }: AppSidePanelProps) {
         await Promise.all([
           refreshChanges({ quiet: true }),
           tree && refreshTree({ quiet: true }),
+          refreshBranch(),
         ]);
         // The open diff refreshes in place; it keeps its content if unchanged.
         setDiffRevision((value) => value + 1);
       },
-      [refreshChanges, refreshTree],
+      [refreshChanges, refreshTree, refreshBranch],
     ),
   );
   useAppCommands({
