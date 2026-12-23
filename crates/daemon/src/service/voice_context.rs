@@ -16,7 +16,6 @@ use crate::{
 };
 
 const SUMMARY_ENDPOINT: &str = "https://free.amarcode.amarjay.com/api/v1/chat/completions";
-const SUMMARY_MODEL: &str = "deepseek/deepseek-v4.1-flash-1017";
 /// Recent chat messages handed to Amarbot.
 pub const VOICE_CONTEXT_MESSAGES: u32 = 32;
 /// Longest a single chat message is passed on; the client budgets the rest.
@@ -149,7 +148,7 @@ impl VoiceMemory {
 
 fn summarize(previous: &str, exchanges: &[(String, String)]) -> Result<String> {
     let request = json!({
-        "model": SUMMARY_MODEL,
+        // No model: the gateway uses its default, the first in its model list.
         "max_tokens": 1600,
         "reasoning": { "enabled": false },
         "messages": [

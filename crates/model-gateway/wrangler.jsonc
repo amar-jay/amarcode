@@ -8,7 +8,7 @@
   },
   "upload_source_maps": true,
   "vars": {
-    "OPENROUTER_MODELS": "deepseek/deepseek-v4.1-flash-1017,upstage/solar-mini-4-5",
+    "OPENROUTER_MODELS": "deepseek/deepseek-v4.1-flash-1214,upstage/solar-mini-4-5",
     "OPENROUTER_TRANSCRIPTION_MODELS": "openai/whisper-large-v3-turbo",
     "OPENROUTER_TRANSCRIPTION_FALLBACK_MODEL": "assemblyai/universal-3-6-pro",
     "OPENROUTER_SPEECH_MODEL": "qwen/qwen-audio-3.1-tts-flash",

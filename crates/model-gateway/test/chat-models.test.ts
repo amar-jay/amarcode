@@ -3,7 +3,7 @@ import { handleRequest, type ProxyEnv } from '../src/index';
 
 const env: ProxyEnv = {
 	OPENROUTER_API_KEY: 'key',
-	OPENROUTER_MODELS: 'deepseek/deepseek-v4.1-flash-1017, upstage/solar-mini-4-5',
+	OPENROUTER_MODELS: 'deepseek/deepseek-v4.1-flash-1214, upstage/solar-mini-4-5',
 	OPENROUTER_TRANSCRIPTION_MODELS: 'openai/whisper-large-v3-turbo',
 	OPENROUTER_SPEECH_MODEL: 'qwen/qwen-audio-3.1-tts-flash',
 };
@@ -27,8 +27,8 @@ test('a listed model is used as requested', async () => {
 });
 
 test('an omitted or unlisted model falls back to the first listed', async () => {
-	expect((await sentModel({})).sent?.model).toBe('deepseek/deepseek-v4.1-flash-1017');
-	expect((await sentModel({ model: 'openai/gpt-6-sol' })).sent?.model).toBe('deepseek/deepseek-v4.1-flash-1017');
+	expect((await sentModel({})).sent?.model).toBe('deepseek/deepseek-v4.1-flash-1214');
+	expect((await sentModel({ model: 'openai/gpt-6-sol' })).sent?.model).toBe('deepseek/deepseek-v4.1-flash-1214');
 });
 
 test('an empty model list is a configuration error', async () => {

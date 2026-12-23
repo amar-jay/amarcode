@@ -21,7 +21,6 @@ import { amarbotLog } from "./log";
 
 export const BRAIN_ENDPOINT =
   "https://free.amarcode.amarjay.com/api/v1/chat/completions";
-export const BRAIN_MODEL = "deepseek/deepseek-v4.1-flash-1017";
 /** Covers the whole streamed answer; speech starts with its first sentence. */
 const DECIDE_TIMEOUT_MS = 10_000;
 const REPORT_TIMEOUT_MS = 10_000;
@@ -463,9 +462,9 @@ export function contextMessages(
   return messages;
 }
 
+/** No model: the gateway uses its default, the first in its model list. */
 function buildRequest(context: string[], main: string, maxTokens: number) {
   return {
-    model: BRAIN_MODEL,
     temperature: 0,
     max_tokens: maxTokens,
     reasoning: { enabled: false },
