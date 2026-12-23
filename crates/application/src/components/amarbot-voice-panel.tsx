@@ -71,17 +71,14 @@ import {
   Phone,
   PhoneOff,
   Square,
-  TriangleAlert,
   VolumeX,
   X,
 } from "lucide-react";
-import { toast } from "sonner";
 import { daemonApi } from "@/api";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { isWeb } from "@/lib/platform";
 import { amarbotCallAtom } from "@/state/amarbot-call";
 
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { TooltipButton } from "@/components/ui/tooltip-button";
@@ -91,10 +88,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-
-const ECHO_WARNING_TOAST_ID = "amarbot-echo-warning";
-const ECHO_WARNING_MESSAGE =
-  "Echo detected. Lower your microphone or speaker volume, or use headphones.";
 
 const phaseLabels: Record<VoicePhase, string> = {
   ready: "Ready to listen",
@@ -150,7 +143,6 @@ export function AmarbotVoicePanel({
   const [permissionMode, setPermissionMode] = useState(
     loadAmarbotPermissionMode,
   );
-  const [echoWarningDismissed, setEchoWarningDismissed] = useState(false);
 
   // The call itself (microphone, playback, daemon turns) lives in Amarbot's
   // voice session; this component renders its state.
@@ -163,22 +155,8 @@ export function AmarbotVoicePanel({
       // Approvals Amarbot answers itself need no spoken notice.
       announceRequest: (phase) =>
         phase !== "approval_required" || permissionMode !== "full-agentic",
-      onEchoWarning(active) {
-        if (active) {
-          if (background) {
-            toast.warning("Echo detected", {
-              id: ECHO_WARNING_TOAST_ID,
-              description:
-                "Lower your microphone or speaker volume, or use headphones.",
-            });
-          }
-        } else {
-          setEchoWarningDismissed(false);
-          toast.dismiss(ECHO_WARNING_TOAST_ID);
-        }
-      },
     });
-  }, [session, sessionConfig, permissionMode, background]);
+  }, [session, sessionConfig, permissionMode]);
   const {
     status,
     phase,
@@ -194,7 +172,6 @@ export function AmarbotVoicePanel({
     transcript,
     ignoredSpeech,
     error,
-    echoWarning,
     notice,
   } = useSyncExternalStore(session.subscribe, session.getState);
   const pushToTalk = inputMode === "push-to-talk";
@@ -247,7 +224,6 @@ export function AmarbotVoicePanel({
 
   useEffect(
     () => () => {
-      toast.dismiss(ECHO_WARNING_TOAST_ID);
       session.disconnect();
     },
     [session],
@@ -367,15 +343,11 @@ export function AmarbotVoicePanel({
     talkHold.current = undefined;
     configuredRun.current = undefined;
     setAnsweredRequests(new Set());
-    setEchoWarningDismissed(false);
-    toast.dismiss(ECHO_WARNING_TOAST_ID);
     session.disconnect();
   }
 
   function connect() {
     if (unsupported) return;
-    setEchoWarningDismissed(false);
-    toast.dismiss(ECHO_WARNING_TOAST_ID);
     void session.connect();
   }
 
@@ -660,31 +632,6 @@ export function AmarbotVoicePanel({
     </TooltipButton>
   );
 
-  const showEchoWarning = connected && echoWarning && !echoWarningDismissed;
-  const echoWarningAlert = showEchoWarning && (
-    <Alert className="border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-400">
-      <TriangleAlert />
-      <AlertDescription className="pr-6 text-amber-900/90 dark:text-amber-200/90">
-        {ECHO_WARNING_MESSAGE}
-      </AlertDescription>
-      <AlertAction>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Dismiss echo warning"
-          title="Dismiss"
-          onClick={() => {
-            setEchoWarningDismissed(true);
-            toast.dismiss(ECHO_WARNING_TOAST_ID);
-          }}
-        >
-          <X />
-        </Button>
-      </AlertAction>
-    </Alert>
-  );
-
   if (background) {
     if (status === "idle" || !voiceHost) return null;
     const label =
@@ -701,8 +648,6 @@ export function AmarbotVoicePanel({
             <AmarbotAvatar state={personaState} />
             {error || pendingRequest ? (
               <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive ring-2 ring-sidebar" />
-            ) : showEchoWarning ? (
-              <span className="absolute top-1 right-1 size-2 rounded-full bg-amber-500 ring-2 ring-sidebar" />
             ) : (
               microphoneMuted && (
                 <MicOff className="absolute right-0.5 bottom-0.5 size-3.5 rounded-full bg-sidebar p-px" />
@@ -753,7 +698,6 @@ export function AmarbotVoicePanel({
               </ButtonGroup>
             </div>
           )}
-          {echoWarningAlert}
           {connected &&
             pushToTalk &&
             phase === "ready" &&
@@ -918,7 +862,6 @@ export function AmarbotVoicePanel({
           </div>
         </div>
       </div>
-      {echoWarningAlert}
       {pendingCard && <div className="w-full">{pendingCard}</div>}
       {history.length > 0 && <AmarbotHistoryList exchanges={history} />}
     </section>

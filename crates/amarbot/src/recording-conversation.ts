@@ -23,7 +23,6 @@ import {
   maxTurnMs,
   minimumSpeechMs,
   noSpeechMessage,
-  silentMicrophoneMessage,
   turnLimitMessage,
   type VoiceActivityOptions,
 } from "./speech-turns";
@@ -96,9 +95,8 @@ export async function connectRecordingConversation(
       ...options.voiceActivity,
       audio: options.audio,
       echoCancellation: options.echoCancellation,
-      onSilentInput: () => {
-        if (!closed) options.onControlError?.(silentMicrophoneMessage);
-      },
+      // A silent microphone is not reported: muted or idle input is normal
+      // and gives the user nothing to act on.
       onEchoWarning: (active) => {
         if (!closed) options.onEchoWarning?.(active);
       },
@@ -389,7 +387,10 @@ export async function connectRecordingConversation(
         (event.phase === "reply_delta" || event.phase === "reply")
       ) {
         const final = event.phase === "reply";
-        const speech = speakable(final && streamed ? "" : event.text ?? "", final);
+        const speech = speakable(
+          final && streamed ? "" : (event.text ?? ""),
+          final,
+        );
         if (speech) {
           reportTiming("reply_text_ready");
           speak(speech, () => reportTiming("playback_started"));

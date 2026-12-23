@@ -10,7 +10,6 @@ import {
   cannotHearMessage,
   maxTurnMs,
   noSpeechMessage,
-  silentMicrophoneMessage,
   turnLimitMessage,
 } from "../src/speech-turns";
 
@@ -183,7 +182,10 @@ test("speaks the handoff line, then the whole reply", async () => {
   turn.emit(
     phase({ turnId: id, phase: "reply", text: "The build passes now." }),
   );
-  expect(spoken).toEqual(["On it: I'll fix the build.", "The build passes now."]);
+  expect(spoken).toEqual([
+    "On it: I'll fix the build.",
+    "The build passes now.",
+  ]);
 });
 
 test("holds a detached reply until the newer speech is understood", async () => {
@@ -360,8 +362,9 @@ test("never uploads a turn with no speech or an unheard microphone", async () =>
     text: cannotHearMessage,
   });
 
+  // A silent microphone is not reported as a notice.
   triggerSilentInput();
-  expect(notices).toEqual([silentMicrophoneMessage]);
+  expect(notices).toEqual([]);
   conversation.close();
 });
 
