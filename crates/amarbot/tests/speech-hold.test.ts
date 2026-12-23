@@ -142,30 +142,67 @@ test("a new request after wait drops the paused reply instead of resuming it", (
   expect(hold.pending()).toBe(false);
 });
 
-test("Amarbot's own answer plays before a reply cut by barge-in resumes", () => {
+test("Amarbot's own answer replaces a reply cut by barge-in instead of replaying it", () => {
   const engine = fakePlayback();
-  let holding = true;
+  let holding = false;
   const hold = createSpeechHold(engine.playback, () => holding);
-  hold.say("Narration.", "a");
+  hold.say("Old one.", "a");
+  hold.say("Old two.", "a");
+  engine.start(0);
+  holding = true;
+  hold.suspend();
   holding = false;
   expect(hold.apply("status")).toBe(false);
-  expect(engine.spoken()).toEqual([]);
   hold.speak("Still on the settings page.", "b");
   hold.flush();
-  expect(engine.spoken()).toEqual([
-    "Still on the settings page.",
-    "Narration.",
-  ]);
+  expect(engine.spoken().slice(2)).toEqual(["Still on the settings page."]);
+  expect(hold.pending()).toBe(false);
 });
 
-test("a new request after barge-in without wait still resumes the reply", () => {
+test("a new request after barge-in drops the cut reply", () => {
+  const engine = fakePlayback();
+  let holding = false;
+  const hold = createSpeechHold(engine.playback, () => holding);
+  hold.say("Old answer.", "a");
+  engine.start(0);
+  holding = true;
+  hold.suspend();
+  holding = false;
+  expect(hold.apply("prompt")).toBe(false);
+  hold.flush();
+  expect(engine.spoken()).toEqual(["Old answer."]);
+  expect(hold.pending()).toBe(false);
+});
+
+test("acknowledgements and continue still resume a cut reply; status and prompt drop it", () => {
+  for (const action of ["backchannel", "resume", "status", "prompt"] as const) {
+    const engine = fakePlayback();
+    let holding = false;
+    const hold = createSpeechHold(engine.playback, () => holding);
+    hold.say("Cut sentence.", "a");
+    engine.start(0);
+    holding = true;
+    hold.suspend();
+    holding = false;
+    hold.apply(action);
+    hold.flush();
+    const resumes = action === "backchannel" || action === "resume";
+    expect(engine.spoken()).toEqual(
+      resumes ? ["Cut sentence.", "Cut sentence."] : ["Cut sentence."],
+    );
+  }
+});
+
+test("speech held for another turn during barge-in survives status", () => {
   const engine = fakePlayback();
   let holding = true;
   const hold = createSpeechHold(engine.playback, () => holding);
-  hold.say("Kept.", "a");
+  hold.say("Background result.", "a");
   holding = false;
-  expect(hold.apply("prompt")).toBe(false);
-  expect(engine.spoken()).toEqual(["Kept."]);
+  expect(hold.apply("status")).toBe(false);
+  hold.speak("Answer.", "b");
+  hold.flush();
+  expect(engine.spoken()).toEqual(["Answer.", "Background result."]);
 });
 
 test("reports confirmed playback separately from interrupted and queued speech", () => {

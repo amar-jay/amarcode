@@ -27,6 +27,8 @@ type Item = {
   onStarted?: () => void;
   started: boolean;
   ended?: boolean;
+  /** Put back by barge-in: the rest of a reply the user talked over. */
+  cut?: boolean;
 };
 
 export interface SpeechHold {
@@ -52,9 +54,10 @@ export interface SpeechHold {
 /**
  * Spoken replies shared by every turn of a conversation. Rather than
  * discarding a reply when the user starts talking, it is held until their
- * speech is understood: a cough, "mm-hmm", or a new question resumes it from
- * the cut sentence; "wait" keeps it paused until "go on", and a new request
- * after "wait" drops it; "stop talking" drops it.
+ * speech is understood: a cough or "mm-hmm" resumes it from the cut
+ * sentence; a question or a new request drops it, since Amarbot's answer
+ * carries on with what is still useful in its own words; "wait" keeps it
+ * paused until "go on"; "stop talking" drops it.
  */
 export function createSpeechHold(
   playback: HoldPlayback | undefined,
@@ -107,6 +110,12 @@ export function createSpeechHold(
     for (const item of items) play(item);
   }
 
+  /** Forget the reply barge-in cut, keeping anything said since. */
+  function dropCut() {
+    held = held.filter((item) => !item.cut);
+    interrupted = undefined;
+  }
+
   function clear() {
     paused = false;
     interrupted = undefined;
@@ -147,6 +156,7 @@ export function createSpeechHold(
             id,
             onStarted,
             started: false,
+            cut: true,
           }));
         held = [...unfinished, ...held];
       }
@@ -181,14 +191,22 @@ export function createSpeechHold(
           flush();
           return false;
         case "status":
-          // Amarbot answers first; the turn's end flushes what was cut,
-          // and a paused reply stays paused.
+          // Amarbot answers in its own words and brings up what is still
+          // useful of the cut reply; it is not replayed. A paused reply
+          // stays paused.
+          if (!paused) dropCut();
           return false;
         case "prompt":
           // After "wait", a new request means the user moved on.
-          if (!paused) break;
-          clear();
-          return true;
+          if (paused) {
+            clear();
+            return true;
+          }
+          // Otherwise the cut reply is not replayed after the new request.
+          dropCut();
+          paused = false;
+          flush();
+          return false;
         default:
           // "Mm-hmm" leaves a paused reply paused.
           if (paused && action) return false;
