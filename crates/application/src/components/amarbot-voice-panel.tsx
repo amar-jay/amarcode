@@ -77,6 +77,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { daemonApi } from "@/api";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { isWeb } from "@/lib/platform";
 import { amarbotCallAtom } from "@/state/amarbot-call";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
@@ -196,6 +198,7 @@ export function AmarbotVoicePanel({
     notice,
   } = useSyncExternalStore(session.subscribe, session.getState);
   const pushToTalk = inputMode === "push-to-talk";
+  const isMobile = useIsMobile();
   useEffect(() => {
     session.setAmbient(ambient);
   }, [session, ambient]);
@@ -583,7 +586,9 @@ export function AmarbotVoicePanel({
       </Button>
     </ButtonGroup>
   );
-  const inputButton = (
+  // On phones in the web build, push-to-talk gets its own large thumb target.
+  const largeTalkButton = isWeb && isMobile && pushToTalk && !background;
+  const renderInputButton = (large = false) => (
     <TooltipButton
       type="button"
       size={background ? "icon" : "icon-lg"}
@@ -595,7 +600,11 @@ export function AmarbotVoicePanel({
       variant={recording || handsFree ? "default" : "outline"}
       disabled={changingMode || (microphoneMuted && !handsFree)}
       className={cn(
-        background ? "size-7" : "size-7 sm:size-8",
+        large
+          ? "size-24 rounded-full shadow-md transition-transform [&_svg:not([class*='size-'])]:size-10 aria-pressed:scale-95 aria-pressed:ring-4 aria-pressed:ring-primary/30"
+          : background
+            ? "size-7"
+            : "size-7 sm:size-8",
         pushToTalk && "touch-none select-none",
       )}
       onClick={() => {
@@ -619,6 +628,7 @@ export function AmarbotVoicePanel({
       {pushToTalk ? <MicVocal /> : <AudioLines />}
     </TooltipButton>
   );
+  const inputButton = renderInputButton();
   const muteButton = (
     <TooltipButton
       type="button"
@@ -827,6 +837,11 @@ export function AmarbotVoicePanel({
             onPermissionModeChange={changePermissionMode}
           />
           {connected && modeButtons}
+          {connected && largeTalkButton && (
+            <div className="col-span-2 flex justify-center py-4">
+              {renderInputButton(true)}
+            </div>
+          )}
           <div
             role="group"
             aria-label="Microphone, speaker, and connection controls"
@@ -834,7 +849,7 @@ export function AmarbotVoicePanel({
           >
             {connected ? (
               <ButtonGroup className="max-w-full">
-                {inputButton}
+                {!largeTalkButton && inputButton}
                 {muteButton}
                 {hasSpeechPlayback && (
                   <TooltipButton
