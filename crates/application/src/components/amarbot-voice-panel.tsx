@@ -580,19 +580,12 @@ export function AmarbotVoicePanel({
         pushToTalk && "touch-none select-none",
       )}
       onClick={() => {
-        if (!pushToTalk) void session.setHandsFree(!handsFree);
+        if (!pushToTalk) return void session.setHandsFree(!handsFree);
+        // Tap to start, tap again to send. -1 marks a tap-started turn.
+        if (talkHold.current === -1 && recording) return releaseTalk(-1);
+        if (talkHold.current === -1) talkHold.current = undefined;
+        startTalking(-1);
       }}
-      onPointerDown={(event) => {
-        if (!pushToTalk || event.button !== 0 || !event.isPrimary) return;
-        event.currentTarget.focus();
-        if (startTalking(event.pointerId)) {
-          event.currentTarget.setPointerCapture(event.pointerId);
-          event.preventDefault();
-        }
-      }}
-      onPointerUp={(event) => releaseTalk(event.pointerId)}
-      onPointerCancel={(event) => releaseTalk(event.pointerId, true)}
-      onLostPointerCapture={(event) => releaseTalk(event.pointerId, true)}
       onContextMenu={(event) => {
         if (pushToTalk) event.preventDefault();
       }}
