@@ -118,6 +118,11 @@ struct Runtime {
     sessions: Arc<Mutex<HashMap<SessionId, Session>>>,
     store: Option<Arc<SessionStore>>,
     models: Arc<Mutex<ModelCache>>,
+    /// Delegated child sessions running now; ephemeral, never in `sessions`.
+    children: crate::subagents::Children,
+    /// The client advertised `clientCapabilities.subagents`, which ACP
+    /// requires before an agent announces child sessions.
+    subagents_supported: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -220,10 +225,16 @@ impl Runtime {
             sessions: Arc::new(Mutex::new(sessions)),
             store,
             models: Arc::new(Mutex::new(ModelCache::default())),
+            children: crate::subagents::Children::default(),
+            subagents_supported: Arc::default(),
         })
     }
 
     async fn initialize(&self, request: InitializeRequest) -> InitializeResponse {
+        self.subagents_supported.store(
+            request.client_capabilities.subagents.is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let protocol_version = match request.protocol_version {
             ProtocolVersion::V1 => ProtocolVersion::V1,
             _ => ProtocolVersion::V1,
@@ -270,6 +281,10 @@ impl Runtime {
     }
 
     async fn cancel(&self, session_id: &SessionId) {
+        // A delegated child: cancel it and its descendants, not its parent.
+        if self.children.cancel(session_id) {
+            return;
+        }
         let sessions = self.sessions.lock().await;
         if let Some(turn) = sessions
             .get(session_id)
@@ -823,6 +838,7 @@ fn build_agent(runtime: Runtime) -> impl agent_client_protocol::ConnectTo<Client
                         message_id,
                         connection,
                         cancellation,
+                        crate::subagents::UsageMeter::default(),
                     );
                     tokio::pin!(turn);
                     let outcome = tokio::select! {
@@ -888,6 +904,7 @@ async fn run_agent_turn(
     mut message_id: agent_client_protocol::v1::schema::MessageId,
     connection: ConnectionTo<Client>,
     cancellation: watch::Receiver<bool>,
+    usage_meter: crate::subagents::UsageMeter,
 ) -> Result<Completion<TurnOutcome>, String> {
     if command == Some(SlashCommand::Help) {
         return command_reply(history, "Available commands:\n\n/help — Show this help.\n/compact — Summarize conversation context, preserving the original task. Uses the selected model; no tools are run.\n\nThese commands take no arguments.", &connection, &session_id);
@@ -946,8 +963,6 @@ async fn run_agent_turn(
     let history_budget = limits
         .history_token_budget()
         .saturating_sub(provider::estimate_tokens(&workspace));
-    let mut used_tokens = 0_u64;
-    let mut used_cost = 0_f64;
     let mut tool_calls = 0;
     let mut progress = ProgressTracker::default();
     for round in 0..=MAX_TOOL_ROUNDS {
@@ -971,7 +986,7 @@ async fn run_agent_turn(
         }
         if settings
             .max_cost_usd
-            .is_some_and(|limit| used_cost >= limit)
+            .is_some_and(|limit| usage_meter.exceeds(limit))
         {
             return limited_turn(
                 history,
@@ -1032,7 +1047,7 @@ async fn run_agent_turn(
                         return Err(error);
                     }
                 };
-                let Completion::Completed((next_summary, usage)) = completion else {
+                let Completion::Completed((next_summary, summary_usage)) = completion else {
                     return cancelled_or_limited(
                         history,
                         &expired,
@@ -1042,14 +1057,22 @@ async fn run_agent_turn(
                     );
                 };
                 summary = next_summary;
-                used_tokens = used_tokens.saturating_add(usage.total_tokens());
-                used_cost += usage.cost_usd.unwrap_or(0.0);
+                let used_tokens = usage_meter.add(
+                    summary_usage.total_tokens(),
+                    summary_usage.cost_usd.unwrap_or(0.0),
+                );
                 runtime
-                    .publish_usage(&session_id, &connection, &usage, limits, used_tokens)
+                    .publish_usage(
+                        &session_id,
+                        &connection,
+                        &summary_usage,
+                        limits,
+                        used_tokens,
+                    )
                     .await;
                 if settings
                     .max_cost_usd
-                    .is_some_and(|limit| used_cost >= limit)
+                    .is_some_and(|limit| usage_meter.exceeds(limit))
                 {
                     return limited_turn(
                         history,
@@ -1127,8 +1150,10 @@ async fn run_agent_turn(
                 &session_id,
             );
         };
-        used_tokens = used_tokens.saturating_add(turn.usage.total_tokens());
-        used_cost += turn.usage.cost_usd.unwrap_or(0.0);
+        let used_tokens = usage_meter.add(
+            turn.usage.total_tokens(),
+            turn.usage.cost_usd.unwrap_or(0.0),
+        );
         runtime
             .publish_usage(&session_id, &connection, &turn.usage, limits, used_tokens)
             .await;
@@ -1158,7 +1183,27 @@ async fn run_agent_turn(
         }
         let mut round_results = Vec::new();
         let mut call_limit_reached = false;
+        // Delegated tasks in this response run concurrently, before its
+        // other tools, which stay sequential.
+        let mut delegated = run_delegated_tasks(
+            runtime,
+            &turn.tool_calls,
+            &cwd,
+            &model,
+            &permissions,
+            &session_id,
+            &connection,
+            &execution_cancellation,
+            &usage_meter,
+            &mut tool_calls,
+        )
+        .await;
         for call in &turn.tool_calls {
+            if let Some(output) = delegated.remove(&call.id) {
+                history.push(provider::tool_message(call, &output));
+                round_results.push(tool_fingerprint(call, &output));
+                continue;
+            }
             // Fill every result, even on a budget stop, to avoid leaving orphan
             // tool calls in the history saved for the next user turn.
             if tool_calls >= MAX_TOOL_CALLS || *execution_cancellation.borrow() {
@@ -1230,6 +1275,142 @@ async fn run_agent_turn(
         message_id = agent_client_protocol::v1::schema::MessageId::new(Uuid::new_v4().to_string());
     }
     unreachable!("bounded agent loop always stops")
+}
+
+/// Run this round's `spawn_task` calls as concurrent child sessions and
+/// return each result by tool call ID. Calls past the per-round, total call,
+/// or nesting limits, and every call when the client cannot show children,
+/// get an error result instead.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "children inherit the parent turn's workspace, model, permissions, and cancellation"
+)]
+async fn run_delegated_tasks(
+    runtime: &Runtime,
+    calls: &[provider::ModelToolCall],
+    cwd: &std::path::Path,
+    model: &str,
+    permissions: &Arc<crate::tools::PermissionState>,
+    session_id: &SessionId,
+    connection: &ConnectionTo<Client>,
+    cancellation: &watch::Receiver<bool>,
+    usage_meter: &crate::subagents::UsageMeter,
+    tool_calls: &mut usize,
+) -> HashMap<String, String> {
+    use crate::subagents::{self, ChildResult};
+    let mut results = HashMap::new();
+    let mut tasks = Vec::new();
+    for call in calls
+        .iter()
+        .filter(|call| call.name == subagents::SPAWN_TOOL)
+    {
+        let refusal = if !runtime
+            .subagents_supported
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            Some("this client cannot show sub-agents; do the work yourself".to_owned())
+        } else if *tool_calls >= MAX_TOOL_CALLS || *cancellation.borrow() {
+            Some("tool not executed because the turn was stopped".to_owned())
+        } else if tasks.len() >= subagents::MAX_TASKS_PER_ROUND {
+            Some(format!(
+                "at most {} sub-agent tasks can start in one response",
+                subagents::MAX_TASKS_PER_ROUND
+            ))
+        } else {
+            match subagents::parse_task(&call.arguments) {
+                Ok(request) => {
+                    *tool_calls += 1;
+                    tasks.push((call, request));
+                    None
+                }
+                Err(error) => Some(error),
+            }
+        };
+        if let Some(error) = refusal {
+            results.insert(call.id.clone(), format!("Error: {error}"));
+        }
+    }
+    let runs = tasks.into_iter().map(|(call, request)| {
+        let task = request.task.clone();
+        async move {
+            let output = subagents::run_child(
+                &runtime.children,
+                connection,
+                session_id,
+                &call.id,
+                request,
+                cancellation.clone(),
+                usage_meter,
+                |child_id, child_cancellation, child_usage| {
+                    let turn = child_turn(
+                        runtime,
+                        subagents::child_history(&task),
+                        cwd.to_path_buf(),
+                        model.to_owned(),
+                        Arc::clone(permissions),
+                        child_id,
+                        connection.clone(),
+                        child_cancellation,
+                        child_usage,
+                    );
+                    async move {
+                        match turn.await {
+                            Ok(Completion::Completed(outcome))
+                                if outcome.stop_reason == StopReason::Cancelled =>
+                            {
+                                ChildResult::Cancelled
+                            }
+                            Ok(Completion::Completed(outcome)) => ChildResult::Completed {
+                                stop_reason: outcome.stop_reason,
+                                report: subagents::child_report(&outcome.history),
+                            },
+                            Ok(Completion::Cancelled) => ChildResult::Cancelled,
+                            Err(error) => ChildResult::Failed(error),
+                        }
+                    }
+                },
+            )
+            .await;
+            (call.id.clone(), output)
+        }
+    });
+    results.extend(futures_util::future::join_all(runs).await);
+    results
+}
+
+type TurnFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Completion<TurnOutcome>, String>> + Send + 'a>,
+>;
+
+/// A child's turn, boxed: turns and the children they spawn are recursive.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a child turn takes the same explicit state as a user turn"
+)]
+fn child_turn<'a>(
+    runtime: &'a Runtime,
+    history: Vec<serde_json::Value>,
+    cwd: PathBuf,
+    model: String,
+    permissions: Arc<crate::tools::PermissionState>,
+    session_id: SessionId,
+    connection: ConnectionTo<Client>,
+    cancellation: watch::Receiver<bool>,
+    usage_meter: crate::subagents::UsageMeter,
+) -> TurnFuture<'a> {
+    Box::pin(run_agent_turn(
+        runtime,
+        None,
+        history,
+        cwd,
+        model,
+        permissions,
+        session_id,
+        MessageId::new(Uuid::new_v4().to_string()),
+        connection,
+        cancellation,
+        usage_meter,
+    ))
 }
 
 struct TurnOutcome {

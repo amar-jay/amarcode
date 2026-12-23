@@ -5,6 +5,7 @@ mod context;
 mod persistence;
 mod provider;
 mod runtime;
+mod subagents;
 mod tools;
 
 use config::Config;
