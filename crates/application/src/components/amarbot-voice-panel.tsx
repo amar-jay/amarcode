@@ -7,6 +7,11 @@ import { amarbotHandsFreeAtom, ambientVoiceAtom } from "@/state/preferences";
 import { createPortal } from "react-dom";
 import { voiceHeaderHostAtom } from "@/state/chat-header";
 import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -58,6 +63,7 @@ import {
   amarbotLog,
   createVoiceSession,
   parseAmarbotHistory,
+  saveAmarbotHistory,
   subscribeAmarbotHistory,
   voiceUnsupportedReason,
   type VoiceInputMode,
@@ -65,12 +71,14 @@ import {
 } from "@amarcode/amarbot";
 import {
   AudioLines,
+  ChevronRight,
   Mic,
   MicOff,
   MicVocal,
   Phone,
   PhoneOff,
   Square,
+  Trash2,
   VolumeX,
   X,
 } from "lucide-react";
@@ -856,42 +864,78 @@ export function AmarbotVoicePanel({
         </div>
       </div>
       {pendingCard && <div className="w-full">{pendingCard}</div>}
-      {history.length > 0 && <AmarbotHistoryList exchanges={history} />}
+      {history.length > 0 && historyChatId && (
+        <AmarbotHistoryList
+          exchanges={history}
+          onClear={() => saveAmarbotHistory(historyChatId, { exchanges: [] })}
+        />
+      )}
     </section>
   );
 }
 
-/** Past exchanges with Amarbot in this chat, newest at the bottom. */
+/**
+ * Past exchanges with Amarbot in this chat, newest at the bottom. Collapsed
+ * by default; the delete button clears the saved conversation.
+ */
 function AmarbotHistoryList({
   exchanges,
+  onClear,
 }: {
   exchanges: readonly { user: string; reply: string }[];
+  onClear: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   const end = useRef<HTMLLIElement>(null);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest" });
-  }, [exchanges.length]);
+    if (open) end.current?.scrollIntoView({ block: "nearest" });
+  }, [open, exchanges.length]);
   return (
-    <section
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
       aria-label="Amarbot history"
       className="mt-2 w-full rounded-lg border bg-input/10 dark:bg-input/20"
     >
-      <h3 className="border-b px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
-        Conversation
-      </h3>
-      <ol className="flex max-h-64 flex-col gap-3 overflow-y-auto px-3 py-2 text-left text-xs">
-        {exchanges.map((exchange, index) => (
-          <li key={index} className="flex flex-col gap-1">
-            <p className="self-end rounded-lg bg-muted px-2 py-1 [overflow-wrap:anywhere]">
-              {exchange.user}
-            </p>
-            <p className="text-muted-foreground [overflow-wrap:anywhere]">
-              {exchange.reply}
-            </p>
-          </li>
-        ))}
-        <li ref={end} aria-hidden />
-      </ol>
-    </section>
+      <div
+        className={cn(
+          "flex items-center gap-1 px-1.5 py-0.5",
+          open && "border-b",
+        )}
+      >
+        <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-1 rounded px-1.5 py-1 text-left text-[11px] font-medium text-muted-foreground hover:text-foreground">
+          <ChevronRight
+            className={cn("size-3 transition-transform", open && "rotate-90")}
+          />
+          Conversation ({exchanges.length})
+        </CollapsibleTrigger>
+        <TooltipButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Clear conversation"
+          title="Clear conversation"
+          className="text-muted-foreground hover:text-destructive"
+          onClick={onClear}
+        >
+          <Trash2 />
+        </TooltipButton>
+      </div>
+      <CollapsibleContent>
+        <ol className="flex max-h-64 flex-col gap-3 overflow-y-auto px-3 py-2 text-left text-xs">
+          {exchanges.map((exchange, index) => (
+            <li key={index} className="flex flex-col gap-1">
+              <p className="self-end rounded-lg bg-muted px-2 py-1 [overflow-wrap:anywhere]">
+                {exchange.user}
+              </p>
+              <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                {exchange.reply}
+              </p>
+            </li>
+          ))}
+          <li ref={end} aria-hidden />
+        </ol>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
