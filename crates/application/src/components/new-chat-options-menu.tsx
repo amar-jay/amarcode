@@ -1,7 +1,13 @@
 import { PermissionMode, permissionModeAtom } from "@/state";
 import { SessionConfigOption, SessionConfigValue } from "@/types";
 import { SessionOptionItems } from "./session-option-picker";
-import { Ellipsis, ShieldQuestion, ShieldCheck, Check } from "lucide-react";
+import {
+  Ellipsis,
+  ShieldQuestion,
+  ShieldCheck,
+  Check,
+  FolderOpen,
+} from "lucide-react";
 import { PromptInputButton } from "./ai-elements/prompt-input";
 import {
   DropdownMenu,
@@ -21,9 +27,13 @@ function NewChatOptionsMenu({
   showPermissionFallback,
   onConfigChange,
   disabled,
+  workspacePath,
 }: {
   options: SessionConfigOption[];
+  /** Locks the choices; the menu still opens so current values can be read. */
   disabled?: boolean;
+  /** Shown read-only at the top of the menu, truncated from the start. */
+  workspacePath?: string;
   showPermissionFallback: boolean;
   onConfigChange: (configId: string, value: SessionConfigValue) => void;
 }) {
@@ -34,11 +44,7 @@ function NewChatOptionsMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <PromptInputButton
-          tooltip="More options"
-          aria-label="More options"
-          disabled={disabled}
-        >
+        <PromptInputButton tooltip="More options" aria-label="More options">
           <Ellipsis className="size-4" />
         </PromptInputButton>
       </DropdownMenuTrigger>
@@ -46,6 +52,22 @@ function NewChatOptionsMenu({
         align="end"
         className="w-max min-w-[min(11rem,50vw)] max-w-[min(20rem,50vw)] max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))]"
       >
+        {workspacePath && (
+          <>
+            <div
+              title={workspacePath}
+              className="flex min-w-0 items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground"
+            >
+              <FolderOpen className="size-4 shrink-0" />
+              <span className="min-w-0 truncate text-left [direction:rtl]">
+                {workspacePath}
+              </span>
+            </div>
+            {(showPermissionFallback || visibleOptions.length > 0) && (
+              <DropdownMenuSeparator />
+            )}
+          </>
+        )}
         {showPermissionFallback && (
           <PermissionFallbackMenuSub visibleOptions={visibleOptions} />
         )}
@@ -54,6 +76,7 @@ function NewChatOptionsMenu({
             <DropdownMenuCheckboxItem
               key={option.id}
               checked={Boolean(option.current_value)}
+              disabled={disabled}
               title={option.description ?? undefined}
               onCheckedChange={(checked) =>
                 onConfigChange(option.id, {

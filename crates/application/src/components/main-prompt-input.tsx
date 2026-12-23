@@ -46,6 +46,7 @@ import {
 import { AgentSelectionDialog } from "./agent-selection-dialog";
 import { useCommandDiscovery } from "@/hooks/use-command-discovery";
 import { useDictation } from "@/hooks/use-dictation";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { SessionConfigControls } from "./session-config-controls";
 import NewChatOptionsMenu from "./new-chat-options-menu";
@@ -145,6 +146,7 @@ function AppPromptInput({
     chooseWorkspace().catch((error: unknown) => notify(String(error), "error"));
 
   const composerRef = useRef<HTMLDivElement>(null);
+  const isMobile = useIsMobile();
   const dictation = useDictation({
     textareaContainerRef: composerRef,
     onError: (message) => notify(message, "error"),
@@ -325,6 +327,7 @@ function AppPromptInput({
                   <SessionConfigControls
                     options={options}
                     disabled={isWorking}
+                    workspacePath={isMobile ? workspacePath : undefined}
                     onChange={(configId, value) =>
                       void selectConfig(configId, value)
                     }
@@ -365,7 +368,7 @@ function AppPromptInput({
                   usedTokens={contextUsage.used}
                   maxTokens={contextUsage.size}
                 >
-                  <ContextTrigger />
+                  <ContextTrigger hidePercent={isMobile} />
                   <ContextContent>
                     <ContextContentHeader />
                     {contextUsage.cost && (

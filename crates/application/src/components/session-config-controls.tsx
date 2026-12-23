@@ -16,9 +16,11 @@ export function SessionConfigControls({
   options,
   disabled,
   onChange,
+  workspacePath,
 }: {
   options: SessionConfigOption[];
   disabled?: boolean;
+  workspacePath?: string;
   onChange: (configId: string, value: SessionConfigValue) => void;
 }) {
   const visible = options.filter(isRenderableConfigOption);
@@ -133,6 +135,7 @@ export function SessionConfigControls({
           options={visible}
           showPermissionFallback={false}
           disabled={disabled}
+          workspacePath={workspacePath}
           onConfigChange={onChange}
         />
       )}
