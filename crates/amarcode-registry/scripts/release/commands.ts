@@ -7,6 +7,10 @@ export const registryDirectory = join(
   "amarcode-registry",
 );
 export const wranglerConfig = join(registryDirectory, "wrangler.jsonc");
+export const amarbotxDirectory = join(projectRoot, "crates", "amarbotx");
+export const amarbotxWranglerConfig = join(amarbotxDirectory, "wrangler.jsonc");
+export const gatewayDirectory = join(projectRoot, "crates", "model-gateway");
+export const gatewayWranglerConfig = join(gatewayDirectory, "wrangler.jsonc");
 export const cargoLockPath = join(projectRoot, "Cargo.lock");
 
 type RunOptions = { cwd?: string; quiet?: boolean; allowFailure?: boolean };

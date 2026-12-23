@@ -13,6 +13,10 @@ import {
   run,
   validateSegment,
   wranglerConfig,
+  amarbotxDirectory,
+  amarbotxWranglerConfig,
+  gatewayDirectory,
+  gatewayWranglerConfig,
 } from "./release/commands";
 import {
   interactive,
@@ -35,6 +39,7 @@ import {
 } from "./release/products";
 import { checkWranglerAuthentication } from "./release/preflight";
 import { loadRemoteManifest, upload } from "./release/r2";
+import { runLabelled, settlePhase } from "./release/parallel";
 
 export async function publish(args: string[]) {
   const options = parseArgs(args);
@@ -204,61 +209,114 @@ async function execute(plan: ReleasePlan) {
       return;
     }
 
-    for (const item of prepared) {
-      for (const { key, binaryPath } of item.artifacts) {
-        upload(
-          plan.bucket,
-          key,
-          binaryPath,
-          "application/octet-stream",
-          "public, max-age=31536000, immutable",
-        );
-      }
-    }
-    for (const item of prepared) {
-      upload(
-        plan.bucket,
-        `${item.versionManifestKey}.sig`,
-        item.signaturePath,
-        "text/plain; charset=utf-8",
-        "public, max-age=60, must-revalidate",
-      );
-      upload(
-        plan.bucket,
-        item.versionManifestKey,
-        item.versionManifestPath,
-        "application/json",
-        "public, max-age=60, must-revalidate",
-      );
-    }
-    for (const item of prepared) {
-      upload(
-        plan.bucket,
-        `${item.product.objectPrefix}/latest.json.sig`,
-        item.signaturePath,
-        "text/plain; charset=utf-8",
-        "public, max-age=60, must-revalidate",
-      );
-      upload(
-        plan.bucket,
-        `${item.product.objectPrefix}/latest.json`,
-        item.versionManifestPath,
-        "application/json",
-        "public, max-age=60, must-revalidate",
-      );
-    }
+    const JSON_CACHE = "public, max-age=60, must-revalidate";
+    // Each phase settles completely before the next, so no manifest names a
+    // binary that failed to upload and no latest pointer names a manifest
+    // that failed. Within a phase the uploads are independent.
+    await settlePhase(
+      "Binary uploads",
+      prepared.flatMap((item) =>
+        item.artifacts.map(({ key, binaryPath }) => ({
+          label: key,
+          run: () =>
+            upload(
+              plan.bucket,
+              key,
+              binaryPath,
+              "application/octet-stream",
+              "public, max-age=31536000, immutable",
+            ),
+        })),
+      ),
+    );
+    // A signature is uploaded before the manifest it signs.
+    await settlePhase(
+      "Version manifests",
+      prepared.map((item) => ({
+        label: item.versionManifestKey,
+        run: async () => {
+          await upload(
+            plan.bucket,
+            `${item.versionManifestKey}.sig`,
+            item.signaturePath,
+            "text/plain; charset=utf-8",
+            JSON_CACHE,
+          );
+          await upload(
+            plan.bucket,
+            item.versionManifestKey,
+            item.versionManifestPath,
+            "application/json",
+            JSON_CACHE,
+          );
+        },
+      })),
+    );
+    await settlePhase(
+      "Latest pointers",
+      prepared.map((item) => ({
+        label: `${item.product.objectPrefix}/latest.json`,
+        run: async () => {
+          await upload(
+            plan.bucket,
+            `${item.product.objectPrefix}/latest.json.sig`,
+            item.signaturePath,
+            "text/plain; charset=utf-8",
+            JSON_CACHE,
+          );
+          await upload(
+            plan.bucket,
+            `${item.product.objectPrefix}/latest.json`,
+            item.versionManifestPath,
+            "application/json",
+            JSON_CACHE,
+          );
+        },
+      })),
+    );
 
-    if (plan.deployRegistry) {
-      run(["bunx", "wrangler", "deploy", "--config", wranglerConfig], {
+    // The Workers are independent of each other.
+    const deploys = [
+      plan.deployRegistry && {
+        label: "registry Worker",
+        config: wranglerConfig,
         cwd: registryDirectory,
-      });
-    }
+      },
+      plan.deployAmarbotx && {
+        label: "amarbotx Worker",
+        config: amarbotxWranglerConfig,
+        cwd: amarbotxDirectory,
+      },
+      plan.deployGateway && {
+        label: "model gateway Worker",
+        config: gatewayWranglerConfig,
+        cwd: gatewayDirectory,
+      },
+    ].filter((deploy) => deploy !== false);
+    await settlePhase(
+      "Worker deploys",
+      deploys.map(({ label, config, cwd }) => ({
+        label,
+        run: () =>
+          runLabelled(
+            label,
+            ["bunx", "wrangler", "deploy", "--config", config],
+            cwd,
+          ),
+      })),
+    );
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
 
   if (plan.deployRegistry) {
     console.log("\nRegistry Worker deployment completed successfully.");
+  }
+  if (plan.deployAmarbotx) {
+    console.log("\nAmarbotx Worker deployment completed successfully.");
+  }
+  if (plan.deployGateway) {
+    console.log("\nModel gateway Worker deployment completed successfully.");
   }
   if (binaryIds.length > 0) {
     console.log("\nBinary publication completed successfully.");

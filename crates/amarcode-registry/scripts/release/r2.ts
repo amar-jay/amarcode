@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { run, wranglerConfig } from "./commands";
 import type { Manifest } from "./manifest";
+import { runLabelled } from "./parallel";
 
 export function loadRemoteManifest(
   bucket: string,
@@ -38,14 +39,15 @@ export function loadRemoteManifest(
   return JSON.parse(readFileSync(destination, "utf8")) as Manifest;
 }
 
+/** Upload one object; returns once Wrangler has stored it. */
 export function upload(
   bucket: string,
   key: string,
   path: string,
   contentType: string,
   cacheControl: string,
-) {
-  run([
+): Promise<void> {
+  return runLabelled(key, [
     "bunx",
     "wrangler",
     "r2",

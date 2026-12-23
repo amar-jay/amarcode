@@ -45,6 +45,8 @@ export type ReleasePlan = {
   overwrite: boolean;
   skipBuild: boolean;
   deployRegistry: boolean;
+  deployAmarbotx: boolean;
+  deployGateway: boolean;
   dryRun: boolean;
   allowDirty: boolean;
   appPublication: AppPublicationPlan | null;
@@ -280,24 +282,35 @@ export async function interactive(
   prompts.note(`Git commit: ${gitCommit()}`, "Release source");
 
   let products = options.products;
-  // The registry Worker is deployed only when picked in the product menu.
+  // The Workers are deployed only when picked in the product menu.
   let deployRegistry = false;
+  let deployAmarbotx = false;
+  let deployGateway = false;
   if (!options.productsProvided) {
     // The registry Worker is picked here with the other products.
-    const selected = await prompts.multiselect<ProductId | "registry">({
+    const selected = await prompts.multiselect<
+      ProductId | "registry" | "amarbotx" | "gateway"
+    >({
       message: "Products to publish",
       initialValues: ["daemon"],
       options: [
         { value: "daemon", label: "Daemon" },
         { value: "acp", label: "ACP adapter" },
         { value: "registry", label: "Registry Worker" },
+        { value: "amarbotx", label: "Amarbotx Worker" },
+        { value: "gateway", label: "Model gateway Worker" },
         { value: "app", label: "Desktop app" },
       ],
       required: true,
     });
     if (prompts.isCancel(selected)) return cancelled(selected);
     deployRegistry = selected.includes("registry");
-    products = selected.filter((id): id is ProductId => id !== "registry");
+    deployAmarbotx = selected.includes("amarbotx");
+    deployGateway = selected.includes("gateway");
+    products = selected.filter(
+      (id): id is ProductId =>
+        id !== "registry" && id !== "amarbotx" && id !== "gateway",
+    );
   }
 
   const versions: Record<BinaryProductId, string> = {
@@ -363,6 +376,8 @@ export async function interactive(
       versions,
     )}`,
     `Registry Worker: ${deployRegistry ? "deploy" : "skip"}`,
+    `Amarbotx Worker: ${deployAmarbotx ? "deploy" : "skip"}`,
+    `Model gateway Worker: ${deployGateway ? "deploy" : "skip"}`,
     `Desktop app: ${products.includes("app") ? "publish last" : "skip"}`,
     ...(appPublication?.commitMessage
       ? [`Commit: ${appPublication.commitMessage}`]
@@ -392,10 +407,17 @@ export async function interactive(
       appPublication,
     },
     deployRegistry,
+    deployAmarbotx,
+    deployGateway,
   );
 }
 
-function finalize(options: ParsedOptions, deployRegistry = false): ReleasePlan {
+function finalize(
+  options: ParsedOptions,
+  deployRegistry = false,
+  deployAmarbotx = false,
+  deployGateway = false,
+): ReleasePlan {
   if (options.products.length === 0) {
     throw new Error("select at least one product: daemon, acp, or app");
   }
@@ -425,6 +447,8 @@ function finalize(options: ParsedOptions, deployRegistry = false): ReleasePlan {
     overwrite: options.overwrite,
     skipBuild: options.skipBuild,
     deployRegistry,
+    deployAmarbotx,
+    deployGateway,
     dryRun: options.dryRun,
     allowDirty: options.allowDirty,
     appPublication: options.products.includes("app")

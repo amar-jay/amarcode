@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "amarbotx",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+  },
+  "routes": [
+    {
+      "pattern": "amarbot.amarcode.amarjay.com",
+      "zone_name": "amarjay.com",
+      "custom_domain": true,
+    },
+  ],
+  // Storage bindings (D1, KV, R2, or a Durable Object) are added once
+  // history and memory storage is implemented.
+}

@@ -298,8 +298,9 @@ client TLS; see [daemon TLS deployment](../daemon/TLS.md).
 menu or changing versions. If authentication fails, log in with
 `bunx wrangler login` and retry.
 
-The product menu contains daemon, ACP, registry Worker, and desktop app. Picking
-**Registry Worker** includes `wrangler deploy` in the release; otherwise the Worker
-is not redeployed. Releases with products named on the command line, including
-non-interactive ones, never deploy the Worker. `--dry-run` still checks
+The product menu contains daemon, ACP, registry Worker, amarbotx Worker, model
+gateway Worker, and desktop app. Picking **Registry Worker**, **Amarbotx
+Worker**, or **Model gateway Worker** includes that Worker's `wrangler deploy`
+in the release; otherwise it is not redeployed. Releases with products named on
+the command line, including non-interactive ones, never deploy any Worker. `--dry-run` still checks
 authentication and prepares the release plan, but does not commit or deploy.

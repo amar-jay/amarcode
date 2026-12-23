@@ -79,3 +79,31 @@ describe("registry Worker", () => {
     expect(plan?.deployRegistry).toBe(false);
   });
 });
+
+describe("amarbotx Worker", () => {
+  test("is not a command-line product and has no flags", () => {
+    expect(() => parseArgs(["amarbotx"])).toThrow(/unknown product/);
+    expect(() => parseArgs(["--deploy-amarbotx"])).toThrow(/unknown argument/);
+  });
+
+  test("is not deployed by non-interactive publication", async () => {
+    const plan = await interactive(
+      parseArgs(["acp", "--version", "1.2.3", "--non-interactive"]),
+    );
+    expect(plan?.deployAmarbotx).toBe(false);
+  });
+});
+
+describe("model gateway Worker", () => {
+  test("is not a command-line product and has no flags", () => {
+    expect(() => parseArgs(["gateway"])).toThrow(/unknown product/);
+    expect(() => parseArgs(["--deploy-gateway"])).toThrow(/unknown argument/);
+  });
+
+  test("is not deployed by non-interactive publication", async () => {
+    const plan = await interactive(
+      parseArgs(["acp", "--version", "1.2.3", "--non-interactive"]),
+    );
+    expect(plan?.deployGateway).toBe(false);
+  });
+});
