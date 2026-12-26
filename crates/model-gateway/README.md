@@ -20,7 +20,7 @@ bunx wrangler secret put OPENROUTER_API_KEY
 bun run deploy
 ```
 
-`OPENROUTER_MODELS` is a comma-separated list of the chat models clients may request; the first is the default, used when a request names no model or one not on the list. `OPENROUTER_TRANSCRIPTION_MODELS` does the same for `/audio/transcriptions` and defaults to `openai/whisper-large-v3-turbo`. The proxy removes fallback `models` fields. Each inference route requires its corresponding model variable. Never put real secrets in `wrangler.jsonc` or commit `.dev.vars`.
+`OPENROUTER_MODELS` is a comma-separated list of the chat models clients may request; the first is the default, used when a request names no model or one not on the list. `OPENROUTER_TRANSCRIPTION_MODELS` does the same for `/audio/transcriptions` and defaults to `openai/whisper-large-v3-turbo`. The proxy removes fallback `models` fields. Chat completions that set neither `reasoning` nor `reasoning_effort` get `reasoning: { "effort": "low" }`, so models do not reason at their own, often high, default. Each inference route requires its corresponding model variable. Never put real secrets in `wrangler.jsonc` or commit `.dev.vars`.
 
 ## Clients
 

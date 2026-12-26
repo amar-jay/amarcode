@@ -94,6 +94,11 @@ export async function handleRequest(request: Request, env: ProxyEnv, upstreamFet
 			if (path !== '/audio/speech') model = listedModel(models, data.model) ?? model;
 			data.model = model;
 			delete data.models;
+			// Without a reasoning setting, models reason at their own (often
+			// high) default and burn tokens; clients can still override it.
+			if (path === '/chat/completions' && data.reasoning === undefined && data.reasoning_effort === undefined) {
+				data.reasoning = { effort: 'low' };
+			}
 			if (path === '/audio/speech') {
 				if (typeof data.input !== 'string' || !data.input.trim()) {
 					return error(400, 'Speech input must be non-empty text.', 'invalid_request_error');

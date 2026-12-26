@@ -52,3 +52,11 @@ test('transcription uses a listed model and falls back to the first', async () =
 	}
 	expect(models).toEqual(['openai/whisper-1', 'openai/whisper-large-v3-turbo']);
 });
+
+test('chat requests default to low reasoning unless the client sets it', async () => {
+	expect((await sentModel({})).sent?.reasoning).toEqual({ effort: 'low' });
+	expect((await sentModel({ reasoning: { enabled: false } })).sent?.reasoning).toEqual({ enabled: false });
+	const effort = (await sentModel({ reasoning_effort: 'high' })).sent;
+	expect(effort?.reasoning).toBeUndefined();
+	expect(effort?.reasoning_effort).toBe('high');
+});
