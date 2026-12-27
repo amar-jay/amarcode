@@ -9,7 +9,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { StepProgress } from "@/components/step-progress";
 import { connectionIdentity } from "@/lib/daemon-connection-form";
+import { updateSteps } from "@/lib/progress-steps";
 import {
   hasUpdates,
   type UpdatePlan,
@@ -42,6 +45,13 @@ export function UpdateDialog({
     progress && progress.component !== "complete"
       ? progress.status.status
       : null;
+  const steps = updating && !error ? updateSteps(progress) : null;
+  // Versions are not shown: the application is not versioned per build.
+  const hasDetails =
+    !complete &&
+    ((!updating && !error && hasUpdates(plan)) ||
+      !!plan?.issues.length ||
+      (!!plan?.app?.notes && !updating));
   const illustration = error
     ? "error"
     : stage === "rollingBack"
@@ -70,7 +80,7 @@ export function UpdateDialog({
           <img
             src={`/illustrations/daemon-${illustration}.png`}
             alt=""
-            className={`size-full object-contain dark:invert${updating ? " animate-[pulse_1.8s_ease-in-out_infinite]" : ""}`}
+            className="size-full object-contain dark:invert"
           />
         </div>
         <AlertDialogHeader>
@@ -86,72 +96,70 @@ export function UpdateDialog({
           <AlertDialogDescription>
             {error ??
               progressDescription(progress) ??
-              "Install available updates for Amarcode and its connected background service."}
+              "A new version of Amarcode is ready to install."}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        {!complete && (
-          <div className="space-y-3 text-xs text-muted-foreground">
-            <div className="space-y-1">
-              {plan?.app && (
-                <p>
-                  Application: {plan.app.currentVersion} → {plan.app.version}
-                </p>
-              )}
-              {plan?.daemon && (
-                <p>
-                  Background service on {target}: {plan.daemon.currentVersion} →{" "}
-                  {plan.daemon.version}
-                </p>
-              )}
-            </div>
+        {hasDetails && (
+          <div className="space-y-3 text-center text-muted-foreground">
             {!updating && !error && (
-              <p>
-                {plan?.daemon &&
-                  `The background service on ${target} will restart, interrupting active agent turns. Saved chats remain available. `}
-                {plan?.app && "Amarcode will restart after installation."}
-              </p>
+              <p className="text-balance">{restartNotice(plan, target)}</p>
             )}
             {plan?.issues.map((issue) => (
               <p key={issue}>{issue}</p>
             ))}
             {plan?.app?.notes && !updating && (
-              <p className="max-h-32 overflow-y-auto whitespace-pre-wrap">
+              <p className="max-h-32 overflow-y-auto rounded-md bg-muted p-3 text-left whitespace-pre-wrap">
                 {plan.app.notes}
               </p>
             )}
           </div>
         )}
-        <AlertDialogFooter>
-          {updating ? (
-            <Button disabled>Please wait…</Button>
-          ) : complete ? (
-            <Button onClick={onClose}>Done</Button>
-          ) : error ? (
-            <>
-              <Button variant="outline" onClick={onClose}>
-                Close
-              </Button>
-              {hasUpdates(plan) && (
-                <Button onClick={onConfirm}>Retry update</Button>
-              )}
-            </>
-          ) : (
-            <>
-              <AlertDialogCancel>Later</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={(event) => {
-                  event.preventDefault();
-                  onConfirm();
-                }}
-              >
-                Update
-              </AlertDialogAction>
-            </>
-          )}
-        </AlertDialogFooter>
+        {steps ? (
+          <StepProgress {...steps} className="py-1" />
+        ) : (
+          <AlertDialogFooter>
+            {updating ? (
+              // A disabled primary button fades to a pale orange bar; a
+              // spinner covers the moment before the first progress report.
+              <Spinner className="mx-auto size-4 text-muted-foreground" />
+            ) : complete ? (
+              <Button onClick={onClose}>Done</Button>
+            ) : error ? (
+              <>
+                <Button variant="outline" onClick={onClose}>
+                  Close
+                </Button>
+                {hasUpdates(plan) && (
+                  <Button onClick={onConfirm}>Retry update</Button>
+                )}
+              </>
+            ) : (
+              <>
+                <AlertDialogCancel>Later</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onConfirm();
+                  }}
+                >
+                  Update
+                </AlertDialogAction>
+              </>
+            )}
+          </AlertDialogFooter>
+        )}
       </AlertDialogContent>
     </AlertDialog>
   );
+}
+
+/** What restarts, and what that means for running work. */
+function restartNotice(plan: UpdatePlan | null, target: string): string {
+  if (plan?.daemon && plan.app)
+    return `Amarcode and the background service on ${target} will restart. Running agent turns stop; saved chats are kept.`;
+  if (plan?.daemon)
+    return `The background service on ${target} will restart. Running agent turns stop; saved chats are kept.`;
+  return "Amarcode will restart to finish installing.";
 }
 
 function progressDescription(progress: UpdateProgress | null): string | null {
@@ -163,9 +171,7 @@ function progressDescription(progress: UpdateProgress | null): string | null {
   const status = progress.status;
   switch (status.status) {
     case "downloading":
-      return status.total > 0
-        ? `Downloading ${name}… ${Math.round((status.received / status.total) * 100)}%`
-        : `Downloading ${name}…`;
+      return `Downloading ${name}…`;
     case "verifying":
       return "Verifying the background service release…";
     case "installing":

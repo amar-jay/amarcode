@@ -4,6 +4,7 @@ import { daemonApi } from "@/api";
 import {
   Dialog,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogDescription,
@@ -68,16 +69,25 @@ export function useWorkspacePicker(
           }}
         />
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-center text-destructive">
             {error}
           </p>
         )}
-        <Button
-          disabled={busy || !path.trim().startsWith("/")}
-          onClick={() => void select()}
-        >
-          {busy ? "Checking folder…" : "Use folder"}
-        </Button>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => setVisible(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={busy || !path.trim().startsWith("/")}
+            onClick={() => void select()}
+          >
+            {busy ? "Checking folder…" : "Use folder"}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

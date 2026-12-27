@@ -22,6 +22,9 @@
   position: relative;
   gap: 6px;
   padding: 23px 52px 20px 24px;
+  /* Standard dialog headers are centred; the palette keeps a left header. */
+  align-items: flex-start;
+  text-align: left;
 }
 .command-palette-header [data-slot="dialog-title"] {
   font-size: 21px;
@@ -30,6 +33,7 @@
 }
 .command-palette-header [data-slot="dialog-description"] {
   font-size: 12px;
+  max-width: none;
 }
 .command-palette-close {
   position: absolute;

@@ -56,7 +56,7 @@ function TauriLinkSafetyModal({ isOpen, onClose, url }: LinkSafetyModalProps) {
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="gap-4 sm:max-w-md">
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>Open external link?</DialogTitle>
           <DialogDescription>

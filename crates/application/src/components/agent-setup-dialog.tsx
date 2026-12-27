@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, XIcon } from "lucide-react";
 import {
   agentSignInRequiredAtom,
   daemonConnectionGenerationAtom,
@@ -10,6 +10,7 @@ import { agentSetupResultsAtom, agentSetupTargetAtom } from "@/state/agents";
 import type { AgentSetupAction, AgentSetupResult } from "@/generated/protocol";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -182,12 +183,12 @@ function Setup({
         if (!open) onClose();
       }}
     >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
+      <DialogContent showCloseButton={false} className="p-4 shadow-none">
+        <DialogHeader className="items-stretch gap-1 text-left">
+          <DialogTitle className="text-sm">
             Sign in to {target.name.replace(/\s*\bACP\s*$/i, "")}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="max-w-none text-wrap break-normal">
             This agent requires authentication. Use its supported login method.
           </DialogDescription>
         </DialogHeader>
@@ -315,6 +316,16 @@ function Setup({
             Close
           </Button>
         </div>
+        <DialogClose asChild>
+          <Button
+            variant="ghost"
+            className="absolute top-2 right-2 size-10 rounded-lg text-muted-foreground hover:!bg-destructive hover:!text-white"
+            size="icon"
+          >
+            <XIcon />
+            <span className="sr-only">Close</span>
+          </Button>
+        </DialogClose>
       </DialogContent>
     </Dialog>
   );

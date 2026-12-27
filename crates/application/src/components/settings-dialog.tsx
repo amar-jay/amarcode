@@ -1322,14 +1322,22 @@ function GeneralPanel({
               Remove this computer’s shared daemon?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This stops the daemon on this computer and interrupts work for
-              every connected client, including remote clients. It permanently
-              deletes its conversations, credentials, access token, and
-              downloaded daemon versions. Your desktop preferences, saved remote
-              connections, and workspace project files are preserved. A daemon
-              on another host is not removed, even when you are connected to it.
+              Stops the daemon on this computer and interrupts every connected
+              client, including remote ones. A daemon on another host is not
+              affected.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-lg bg-muted/50 px-3 py-2.5">
+            <dt className="font-medium text-destructive">Deletes</dt>
+            <dd className="text-muted-foreground">
+              Conversations, credentials, access token and downloaded daemon
+              versions
+            </dd>
+            <dt className="font-medium">Keeps</dt>
+            <dd className="text-muted-foreground">
+              Desktop preferences, saved remote connections and project files
+            </dd>
+          </dl>
 
           {cleaning || cleanupStatus?.status === "ready" ? (
             <div
@@ -1389,7 +1397,8 @@ function GeneralPanel({
               }
               onClick={() => void beginCleanup()}
             >
-              {cleaning ? "Removing…" : "Remove local daemon and data"}
+              {/* Short enough for a half-width footer button. */}
+              {cleaning ? "Removing…" : "Remove daemon"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
