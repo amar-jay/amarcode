@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useEffect } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { DropdownMenuItem } from "./ui/dropdown-menu";
 import type { SessionConfigOption, SessionConfigValue } from "@/types";
@@ -24,14 +24,7 @@ export function SessionOptionItems({
   disabled?: boolean;
   onChange: (id: string, value: SessionConfigValue) => void;
 }) {
-  const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const frame = requestAnimationFrame(() =>
-      input.current?.focus({ preventScroll: true }),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, []);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(pageSize);
   const matches = useMemo(() => {
@@ -50,7 +43,6 @@ export function SessionOptionItems({
     <>
       {needsOptionSearch(option) && (
         <input
-          ref={input}
           aria-label={`Filter ${option.name}`}
           placeholder="Filter…"
           className="mb-1 h-8 w-60 max-w-full border-b border-border bg-transparent px-2 text-xs outline-none"
